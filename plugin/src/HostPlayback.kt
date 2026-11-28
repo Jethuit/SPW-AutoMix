@@ -26,7 +26,8 @@ internal data class QueueView(
     val currentIndex: Int = -1,
     val nextPair: Pair<MediaItem, MediaItem>? = null,
     val nextPairNote: String = "当前没有可编辑的下一首",
-    val shuffled: Boolean = false
+    val shuffled: Boolean = false,
+    val nextPairQueueIds: Pair<Int, Int>? = null
 )
 
 internal data class PlaybackTrack(val id: String, val path: String)
@@ -47,6 +48,7 @@ internal class HostPlayback(symbols: HostSymbols) {
     private val reschedule = runCatching { HostRescheduleTargets(symbols) }
     val liveHighPass = MutableStateFlow(false)
     val planner get() = mix.getOrThrow().planner
+    val automixToggle get() = reschedule.getOrThrow().toggleMethod
     val canPlayTracks get() = trackPlayback.isSuccess
     val canReorderPlaylists get() = playlist.isSuccess
     val canReorderQueue get() = queue.isSuccess
@@ -158,7 +160,8 @@ internal class HostPlayback(symbols: HostSymbols) {
                 pair == null -> "当前歌曲和下一首是同一首"
                 else -> "当前转场 · ${a.title} → ${b.title}"
             }
-            QueueView(entries, order, currentIndex, pair, note, shuffled = isRandom)
+            val pairQueueIds = pair?.let { order[selection.current] to order[selection.next] }
+            QueueView(entries, order, currentIndex, pair, note, shuffled = isRandom, nextPairQueueIds = pairQueueIds)
         } }.getOrElse { e ->
             QueueView(nextPairNote = "队列读取失败 · ${e.cause?.javaClass?.simpleName ?: e.javaClass.simpleName}")
         }
@@ -242,6 +245,8 @@ internal class HostPlayback(symbols: HostSymbols) {
     @JvmOverloads
     fun rescheduleAutomix(affectedKey: String? = null): Boolean =
         runCatching { reschedule.getOrNull()?.refresh(affectedKey) == true }.getOrDefault(false)
+
+    fun automixEnabled(): Boolean? = runCatching { reschedule.getOrNull()?.automixEnabled() }.getOrNull()
 
     fun currentPositionMs(): Pair<String, Long>? =
         runCatching { reschedule.getOrNull()?.currentPositionMs() }.getOrNull()
@@ -328,7 +333,7 @@ internal class HostPlayback(symbols: HostSymbols) {
                 }
                 install("ENERGY_CROSSFADE", start, entry, lengthMs, points)
             }
-            return message ?: "已接管 · 原速交接"
+            return message ?: "已替换转场计划 · 原速交接"
         }
 
         val p = savedPlan ?: recommended ?: run {
@@ -384,7 +389,7 @@ internal class HostPlayback(symbols: HostSymbols) {
         if (p.noMix) {
             if (lenA <= 0L || lenB <= 0L) return "曲目时长不可用，沿用 SPW"
             installGapless()
-            return "已接管 · 无过渡效果"
+            return "已替换转场计划 · 无过渡效果"
         }
         fun supports(code: String) = spectral.invoke(call.args[4], code) == true
         val supportsEq = p.eq != "none" && !p.previewOnlyEq && spectralOK
@@ -448,14 +453,14 @@ internal class HostPlayback(symbols: HostSymbols) {
         install(name, effStart, effEntry, effDur, points, curves, scene, strategyName)
 
         return if (recommended != null) {
-            "已接管 · 自动 · ${p.bars} 小节 (${fmtCue(effStart)}→${fmtCue(effEntry)})"
+            "已替换转场计划 · 自动 · ${p.bars} 小节 (${fmtCue(effStart)}→${fmtCue(effEntry)})"
         } else if (savedPlan == null) {
-            "已接管 · 原速自动过渡 · ${p.bars} 小节"
+            "已替换转场计划 · 原速自动过渡 · ${p.bars} 小节"
         } else {
             val presetLabel = Plan.presets.firstOrNull { it.matches(p) }?.label
                 ?: Plan.volumes[p.volume]
                 ?: "自定义"
-            "已接管 · $presetLabel · ${p.bars} 小节 (${fmtCue(effStart)}→${fmtCue(effEntry)})"
+            "已替换转场计划 · $presetLabel · ${p.bars} 小节 (${fmtCue(effStart)}→${fmtCue(effEntry)})"
         }
     }
 

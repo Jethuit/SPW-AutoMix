@@ -65,7 +65,7 @@ internal object SpotifySpectralHandoff {
         }
         val choice = best ?: return DspRecommendation(
             Plan(a.duration, 0.0, a.bpm, b.bpm, 1, "off", false, 0.5),
-            listOf("Spotify 算法 · 可用音频不足以重叠，直接衔接")
+            listOf("G算法 · 可用音频不足以重叠，直接衔接")
         )
         val eq = if (choice.bass > 0.17) "bass-fade-out" else "none"
         val plan = Plan(
@@ -76,7 +76,7 @@ internal object SpotifySpectralHandoff {
         val duration = minOf(plan.duration, a.duration - plan.cueA, b.duration - plan.cueB)
         val sources = if (fullSpectrum) "响度、音色和频段重叠" else "可用的响度和低频特征"
         return DspRecommendation(plan, listOf(
-            "Spotify 算法 · $reason，使用不锁拍淡化",
+            "G算法 · $reason，使用不锁拍淡化",
             "比较 $compared 组时间窗口，按${sources}与混音响度连续性选点",
             String.format(Locale.ROOT, "A %.3fs → B %.3fs，重叠 %.2fs · %s",
                 plan.cueA, plan.cueB, duration, Plan.volumes.getValue(plan.volume))

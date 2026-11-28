@@ -11,6 +11,9 @@ internal data class TransitionSelection(val custom: Boolean = false, val presetI
 
 internal data class TransitionEdit(val plan: Plan?, val selection: TransitionSelection)
 
+internal fun transitionDraft(plan: Plan?, baseline: Plan?, saving: Boolean = false): Plan? =
+    plan?.takeIf { saving || it != baseline }
+
 internal class TransitionEditHistory {
     private val past = mutableStateListOf<TransitionEdit>()
     private val future = mutableStateListOf<TransitionEdit>()

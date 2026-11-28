@@ -230,7 +230,7 @@ internal class HostRescheduleTargets(symbols: HostSymbols) {
     private val toggle = controller.method("切换智能过渡") {
         it.symbol.name == "changeAutoMixEnabled" && it.symbol.descriptor == "(Z)V"
     }
-    private val toggleMethod = symbols.method(toggle.symbol)
+    val toggleMethod = symbols.method(toggle.symbol)
     private val controllerInstance = symbols.resolve(controller).getField("INSTANCE")
     private val service = symbols.field(toggle.reads.filter { it.owner == controller.owner }.uniqueHost("播放服务"))
     private val getPlayer = symbols.method(toggle.calls.filter {
@@ -267,10 +267,12 @@ internal class HostRescheduleTargets(symbols: HostSymbols) {
         symbols.method(posCall)
     }.getOrNull()
 
+    private fun currentPlayer(): Any? = service.get(controllerInstance.get(null))?.let { getPlayer.invoke(it) }
+
+    fun automixEnabled(): Boolean? = currentPlayer()?.let { enabled.invoke(it) as Boolean }
+
     fun currentPositionMs(): Pair<String, Long>? {
-        val host = controllerInstance.get(null)
-        val playbackService = service.get(host) ?: return null
-        val actualPlayer = getPlayer.invoke(playbackService) ?: return null
+        val actualPlayer = currentPlayer() ?: return null
         val media = currentMedia.invoke(actualPlayer) ?: return null
         val id = mediaId.get(media) as? String ?: return null
         val pos = (positionMethod?.invoke(actualPlayer) as? Long)?.takeIf { it >= 0L } ?: return null
@@ -278,9 +280,7 @@ internal class HostRescheduleTargets(symbols: HostSymbols) {
     }
 
     fun refresh(affectedKey: String? = null): Boolean {
-        val host = controllerInstance.get(null)
-        val playbackService = service.get(host) ?: return false
-        val actualPlayer = getPlayer.invoke(playbackService) ?: return false
+        val actualPlayer = currentPlayer() ?: return false
         if (enabled.invoke(actualPlayer) != true) return false
         if (bassPlayerClass.isInstance(actualPlayer)) {
             // Never tear down an already-audible overlap or a transition currently committing at its mixer sync.
@@ -303,6 +303,7 @@ internal class HostRescheduleTargets(symbols: HostSymbols) {
                 }
             }
         }
+        val host = controllerInstance.get(null)
         toggleMethod.invoke(host, false)
         toggleMethod.invoke(host, true)
         return true

@@ -9,8 +9,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 internal enum class MixAlgorithm(val label: String) {
-    Original("原有算法"),
-    Spotify("Spotify 算法")
+    Original("J算法"),
+    Spotify("G算法")
 }
 
 internal object SpotifyMixPlanning {
@@ -72,7 +72,7 @@ internal object SpotifyMixPlanning {
         )
         val rhythm = if (match.ratio.straight) match.grid.label else "倍半速${match.grid.label}"
         return DspRecommendation(plan, listOf(
-            "Spotify 算法 · 比较 ${match.compared} 组${rhythm}窗口，按音色、色度、响度、人声倾向、段落、能量突变和漂移选点",
+            "G算法 · 比较 ${match.compared} 组${rhythm}窗口，按音色、色度、响度、人声倾向、段落、能量突变和漂移选点",
             String.format(Locale.ROOT, "A %.3fs → B %.3fs，%d 小节，原速偏差最大 %.0f ms（%.2f 拍）",
                 plan.cueA, plan.cueB, plan.bars, chosen.drift * 1000, chosen.driftInBeats),
             String.format(Locale.ROOT, "人声重叠代理 %.0f%% / 低频重叠 %.0f%% · %s + %s + %s",

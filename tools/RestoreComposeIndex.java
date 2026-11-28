@@ -12,7 +12,7 @@ public final class RestoreComposeIndex {
     public static void main(String[] args) throws Exception {
         Map<String, PackageParts> packages = new TreeMap<>();
         int[] count = {0};
-        Set<String> foundationParts = Set.of(
+        Set<String> composeParts = Set.of(
             "androidx/compose/foundation/BackgroundKt.class",
             "androidx/compose/foundation/BorderKt.class",
             "androidx/compose/foundation/CanvasKt.class",
@@ -22,6 +22,7 @@ public final class RestoreComposeIndex {
             "androidx/compose/foundation/text/BasicTextFieldKt.class",
             "androidx/compose/foundation/layout/FlowLayoutKt.class",
             "androidx/compose/foundation/ClickableKt.class",
+            "androidx/compose/foundation/ContextMenuProvider_desktopKt.class",
             "androidx/compose/foundation/FocusableKt.class",
             "androidx/compose/foundation/gestures/TapGestureDetectorKt.class",
             "androidx/compose/foundation/lazy/LazyDslKt.class",
@@ -29,6 +30,8 @@ public final class RestoreComposeIndex {
             "androidx/compose/foundation/Scrollbar_desktopKt.class",
             "androidx/compose/foundation/v2/Scrollbar_desktopKt.class",
             "androidx/compose/foundation/ScrollKt.class",
+            "androidx/compose/material/IconKt.class",
+            "androidx/compose/material/icons/outlined/MyLocationKt.class",
             "androidx/compose/ui/platform/CompositionLocalsKt.class",
             "androidx/compose/ui/graphics/GraphicsLayerModifierKt.class",
             "androidx/compose/ui/ZIndexModifierKt.class",
@@ -39,7 +42,7 @@ public final class RestoreComposeIndex {
         try (var host = new JarFile(args[0])) {
             for (var entry : Collections.list(host.entries())) {
                 String path = entry.getName();
-                if ((!path.startsWith("androidx/compose/runtime/") && !foundationParts.contains(path)) || !path.endsWith(".class") ||
+                if ((!path.startsWith("androidx/compose/runtime/") && !composeParts.contains(path)) || !path.endsWith(".class") ||
                     path.startsWith("androidx/compose/runtime/saveable/") ||
                     path.startsWith("androidx/compose/runtime/retain/") ||
                     path.startsWith("androidx/compose/runtime/annotation/")) continue;

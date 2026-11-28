@@ -23,6 +23,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,16 +53,20 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.BasicButton
@@ -137,6 +144,9 @@ private data class StagePalette(
     val mixBg: Color,
     val mixTint: Color,
     val outsideDim: Color,
+    val wellBorder: Color,
+    val centerLine: Color,
+    val mixEdge: Color,
     val beatGrid: Color,
     val barGrid: Color,
     val beatTick: Color,
@@ -144,14 +154,17 @@ private data class StagePalette(
     val waveLow: Color,
     val waveMid: Color,
     val waveHigh: Color,
+    val waveHighScale: Float,
     val curveVol: Color,
     val curveEq: Color,
     val curveFilter: Color,
+    val curveEffect: Color,
     val snapCol: Color,
     val playhead: Color,
     val overviewBg: Color,
     val overviewPeak: Color,
-    val overviewWin: Color
+    val overviewWin: Color,
+    val overviewBorder: Color
 )
 
 internal val LocalSkin = staticCompositionLocalOf<Skin> { error("Missing SPW theme") }
@@ -261,53 +274,70 @@ internal fun fallbackSkin(dark: Boolean) = Skin(
     popup = if (dark) Color(0xFF2A2A2A) else Color(0xFFFCFCFC)
 )
 
-private fun stagePalette(skin: Skin): StagePalette {
+private fun stagePalette(skin: Skin, custom: WaveformColorSet = WaveformColorSet()): StagePalette {
     val material = skin.pageBackground.alpha < 1f
-    return if (!skin.isDark) {
+    val base = if (!skin.isDark) {
         StagePalette(
             wellBg = skin.background,
-            mixBg = if (material) Color.White.copy(alpha = 0.22f) else Color(0xFFF8FAFC),
+            mixBg = if (material) Color.White.copy(alpha = 0.24f) else Color(0xFFF9FAFC),
             mixTint = Color.Transparent,
-            outsideDim = if (material) Color.White.copy(alpha = 0.34f) else skin.background.copy(alpha = 0.65f),
-            beatGrid = skin.line.copy(alpha = 0.65f),
-            barGrid = skin.muted.copy(alpha = 0.25f),
-            beatTick = skin.muted.copy(alpha = 0.35f),
-            downbeatTick = skin.accent.copy(alpha = 0.72f),
+            outsideDim = if (material) Color.White.copy(alpha = 0.36f) else skin.background.copy(alpha = 0.64f),
+            wellBorder = skin.line,
+            centerLine = skin.muted.copy(alpha = skin.muted.alpha * 0.22f),
+            mixEdge = skin.accent.copy(alpha = 0.30f),
+            beatGrid = skin.line.copy(alpha = skin.line.alpha * 0.72f),
+            barGrid = skin.muted.copy(alpha = skin.muted.alpha * 0.28f),
+            beatTick = skin.muted.copy(alpha = skin.muted.alpha * 0.42f),
+            downbeatTick = Color(0xFF10B981),
             waveLow = Color(0xFF2563EB),
             waveMid = Color(0xFFF59E0B),
             waveHigh = Color(0xFFFFFFFF),
-            curveVol = Color(0xFF0EA5E9),
-            curveEq = Color(0xFFFACC15),
-            curveFilter = Color(0xFFD946EF),
+            waveHighScale = 0.25f,
+            curveVol = Color(0xFF41ADDF),
+            curveEq = Color(0xFFFFD035),
+            curveFilter = Color(0xFFEF97FF),
+            curveEffect = Color(0xFF64748B),
             snapCol = skin.accent,
             playhead = Color(0xFF10B981),
             overviewBg = skin.background,
-            overviewPeak = Color(0xFF3B82F6).copy(alpha = 0.65f),
-            overviewWin = skin.accent.copy(alpha = 0.22f)
+            overviewPeak = Color(0xFF2563EB),
+            overviewWin = skin.accent.copy(alpha = 0.14f),
+            overviewBorder = skin.accent.copy(alpha = 0.72f)
         )
     } else {
         StagePalette(
-            wellBg = if (material) skin.background else Color(0xFF111317),
-            mixBg = if (material) Color.White.copy(alpha = 0.10f) else Color(0xFF191D23),
+            wellBg = if (material) Color(0x520C0E12) else Color(0xFF141519),
+            mixBg = if (material) Color.White.copy(alpha = 0.06f) else Color(0xFF23252A),
             mixTint = Color.Transparent,
-            outsideDim = Color(0x660B0D10),
-            beatGrid = Color(0xFF252B33),
-            barGrid = Color(0xFF38424E),
-            beatTick = Color(0x559CA3AF),
-            downbeatTick = skin.accent.copy(alpha = 0.80f),
+            outsideDim = if (material) Color(0x3D080A0D) else Color(0x7A0C0D10),
+            wellBorder = skin.line,
+            centerLine = Color(0x1FFFFFFF),
+            mixEdge = Color(0x33FFFFFF),
+            beatGrid = if (material) Color.White.copy(alpha = 0.08f) else Color(0xFF2E3138),
+            barGrid = if (material) Color.White.copy(alpha = 0.18f) else Color(0xFF424650),
+            beatTick = Color(0x669CA3AF),
+            downbeatTick = Color(0xFF22C55E),
             waveLow = Color(0xFF2563EB),
             waveMid = Color(0xFFD97706),
             waveHigh = Color(0xFFF8FAFC),
-            curveVol = Color(0xFF38BDF8),
-            curveEq = Color(0xFFFDE047),
-            curveFilter = Color(0xFFE879F9),
+            waveHighScale = 0.25f,
+            curveVol = Color(0xFF41ADDF),
+            curveEq = Color(0xFFFFD035),
+            curveFilter = Color(0xFFEF97FF),
+            curveEffect = Color(0xFF9CA3AF),
             snapCol = skin.accent,
             playhead = Color(0xFF22C55E),
-            overviewBg = if (material) skin.background else Color(0xFF111317),
-            overviewPeak = Color(0xFF64748B),
-            overviewWin = skin.accent.copy(alpha = 0.34f)
+            overviewBg = if (material) Color(0x470C0E12) else Color(0xFF191B20),
+            overviewPeak = Color(0xFF2442BC),
+            overviewWin = if (material) skin.accent.copy(alpha = 0.22f) else Color(0x1E56C2F0),
+            overviewBorder = if (material) skin.accent.copy(alpha = 0.80f) else Color(0xA656C2F0)
         )
     }
+    return base.copy(
+        waveLow = custom.low?.let(::rgbToColor) ?: base.waveLow,
+        waveMid = custom.mid?.let(::rgbToColor) ?: base.waveMid,
+        waveHigh = custom.high?.let(::rgbToColor) ?: base.waveHigh
+    )
 }
 
 internal data class TrackWaves(
@@ -336,9 +366,17 @@ internal data class EditorPair(
     val incoming: MediaItem?,
     val rowKeys: Pair<String, String>? = null
 ) {
+    fun isSameSelection(other: EditorPair): Boolean =
+        outgoing?.id == other.outgoing?.id && incoming?.id == other.incoming?.id &&
+            (rowKeys == null || other.rowKeys == null || rowKeys == other.rowKeys)
+
     companion object {
         fun displayed(queue: QueueView, pinned: EditorPair?) =
-            pinned ?: EditorPair(queue.nextPair?.first, queue.nextPair?.second)
+            pinned ?: EditorPair(
+                queue.nextPair?.first,
+                queue.nextPair?.second,
+                queue.nextPairQueueIds?.let { (a, b) -> a.toString() to b.toString() }
+            )
     }
 }
 
@@ -350,7 +388,6 @@ internal class AutoMixUiCache {
     var pinnedPair: EditorPair? = null
     var playlistTab: String = "queue"
     var initialized: Boolean = false
-    var queueScrolledToCurrent: Boolean = false
     val covers = PlaylistCoverStore()
     val trackMetadata = mutableStateMapOf<String, TrackAnalysisMetadata>()
     val pairCache = object : LinkedHashMap<PairSnapshotKey, PairAnalysisSnapshot>(8, 0.75f, true) {
@@ -360,6 +397,8 @@ internal class AutoMixUiCache {
 }
 
 private val transitionLengths = linkedMapOf(1 to "1 小节", 2 to "2 小节", 4 to "4 小节", 8 to "8 小节")
+// Keep the final rows reachable without clipping the content sampled by SPW's playback bar.
+private val playerBarInset = 84.dp
 
 @Composable
 private fun SaltCard(content: @Composable ColumnScope.() -> Unit) {
@@ -397,6 +436,7 @@ private fun Chip(
     primary: Boolean = false,
     compact: Boolean = false,
     quiet: Boolean = false,
+    modifier: Modifier = Modifier,
     click: () -> Unit
 ) {
     val skin = LocalSkin.current
@@ -423,7 +463,7 @@ private fun Chip(
     }
     BasicButton(
         onClick = click,
-        modifier = Modifier
+        modifier = modifier
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false },
         enabled = enabled,
@@ -502,6 +542,103 @@ private fun SegmentedTabs(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun AlgorithmSwitchRow(
+    options: List<Pair<String, String>>,
+    selected: String,
+    following: Boolean,
+    onSelect: (String) -> Unit,
+    onToggleFollowing: () -> Unit
+) {
+    val skin = LocalSkin.current
+    val colors = SaltTheme.colors
+    val outerShape = RoundedCornerShape(7.dp)
+    val itemShape = RoundedCornerShape(5.dp)
+    val trackBg = colors.background
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        BasicText(
+            "规划算法",
+            style = SaltTheme.textStyles.sub.copy(color = colors.subText, fontSize = 11.sp),
+            maxLines = 1
+        )
+        Row(
+            Modifier
+                .weight(1f)
+                .height(26.dp)
+                .clip(outerShape)
+                .background(trackBg)
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            for ((key, label) in options) {
+                val active = key == selected
+                var hovered by remember(key) { mutableStateOf(false) }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(itemShape)
+                        .onPointerEvent(PointerEventType.Enter) { hovered = true }
+                        .onPointerEvent(PointerEventType.Exit) { hovered = false }
+                        .background(when {
+                            active -> skin.selectedControl
+                            hovered -> skin.hover
+                            else -> Color.Transparent
+                        })
+                        .then(if (active) Modifier.border(0.8.dp, colors.stroke, itemShape) else Modifier)
+                        .semantics { this.selected = active }
+                        .clickable(role = Role.Tab) { onSelect(key) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        label,
+                        style = SaltTheme.textStyles.sub.copy(
+                            color = if (active) colors.text else colors.subText,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        var followHovered by remember { mutableStateOf(false) }
+        Box(
+            Modifier
+                .width(playlistHeaderActionWidth)
+                .height(26.dp)
+                .clip(outerShape)
+                .onPointerEvent(PointerEventType.Enter) { followHovered = true }
+                .onPointerEvent(PointerEventType.Exit) { followHovered = false }
+                .background(when {
+                    following -> skin.selectedControl
+                    followHovered -> skin.hover
+                    else -> trackBg
+                })
+                .then(if (following) Modifier.border(0.8.dp, colors.stroke, outerShape) else Modifier)
+                .clickable(role = Role.Switch, onClick = onToggleFollowing)
+                .semantics { toggleableState = if (following) ToggleableState.On else ToggleableState.Off },
+            contentAlignment = Alignment.Center
+        ) {
+            BasicText(
+                "跟随播放",
+                style = SaltTheme.textStyles.sub.copy(
+                    color = if (following) colors.text else colors.subText,
+                    fontSize = 11.sp,
+                    fontWeight = if (following) FontWeight.Medium else FontWeight.Normal
+                ),
+                maxLines = 1
+            )
         }
     }
 }
@@ -656,10 +793,16 @@ internal data class PlaylistMember(val syncTrackId: String, val path: String?)
 private val playlistCoverSize = 38.dp
 private val playlistTrackHeight = 56.dp
 private val playlistTransitionHeight = 28.dp
-private val playlistSidePadding = 10.dp
+private val playlistStartPadding = 10.dp
+private val playlistScrollbarInset = 8.dp
+private val playlistScrollbarWidth = 7.dp
+private val playlistEndPadding = playlistScrollbarInset + playlistScrollbarWidth + 6.dp
 private val playlistRowPadding = 8.dp
 private val playlistHandleWidth = 16.dp
 private val playlistHandleHeight = 24.dp
+private val playlistLocateButtonSize = 34.dp
+private val playlistLocateBottomInset = 12.dp
+private val playlistHeaderActionWidth = 74.dp
 
 private class PlaylistReorder(
     val tracks: List<MediaItem>,
@@ -693,6 +836,9 @@ private class PlaylistRowDrag {
 
 private fun playlistRowKey(id: String) = "track:$id"
 
+internal fun playlistDragViewportHeight(viewportHeight: Int, playerBarHeight: Int): Int =
+    (viewportHeight - playerBarHeight).coerceAtLeast(0)
+
 internal fun playlistDragScrollVelocity(y: Float, height: Float, edge: Float, maxSpeed: Float): Float {
     val zone = minOf(edge, height / 3f)
     if (zone <= 0f) return 0f
@@ -708,11 +854,14 @@ private fun PlaylistScrollArea(
     drag: PlaylistRowDrag,
     reorder: PlaylistReorder?,
     rowKeys: List<String>,
-    covers: PlaylistCoverStore,
+    dragRowBackground: (PlaylistDragPosition) -> Color,
+    dragRowContent: @Composable RowScope.(PlaylistDragPosition) -> Unit,
     content: LazyListScope.() -> Unit
 ) {
     val skin = LocalSkin.current
     val density = LocalDensity.current
+    val playerBarHeight = with(density) { playerBarInset.roundToPx() }
+    val layoutDirection = LocalLayoutDirection.current
     val currentReorder by rememberUpdatedState(reorder)
     val origin = drag.position?.origin
     val pendingDrop = drag.drop
@@ -733,7 +882,8 @@ private fun PlaylistScrollArea(
             val seconds = ((now - previous) / 1_000_000_000f).coerceIn(0f, 0.04f)
             previous = now
             val position = drag.position?.takeIf { it.origin === origin } ?: break
-            val speed = playlistDragScrollVelocity(position.y, state.layoutInfo.viewportSize.height.toFloat(), edge, maxSpeed)
+            val height = playlistDragViewportHeight(state.layoutInfo.viewportSize.height, playerBarHeight)
+            val speed = playlistDragScrollVelocity(position.y, height.toFloat(), edge, maxSpeed)
             if ((speed < 0f && state.canScrollBackward) || (speed > 0f && state.canScrollForward)) {
                 var consumed = 0f
                 state.scroll { consumed = scrollBy(speed * seconds) }
@@ -743,17 +893,20 @@ private fun PlaylistScrollArea(
             }
         }
     }
-    Box(modifier.clipToBounds().pointerInput(state, reorder?.keys) {
+    Box(modifier.clipToBounds().pointerInput(state, reorder?.keys, layoutDirection, playerBarHeight) {
         val stride = (playlistTrackHeight.roundToPx() + playlistTransitionHeight.roundToPx()).toFloat()
         val rowHeight = playlistTrackHeight.roundToPx().toFloat()
-        val handleLeft = (playlistSidePadding.roundToPx() + playlistRowPadding.roundToPx()).toFloat()
-        val handleRight = handleLeft + playlistHandleWidth.roundToPx()
+        val handleInset = (playlistEndPadding.roundToPx() + playlistRowPadding.roundToPx()).toFloat()
+        val handleRange = handleInset..(handleInset + playlistHandleWidth.roundToPx())
         val handleHalfHeight = playlistHandleHeight.roundToPx() / 2f
         awaitPointerEventScope {
             while (true) {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val source = currentReorder?.takeIf { it.keys.size > 1 } ?: continue
-                if (drag.drop != null || down.isConsumed || down.position.x !in handleLeft..handleRight ||
+                val distanceFromEnd = if (layoutDirection == LayoutDirection.Ltr) size.width - down.position.x else down.position.x
+                val height = playlistDragViewportHeight(size.height, playerBarHeight)
+                if (drag.drop != null || down.isConsumed || distanceFromEnd !in handleRange ||
+                    down.position.y !in 0f..height.toFloat() ||
                     (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed)) continue
                 val layout = state.layoutInfo
                 val item = layout.visibleItemsInfo.firstOrNull {
@@ -773,7 +926,8 @@ private fun PlaylistScrollArea(
                         val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
                         if (change.isConsumed) break
                         change.consume()
-                        val y = change.position.y.coerceIn(0f, size.height.toFloat())
+                        val height = playlistDragViewportHeight(size.height, playerBarHeight)
+                        val y = change.position.y.coerceIn(0f, height.toFloat())
                         if (!change.pressed || (down.type == PointerType.Mouse && !currentEvent.buttons.isPrimaryPressed)) {
                             val released = drag.position?.takeIf { it.origin === picked }?.copy(y = y) ?: break
                             val target = released.target(stride, source.keys.size)
@@ -791,7 +945,7 @@ private fun PlaylistScrollArea(
                         val active = drag.position
                         if (active?.origin === picked) {
                             drag.position = active.copy(y = y)
-                        } else if (abs(change.position.y - down.position.y) >= viewConfiguration.touchSlop) {
+                        } else if (abs(y - down.position.y) >= viewConfiguration.touchSlop) {
                             drag.position = PlaylistDragPosition(picked, y)
                         }
                     }
@@ -804,18 +958,23 @@ private fun PlaylistScrollArea(
         LazyColumn(
             Modifier.fillMaxSize(),
             state = state,
-            contentPadding = PaddingValues(start = playlistSidePadding, end = playlistSidePadding, top = 8.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(
+                start = playlistStartPadding,
+                end = playlistEndPadding,
+                top = 8.dp,
+                bottom = playerBarInset + playlistLocateButtonSize + playlistLocateBottomInset + 8.dp
+            ),
             content = content
         )
         if (state.canScrollForward || state.canScrollBackward) {
             VerticalScrollbar(
                 adapter = rememberScrollbarAdapter(state),
                 modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
-                    .padding(top = 4.dp, end = 2.dp, bottom = 4.dp)
+                    .padding(top = 4.dp, end = playlistScrollbarInset, bottom = playerBarInset + 4.dp)
                     .semantics { contentDescription = "播放列表滚动条" },
                 style = ScrollbarStyle(
                     minimalHeight = 24.dp,
-                    thickness = 7.dp,
+                    thickness = playlistScrollbarWidth,
                     shape = RoundedCornerShape(4.dp),
                     hoverDurationMillis = 150,
                     unhoverColor = skin.muted.copy(alpha = 0.52f),
@@ -824,28 +983,134 @@ private fun PlaylistScrollArea(
             )
         }
         drag.displayPosition(rowKeys)?.let { position ->
-            val shape = RoundedCornerShape(8.dp)
+            val shape = RoundedCornerShape(10.dp)
             Row(
                 Modifier.fillMaxWidth().offset {
-                    val bottom = (state.layoutInfo.viewportSize.height - playlistTrackHeight.roundToPx()).coerceAtLeast(0)
+                    val height = playlistDragViewportHeight(state.layoutInfo.viewportSize.height, playerBarHeight)
+                    val bottom = (height - playlistTrackHeight.roundToPx()).coerceAtLeast(0)
                     IntOffset(0, (position.y - position.origin.grab).roundToInt().coerceIn(0, bottom))
-                }.padding(horizontal = playlistSidePadding).height(playlistTrackHeight)
+                }.padding(start = playlistStartPadding, end = playlistEndPadding).height(playlistTrackHeight)
                     .graphicsLayer {
                         shadowElevation = 8.dp.toPx()
                         this.shape = shape
                         clip = false
-                    }.background(skin.surface, shape).border(1.dp, skin.accent, shape)
-                    .padding(horizontal = playlistRowPadding),
+                    }.background(dragRowBackground(position), shape).border(1.dp, skin.accent, shape)
+                    .padding(horizontal = playlistRowPadding, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val track = position.origin.track
-                PlaylistCover(track.id, covers, playlistCoverSize)
-                Column(Modifier.weight(1f)) {
-                    BasicText(track.title, style = skin.sub.copy(color = skin.text, fontWeight = FontWeight.Medium),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    BasicText(track.artist, style = skin.sub.copy(color = skin.muted),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                dragRowContent(position)
+            }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.PlaylistTrackRowContent(
+    track: MediaItem,
+    rowNumber: Int,
+    isCurrent: Boolean,
+    isA: Boolean,
+    isB: Boolean,
+    emphasizeIndex: Boolean,
+    covers: PlaylistCoverStore,
+    metadata: TrackAnalysisMetadata?,
+    palette: StagePalette,
+    canReorder: Boolean,
+    handleEnabled: Boolean,
+    handleEmphasized: Boolean
+) {
+    val skin = LocalSkin.current
+    Row(
+        Modifier.weight(1f),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
+            if (isCurrent) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(skin.accent.copy(alpha = if (skin.isDark) 0.24f else 0.14f))
+                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                ) {
+                    BasicText(
+                        "当前",
+                        style = skin.sub.copy(color = skin.accent, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            } else {
+                BasicText(
+                    "$rowNumber",
+                    style = skin.sub.copy(
+                        color = if (isA || isB) skin.text else skin.muted,
+                        fontSize = 11.sp,
+                        fontWeight = if (emphasizeIndex) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                )
+            }
+        }
+        PlaylistCover(track.id, covers, playlistCoverSize)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            BasicText(
+                track.title,
+                style = skin.sub.copy(
+                    color = if (isCurrent) skin.accent else skin.text,
+                    fontWeight = FontWeight.Medium
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (isA) {
+                    val badgeVol = if (skin.isDark) palette.curveVol else Color(0xFF0284C7)
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(badgeVol.copy(alpha = if (skin.isDark) 0.24f else 0.14f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        BasicText("A", style = skin.sub.copy(color = badgeVol, fontSize = 9.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+                if (isB) {
+                    val badgeFilter = if (skin.isDark) palette.curveFilter else Color(0xFF9333EA)
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(badgeFilter.copy(alpha = if (skin.isDark) 0.24f else 0.14f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        BasicText("B", style = skin.sub.copy(color = badgeFilter, fontSize = 9.sp, fontWeight = FontWeight.SemiBold))
+                    }
+                }
+                BasicText(
+                    track.artist,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = skin.sub.copy(color = skin.muted, fontSize = 11.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        PlaylistTrackDetails(track.duration, metadata)
+    }
+    if (canReorder) {
+        Box(
+            Modifier.size(playlistHandleWidth, playlistHandleHeight)
+                .semantics { contentDescription = "拖动调整歌曲位置" },
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(Modifier.size(12.dp, 10.dp)) {
+                val color = skin.muted.copy(alpha = when {
+                    !handleEnabled -> 0.34f
+                    handleEmphasized -> 0.88f
+                    else -> 0.58f
+                })
+                val stroke = 1.3.dp.toPx()
+                for (index in 1..3) {
+                    val y = size.height * index / 4f
+                    drawLine(color, Offset(stroke / 2, y), Offset(size.width - stroke / 2, y), stroke, StrokeCap.Round)
                 }
             }
         }
@@ -1113,8 +1378,16 @@ private fun StackedTimelineMinimap(
     val mover by rememberUpdatedState(onJumpCue)
     val startDrag by rememberUpdatedState(onDragStart)
     val endDrag by rememberUpdatedState(onDragEnd)
-    val envelopeA = remember(waveA.peaks) { WaveformEnvelope(waveA.peaks, useRms = true) }
-    val envelopeB = remember(waveB.peaks) { WaveformEnvelope(waveB.peaks, useRms = true) }
+    val lowA = remember(waveA) {
+        WaveformEnvelope(IntArray(waveA.peaks.size) { i -> max(waveA.peaks[i], waveA.low.getOrElse(i) { 0 }) }, useRms = true)
+    }
+    val midA = remember(waveA.mid) { WaveformEnvelope(waveA.mid, useRms = true) }
+    val highA = remember(waveA.high) { WaveformEnvelope(waveA.high, useRms = true) }
+    val lowB = remember(waveB) {
+        WaveformEnvelope(IntArray(waveB.peaks.size) { i -> max(waveB.peaks[i], waveB.low.getOrElse(i) { 0 }) }, useRms = true)
+    }
+    val midB = remember(waveB.mid) { WaveformEnvelope(waveB.mid, useRms = true) }
+    val highB = remember(waveB.high) { WaveformEnvelope(waveB.high, useRms = true) }
 
     val centerSec = plan.cueA + plan.duration * 0.5
     val halfSpan = maxOf(waveA.duration, waveB.duration, 60.0) * 1.02
@@ -1128,7 +1401,7 @@ private fun StackedTimelineMinimap(
             .height(44.dp)
             .clip(RoundedCornerShape(8.dp))
             .background(palette.overviewBg)
-            .border(0.5.dp, skin.line, RoundedCornerShape(8.dp))
+            .border(0.8.dp, palette.wellBorder, RoundedCornerShape(8.dp))
             .pointerInput(waveA, waveB) {
                 detectTapGestures { pos ->
                     if (size.width <= 0) return@detectTapGestures
@@ -1169,24 +1442,40 @@ private fun StackedTimelineMinimap(
         val edgeInset = 1.dp.toPx()
         if (w <= 0f || h <= 2 * edgeInset) return@Canvas
         val halfH = h / 2f
-        clipRect {
-            drawPath(envelopeA.path(tMin, totalSpan, w, halfH * 0.5f, halfH * 0.38f), palette.overviewPeak)
-            drawPath(envelopeB.path(tMin - bStart, totalSpan, w, halfH * 1.5f, halfH * 0.38f),
-                palette.waveMid.copy(alpha = 0.72f))
-        }
-
-        drawLine(skin.line.copy(alpha = 0.6f), Offset(0f, halfH), Offset(w, halfH), 0.5.dp.toPx())
-
         val winW = maxOf((plan.duration / totalSpan * w).toFloat(), 16.dp.toPx()).coerceAtMost(w)
         val winX = (w - winW) * 0.5f
+
+        clipRect {
+            val centerYA = halfH * 0.5f
+            val centerYB = halfH * 1.5f
+            val lowScale = halfH * 0.42f
+            val midScale = halfH * 0.36f
+            val highScale = halfH * palette.waveHighScale
+
+            drawPath(lowA.path(tMin, totalSpan, w, centerYA, lowScale), palette.waveLow)
+            drawPath(midA.path(tMin, totalSpan, w, centerYA, midScale), palette.waveMid)
+            drawPath(highA.path(tMin, totalSpan, w, centerYA, highScale), palette.waveHigh)
+
+            drawPath(lowB.path(tMin - bStart, totalSpan, w, centerYB, lowScale), palette.waveLow)
+            drawPath(midB.path(tMin - bStart, totalSpan, w, centerYB, midScale), palette.waveMid)
+            drawPath(highB.path(tMin - bStart, totalSpan, w, centerYB, highScale), palette.waveHigh)
+        }
+
+        drawLine(palette.centerLine, Offset(0f, halfH), Offset(w, halfH), 0.5.dp.toPx())
+
+        if (winX > 0f) {
+            drawRect(palette.outsideDim, Offset.Zero, Size(winX, h))
+            drawRect(palette.outsideDim, Offset(winX + winW, 0f), Size(w - winX - winW, h))
+        }
+
         val cr = CornerRadius(4.dp.toPx(), 4.dp.toPx())
         drawRoundRect(palette.overviewWin, Offset(winX, edgeInset), Size(winW, h - 2 * edgeInset), cr)
         drawRoundRect(
-            skin.accent.copy(alpha = 0.72f),
+            palette.overviewBorder,
             Offset(winX, edgeInset),
             Size(winW, h - 2 * edgeInset),
             cr,
-            style = Stroke(width = 1.2.dp.toPx())
+            style = Stroke(width = 1.1.dp.toPx())
         )
     }
 }
@@ -1232,7 +1521,7 @@ private fun BeatGridSeam(
 
         val dotYA = 6.75.dp.toPx()
         val dotYB = 17.25.dp.toPx()
-        val beatDotCol = skin.muted.copy(alpha = 0.34f)
+        val beatDotCol = palette.beatTick
 
         fun drawBeatGrid(wave: TrackWaves, cue: Double, centerY: Float) {
             val halfTick = 3.75.dp.toPx()
@@ -1243,7 +1532,7 @@ private fun BeatGridSeam(
                 val x = uToX(offset)
                 if (wave.downbeats.binarySearch(beat) >= 0) {
                     drawLine(
-                        palette.playhead,
+                        palette.downbeatTick,
                         Offset(x, centerY - halfTick),
                         Offset(x, centerY + halfTick),
                         2.8.dp.toPx(),
@@ -1261,7 +1550,7 @@ private fun BeatGridSeam(
         drawBeatGrid(waveA, plan.cueA, dotYA)
         drawBeatGrid(waveB, plan.cueB, dotYB)
 
-        val edgeCol = skin.accent.copy(alpha = 0.28f)
+        val edgeCol = palette.mixEdge
         drawLine(edgeCol, Offset(mixL, 0f), Offset(mixL, h), 1.dp.toPx())
         drawLine(edgeCol, Offset(mixL + mixW, 0f), Offset(mixL + mixW, h), 1.dp.toPx())
 
@@ -1284,7 +1573,7 @@ private fun DeckStage(
     waveA: TrackWaves,
     waveB: TrackWaves,
     deckHeight: Dp,
-    tempoPair: String?,
+    editFeedback: String?,
     plan: Plan,
     editPlan: Plan,
     audibleWindow: TransitionWindow?,
@@ -1302,10 +1591,13 @@ private fun DeckStage(
     onEditStart: () -> Unit,
     onEditEnd: () -> Unit,
     onSeekPreview: (Double) -> Unit,
+    customWaveColors: WaveformColorSet,
+    onPreviewWaveColor: (WaveformBand, Int?) -> Unit,
+    onCommitWaveColor: (WaveformBand, Int?) -> Unit,
     editActions: @Composable () -> Unit
 ) {
     val skin = LocalSkin.current
-    val palette = remember(skin) { stagePalette(skin) }
+    val palette = remember(skin, customWaveColors) { stagePalette(skin, customWaveColors) }
     val curPlan by rememberUpdatedState(editPlan)
     val gainKnots = remember(plan, audibleWindow) { audibleWindow?.gains(plan).orEmpty() }
     val setter by rememberUpdatedState(onUpdate)
@@ -1377,7 +1669,7 @@ private fun DeckStage(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                BasicText("${bpm.roundToInt()} BPM", style = skin.sub.copy(color = skin.text, fontWeight = FontWeight.Medium))
+                BasicText("${TrackAnalysisMetadata.formatBpm(bpm)} BPM", style = skin.sub.copy(color = skin.text, fontWeight = FontWeight.Medium))
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(5.dp))
@@ -1524,18 +1816,21 @@ private fun DeckStage(
             val sourceStartX = ((-left / span) * w).toFloat().coerceIn(0f, w)
             val sourceEndX = (((tw.duration - left) / span) * w).toFloat().coerceIn(0f, w)
             if (sourceStartX < sourceEndX) {
+                val lowScale = h * 0.44f
+                val midScale = h * 0.39f
+                val highScale = h * palette.waveHighScale
                 clipRect(left = sourceStartX, right = sourceEndX) {
-                    drawPath(low.path(left, span, w, midY, h * 0.44f), palette.waveLow)
-                    drawPath(mid.path(left, span, w, midY, h * 0.39f), palette.waveMid)
-                    drawPath(high.path(left, span, w, midY, h * 0.25f), palette.waveHigh)
+                    drawPath(low.path(left, span, w, midY, lowScale), palette.waveLow)
+                    drawPath(mid.path(left, span, w, midY, midScale), palette.waveMid)
+                    drawPath(high.path(left, span, w, midY, highScale), palette.waveHigh)
                 }
             }
-            drawLine(skin.line, Offset(0f, midY), Offset(w, midY), 0.5.dp.toPx())
+            drawLine(palette.centerLine, Offset(0f, midY), Offset(w, midY), 0.5.dp.toPx())
 
             drawRect(palette.outsideDim, Offset.Zero, Size(mixL, h))
             drawRect(palette.outsideDim, Offset(mixR, 0f), Size(w - mixR, h))
 
-            val edgeCol = skin.accent.copy(alpha = 0.28f)
+            val edgeCol = palette.mixEdge
             drawLine(edgeCol, Offset(mixL, 0f), Offset(mixL, h), 1.dp.toPx())
             drawLine(edgeCol, Offset(mixR, 0f), Offset(mixR, h), 1.dp.toPx())
 
@@ -1545,16 +1840,13 @@ private fun DeckStage(
             fun plotCurve(parameter: TransitionParameter, color: Color, points: List<Pair<Double, Double>>) {
                 if (points.isEmpty()) return
                 val alpha = opacity(parameter)
-                val width = if (emphasizedParameter == parameter) 2.8.dp else 2.2.dp
-                val curveStroke = Stroke(width.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                val haloStroke = Stroke((width + 1.6.dp).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                val haloColor = if (skin.isDark) Color(0xA6000000) else Color(0x700F172A)
+                val width = (if (emphasizedParameter == parameter) 2.5.dp else 1.8.dp).toPx() + 2f
+                val curveStroke = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 val path = Path()
                 points.forEachIndexed { index, (progress, v) ->
                     val pt = Offset(mixL + mixW * progress.toFloat(), h * (0.91f - 0.82f * v.toFloat()))
                     if (index == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
                 }
-                drawPath(path, haloColor.copy(alpha = haloColor.alpha * alpha), style = haloStroke)
                 drawPath(path, color.copy(alpha = color.alpha * alpha), style = curveStroke)
             }
 
@@ -1601,7 +1893,7 @@ private fun DeckStage(
                 if (idx == 0 && (plan.effect != TransitionEffect.None || emphasizedParameter == TransitionParameter.EFFECT)) {
                     val wet = audibleWindow.effectKnots(plan.effect)
                     val scale = if (plan.effect.reverb) 0.4 else 1.0
-                    plotCurve(TransitionParameter.EFFECT, skin.muted, wet.map { (progress, level) ->
+                    plotCurve(TransitionParameter.EFFECT, palette.curveEffect, wet.map { (progress, level) ->
                         audibleWindow.phase(progress) to (0.10 + scale * level)
                     })
                 }
@@ -1670,7 +1962,7 @@ private fun DeckStage(
         // 2. Track A info row directly above Deck A.
         TrackInfoRow(0, waveA, trackA)
 
-        // 3. Panoramic Dual-Deck Well with center Play/Stop and bottom Bar pill.
+        // 3. Panoramic Dual-Deck Well with center Play/Stop.
         val wellShape = RoundedCornerShape(10.dp)
         val glassReady = !LocalAutoMixPageEntering.current && !LocalAutoMixPageClosing.current
         val stageGlass = rememberGlassSource()
@@ -1678,7 +1970,7 @@ private fun DeckStage(
             Modifier
                 .fillMaxWidth()
                 .clip(wellShape)
-                .border(1.dp, skin.line, wellShape)
+                .border(1.dp, palette.wellBorder, wellShape)
         ) {
             Column(Modifier.fillMaxWidth().then(if (glassReady) Modifier.glassSource(stageGlass) else Modifier)) {
                 DeckCanvas(0, waveA)
@@ -1688,6 +1980,11 @@ private fun DeckStage(
 
             // Center Floating Audition Pill (Play triangle / Stop square) with SaltUI Glass.
             val btnShape = RoundedCornerShape(10.dp)
+            val stageControlIcon = when {
+                !skin.isDark -> if (canAudition) skin.text else skin.muted
+                canAudition -> Color(0xFFF3F4F6)
+                else -> Color(0x73F3F4F6)
+            }
             var auditionHovered by remember { mutableStateOf(false) }
             BasicButton(
                 onClick = onToggleAudition,
@@ -1703,18 +2000,35 @@ private fun DeckStage(
                 size = ControlSize.Small,
                 shape = btnShape,
                 colors = ButtonColors(
-                    containerColor = when {
-                        glassReady && auditionHovered && canAudition -> skin.hover.copy(alpha = 0.45f)
-                        glassReady -> Color.Transparent
-                        auditionHovered && canAudition -> skin.hover.compositeOver(skin.popupBackground())
-                        else -> skin.popupBackground().copy(alpha = 0.94f)
+                    containerColor = if (skin.isDark) {
+                        when {
+                            glassReady && auditionHovered && canAudition -> Color(0x884A4E58)
+                            glassReady -> Color(0x662B2E36)
+                            auditionHovered && canAudition -> Color(0xEB3F434D)
+                            else -> Color(0xE02A2D35)
+                        }
+                    } else {
+                        when {
+                            glassReady && auditionHovered && canAudition ->
+                                if (skin.pageBackground.alpha < 1f) skin.hover else skin.hover.copy(alpha = 0.55f)
+                            glassReady -> Color.White.copy(alpha = 0.52f)
+                            auditionHovered && canAudition -> skin.hover.compositeOver(skin.popupBackground())
+                            else -> skin.popupBackground().copy(alpha = 0.94f)
+                        }
                     },
-                    contentColor = skin.text,
-                    disabledContainerColor = if (glassReady) Color.Transparent else skin.popupBackground(),
-                    disabledContentColor = skin.muted
+                    contentColor = stageControlIcon,
+                    disabledContainerColor = if (skin.isDark) {
+                        if (glassReady) Color(0x402B2E36) else Color(0xBF2A2D35)
+                    } else {
+                        if (glassReady) Color.White.copy(alpha = 0.35f) else skin.popupBackground()
+                    },
+                    disabledContentColor = if (skin.isDark) Color(0x73F3F4F6) else skin.muted
                 ),
-                border = if (glassReady) BorderStroke(0.5.dp, SolidColor(skin.line.copy(alpha = 0.65f)))
-                    else BorderStroke(1.dp, SolidColor(skin.line)),
+                border = if (skin.isDark) {
+                    BorderStroke(0.8.dp, SolidColor(Color.White.copy(alpha = 0.18f)))
+                } else {
+                    BorderStroke(if (glassReady) 0.5.dp else 1.dp, SolidColor(skin.line.copy(alpha = if (glassReady) 0.75f else 1f)))
+                },
                 contentPadding = PaddingValues(0.dp),
                 indication = null
             ) {
@@ -1723,9 +2037,9 @@ private fun DeckStage(
                     val h = size.height
                     if (isPlaying || rendering) {
                         drawRoundRect(
-                            color = skin.accent,
-                            topLeft = Offset(w * 0.16f, h * 0.16f),
-                            size = Size(w * 0.68f, h * 0.68f),
+                            color = if (skin.isDark) stageControlIcon else skin.accent,
+                            topLeft = Offset(w * 0.18f, h * 0.18f),
+                            size = Size(w * 0.64f, h * 0.64f),
                             cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                         )
                     } else {
@@ -1735,48 +2049,11 @@ private fun DeckStage(
                             lineTo(w * 0.22f, h * 0.88f)
                             close()
                         }
-                        drawPath(tri, color = skin.text)
+                        drawPath(tri, color = stageControlIcon)
                     }
                 }
             }
 
-            // Bottom-Center Floating Bar Count Pill (cycles 2 -> 4 -> 8 -> 2) with SaltUI Glass.
-            val barShape = RoundedCornerShape(14.dp)
-            var barHovered by remember { mutableStateOf(false) }
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 6.dp)
-                    .then(if (glassReady) Modifier.glass(stageGlass, shape = barShape) else Modifier)
-                    .clip(barShape)
-                    .onPointerEvent(PointerEventType.Enter) { barHovered = true }
-                    .onPointerEvent(PointerEventType.Exit) { barHovered = false }
-                    .background(when {
-                        glassReady && barHovered -> skin.hover.copy(alpha = 0.45f)
-                        glassReady -> Color.Transparent
-                        else -> skin.popupBackground().copy(alpha = 0.92f)
-                    })
-                    .border(
-                        if (glassReady) 0.5.dp else 0.8.dp,
-                        if (glassReady) skin.line.copy(alpha = 0.65f) else skin.line,
-                        barShape
-                    )
-                    .clickable {
-                        val nextBars = when (curPlan.bars) {
-                            1 -> 2
-                            2 -> 4
-                            4 -> 8
-                            else -> 1
-                        }
-                        onUpdate(curPlan.withBars(nextBars, lengthA, lengthB))
-                    }
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                BasicText(
-                    "${plan.bars} 个小节",
-                    style = skin.sub.copy(color = skin.text, fontWeight = FontWeight.Medium)
-                )
-            }
         }
 
         // 4. Track B info row directly below Deck B.
@@ -1792,12 +2069,18 @@ private fun DeckStage(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                val effectLegend = if (plan.effect != TransitionEffect.None || emphasizedParameter == TransitionParameter.EFFECT) " · 灰效果" else ""
-                val swapLegend = if (usesMovableSwap(plan)) " · 竖线拖动调交接点" else ""
-                Label("波形：蓝低频 · 橙中频 · 白高频  |  曲线：青音量 · 黄均衡 · 紫滤波$effectLegend$swapLegend", small = true)
-                (activeSnapMsg ?: tempoPair)?.let { msg ->
+                WaveformColorLegend(
+                    lowColor = palette.waveLow,
+                    midColor = palette.waveMid,
+                    highColor = palette.waveHigh,
+                    customColors = customWaveColors,
+                    onPreviewColor = onPreviewWaveColor,
+                    onCommitColor = onCommitWaveColor
+                )
+                activeSnapMsg?.let { msg ->
                     BasicText(msg, style = skin.sub.copy(color = skin.accent, fontWeight = FontWeight.Medium))
                 }
+                editFeedback?.let { Label(it, small = true) }
             }
             editActions()
         }
@@ -1810,7 +2093,6 @@ private fun normPathStr(p: String): String = p.trim().replace('/', '\\').lowerca
 private fun EditorHeader(
     skin: Skin,
     plugin: MainPlugin,
-    statusText: String,
     onBack: (() -> Unit)?,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
@@ -1823,7 +2105,6 @@ private fun EditorHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1840,38 +2121,26 @@ private fun EditorHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            var statusHovered by remember { mutableStateOf(false) }
-            Row(
-                Modifier
-                    .weight(1f, fill = false)
-                    .clip(skin.smallShape)
-                    .onPointerEvent(PointerEventType.Enter) { statusHovered = true }
-                    .onPointerEvent(PointerEventType.Exit) { statusHovered = false }
-                    .background(if (statusHovered) skin.hover else Color.Transparent)
-                    .clickable { MainPlugin.showStatus() }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val activeDot = plugin.bridge != null
-                Box(Modifier.size(6.dp).clip(CircleShape).background(if (activeDot) skin.success else skin.muted.copy(alpha = 0.5f)))
-                BasicText(
-                    plugin.status,
-                    style = skin.sub.copy(color = skin.muted),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (statusText.isNotBlank()) {
-                BasicText(
-                    statusText,
-                    modifier = Modifier.widthIn(max = 220.dp).padding(end = 4.dp),
-                    style = skin.sub.copy(color = skin.muted),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+        Row(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (plugin.morvaniumDisabled) {
+                Row(
+                    Modifier.weight(1f, fill = false),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(6.dp).background(skin.error, CircleShape))
+                    BasicText(
+                        "未开启 Morvanium",
+                        style = skin.sub.copy(color = skin.muted),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             actions()
             plugin.updates?.let { AutoMixAboutAction(plugin.pluginContext.pluginVersion, it) }
@@ -1928,8 +2197,10 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
         var applyingQueueOrder by remember { mutableStateOf(false) }
         var scanNote by remember { mutableStateOf("") }
         var pinnedPair by remember(cache) { mutableStateOf(cache.pinnedPair) }
+        val writingPlans = remember { mutableStateMapOf<String, PlanWrite>() }
         val following = pinnedPair == null
-        val (a, b, selectedPairKeys) = EditorPair.displayed(queue, pinnedPair)
+        val displayedPair = EditorPair.displayed(queue, pinnedPair)
+        val (a, b, selectedPairKeys) = displayedPair
         var playlistTab by remember(cache) { mutableStateOf(cache.playlistTab) }
         val queueScroll = rememberLazyListState()
         val playlistScroll = if (playlistTab == "queue") queueScroll else key(
@@ -1950,9 +2221,13 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             cache.pinnedPair = selection
         }
 
-        fun selectPair(pair: Pair<MediaItem, MediaItem>, keys: Pair<String, String>? = null) {
-            showPair(EditorPair(pair.first, pair.second, keys))
+        fun selectPair(selection: EditorPair) {
+            if (pinnedPair == null && selection.isSameSelection(displayedPair)) return
+            showPair(selection)
         }
+
+        fun selectPair(pair: Pair<MediaItem, MediaItem>, keys: Pair<String, String>? = null) =
+            selectPair(EditorPair(pair.first, pair.second, keys))
 
         fun selectTab(tab: String) {
             playlistTab = tab
@@ -2061,6 +2336,25 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             }
         }
 
+        fun removeSavedPair(from: MediaItem, to: MediaItem) {
+            val key = pairKey(from.id, to.id)
+            val saved = plugin.plans.value[key] ?: return
+            if (key in writingPlans) return
+            writingPlans[key] = PlanWrite.Delete
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { plugin.remove(from.id, to.id) }
+                    if (plugin.drafts[key] == saved) plugin.drafts.remove(key)
+                } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    val reason = failure.message ?: failure.javaClass.simpleName
+                    WorkshopApi.ui.toast("删除失败 · $reason", WorkshopApi.Ui.ToastType.Error)
+                } finally {
+                    writingPlans.remove(key)
+                }
+            }
+        }
+
         val activePlaylist = playlists.firstOrNull { it.id == selectedPlaylistId }
         val activePlaylistItems = remember(activePlaylist) { activePlaylist?.tracks?.map { it.item }.orEmpty() }
         val metadataPathsByKey = remember(playlistTab, queueEntries, activePlaylist) {
@@ -2113,7 +2407,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             }
         }
 
-        fun handleMoveQueue(fromIdx: Int, toIdx: Int, onRejected: () -> Unit = {}) {
+        fun handleMoveQueue(fromIdx: Int, toIdx: Int, onRejected: () -> Unit) {
             val bridge = plugin.bridge
             if (bridge == null || movingQueue || scanningQueue || fromIdx !in queueEntries.indices ||
                 toIdx !in queueEntries.indices || fromIdx == toIdx) {
@@ -2141,7 +2435,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             }
         }
 
-        fun handleMovePlaylist(playlistId: String, fromIdx: Int, toIdx: Int, onRejected: () -> Unit = {}) {
+        fun handleMovePlaylist(playlistId: String, fromIdx: Int, toIdx: Int, onRejected: () -> Unit) {
             if (movingPlaylist || plugin.bridge?.canReorderPlaylists != true) {
                 onRejected()
                 return
@@ -2267,7 +2561,6 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             try {
                 plugin.worker.stopPreview()
                 action(bridge)
-                showPair(null)
             } catch (e: Exception) {
                 val reason = e.cause?.message ?: e.message ?: "宿主播放接口不可用"
                 WorkshopApi.ui.toast("播放歌曲失败 · $reason", WorkshopApi.Ui.ToastType.Error)
@@ -2327,8 +2620,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             moveEnabled: Boolean = true,
             isAdjacent: (Int) -> Boolean = { true },
             wrapAround: Boolean = false,
-            onPlay: ((Int) -> Unit)? = null,
-            onMove: (fromIdx: Int, toIdx: Int) -> Unit
+            onPlay: ((Int) -> Unit)? = null
         ) {
             val (highlightIdxA, highlightIdxB) = resolveHighlightedPair(
                 tracks, rowKeys, currentTrackIndex, isAdjacent, wrapAround
@@ -2427,146 +2719,20 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (canReorder) {
-                                Box(
-                                    Modifier
-                                        .width(playlistHandleWidth)
-                                        .height(playlistHandleHeight)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .semantics { contentDescription = "拖动调整歌曲位置" },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Canvas(Modifier.size(8.dp, 13.dp)) {
-                                        val dotCol = skin.muted.copy(alpha = if (rowHovered || isA || isB) 0.78f else 0.34f)
-                                        val r = 1.2.dp.toPx()
-                                        val xs = floatArrayOf(size.width * 0.25f, size.width * 0.75f)
-                                        val ys = floatArrayOf(size.height * 0.20f, size.height * 0.50f, size.height * 0.80f)
-                                        for (x in xs) for (y in ys) {
-                                            drawCircle(dotCol, radius = r, center = Offset(x, y))
-                                        }
-                                    }
-                                }
-                            }
-                            Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                                if (idx == currentTrackIndex) {
-                                    Box(
-                                        Modifier
-                                            .clip(RoundedCornerShape(4.dp))
-                                            .background(skin.accent.copy(alpha = if (skin.isDark) 0.24f else 0.14f))
-                                            .padding(horizontal = 3.dp, vertical = 1.dp)
-                                    ) {
-                                        BasicText(
-                                            "当前",
-                                            style = skin.sub.copy(color = skin.accent, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
-                                        )
-                                    }
-                                } else {
-                                    BasicText(
-                                        "${rowNumbers.getOrNull(idx) ?: (idx + 1)}",
-                                        style = skin.sub.copy(
-                                            color = if (isA || isB) skin.text else skin.muted,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (isA || isB || isDragging) FontWeight.SemiBold else FontWeight.Normal
-                                        )
-                                    )
-                                }
-                            }
-                            PlaylistCover(track.id, covers, playlistCoverSize)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                BasicText(
-                                    track.title,
-                                    style = skin.sub.copy(
-                                        color = if (idx == currentTrackIndex) skin.accent else skin.text,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (isA) {
-                                        Box(
-                                            Modifier
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(palette.curveVol.copy(alpha = if (skin.isDark) 0.24f else 0.14f))
-                                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                        ) {
-                                            BasicText("A", style = skin.sub.copy(color = palette.curveVol, fontSize = 9.sp, fontWeight = FontWeight.SemiBold))
-                                        }
-                                    }
-                                    if (isB) {
-                                        Box(
-                                            Modifier
-                                                .clip(RoundedCornerShape(3.dp))
-                                                .background(palette.curveFilter.copy(alpha = if (skin.isDark) 0.24f else 0.14f))
-                                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                                        ) {
-                                            BasicText("B", style = skin.sub.copy(color = palette.curveFilter, fontSize = 9.sp, fontWeight = FontWeight.SemiBold))
-                                        }
-                                    }
-                                    BasicText(
-                                        track.artist,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                        style = skin.sub.copy(color = skin.muted, fontSize = 11.sp),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            PlaylistTrackDetails(track.duration, trackMetadata[track.path])
-                        }
-                        if (canReorder) {
-                            val showArrows = rowHovered || isA || isB
-                            Column(
-                                Modifier.graphicsLayer { alpha = if (showArrows) 1f else 0f },
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                val upEnabled = showArrows && moveEnabled && dragPosition == null && idx > 0
-                                val downEnabled = showArrows && moveEnabled && dragPosition == null && idx + 1 < tracks.size
-                                var upHovered by remember(rowKey) { mutableStateOf(false) }
-                                var downHovered by remember(rowKey) { mutableStateOf(false) }
-                                Box(
-                                    Modifier
-                                        .size(20.dp)
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .onPointerEvent(PointerEventType.Enter) { upHovered = true }
-                                        .onPointerEvent(PointerEventType.Exit) { upHovered = false }
-                                        .background(if (upHovered && upEnabled) skin.background else Color.Transparent)
-                                        .clickable(enabled = upEnabled) { onMove(idx, idx - 1) }
-                                        .semantics { contentDescription = "上移歌曲" },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Canvas(Modifier.size(7.dp)) {
-                                        val col = if (upEnabled) skin.text else skin.muted.copy(alpha = 0.35f)
-                                        val stroke = 1.3.dp.toPx()
-                                        drawLine(col, Offset(size.width * 0.15f, size.height * 0.70f), Offset(size.width * 0.50f, size.height * 0.25f), stroke, StrokeCap.Round)
-                                        drawLine(col, Offset(size.width * 0.50f, size.height * 0.25f), Offset(size.width * 0.85f, size.height * 0.70f), stroke, StrokeCap.Round)
-                                    }
-                                }
-                                Box(
-                                    Modifier
-                                        .size(20.dp)
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .onPointerEvent(PointerEventType.Enter) { downHovered = true }
-                                        .onPointerEvent(PointerEventType.Exit) { downHovered = false }
-                                        .background(if (downHovered && downEnabled) skin.background else Color.Transparent)
-                                        .clickable(enabled = downEnabled) { onMove(idx, idx + 1) }
-                                        .semantics { contentDescription = "下移歌曲" },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Canvas(Modifier.size(7.dp)) {
-                                        val col = if (downEnabled) skin.text else skin.muted.copy(alpha = 0.35f)
-                                        val stroke = 1.3.dp.toPx()
-                                        drawLine(col, Offset(size.width * 0.15f, size.height * 0.30f), Offset(size.width * 0.50f, size.height * 0.75f), stroke, StrokeCap.Round)
-                                        drawLine(col, Offset(size.width * 0.50f, size.height * 0.75f), Offset(size.width * 0.85f, size.height * 0.30f), stroke, StrokeCap.Round)
-                                    }
-                                }
-                            }
-                        }
+                        PlaylistTrackRowContent(
+                            track = track,
+                            rowNumber = rowNumbers.getOrNull(idx) ?: (idx + 1),
+                            isCurrent = idx == currentTrackIndex,
+                            isA = isA,
+                            isB = isB,
+                            emphasizeIndex = isA || isB || isDragging,
+                            covers = covers,
+                            metadata = trackMetadata[track.path],
+                            palette = palette,
+                            canReorder = canReorder,
+                            handleEnabled = moveEnabled,
+                            handleEmphasized = rowHovered || isA || isB
+                        )
                     }
 
                     if (hasNext || hasWrap) {
@@ -2578,7 +2744,6 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                         val unsaved = plugin.drafts[transitionKey]?.let { it != savedPlan } == true
                         val isEditing = idx == highlightIdxA && nextIdx == highlightIdxB
                         val emphasized = isEditing || savedPlan != null || unsaved
-                        val prefix = if (hasWrap) "循环过渡" else "过渡"
                         val pillShape = RoundedCornerShape(7.dp)
                         var connHovered by remember(transitionKey, idx) { mutableStateOf(false) }
                         val pillBg = when {
@@ -2599,12 +2764,10 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                             else -> skin.muted
                         }
                         val pillText = when {
-                            unsaved -> "$prefix · 未保存修改"
-                            isEditing && savedPlan != null -> "正在编辑 · ${planSummary(savedPlan)}"
-                            isEditing -> "正在编辑 · 自动规划"
-                            savedPlan != null -> "${planSummary(savedPlan)} · 已保存"
-                            hasWrap -> "循环过渡 · 自动规划"
-                            else -> "自动规划"
+                            unsaved -> if (isEditing) null else "未保存修改"
+                            savedPlan != null -> planSummary(savedPlan)
+                            hasWrap -> "循环过渡 · 自动"
+                            else -> "自动"
                         }
                         val connAlpha by animateFloatAsState(
                             targetValue = if (dragPosition != null) 0.18f else 1f
@@ -2623,43 +2786,37 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (canReorder) {
-                                Spacer(Modifier.width(playlistHandleWidth))
-                            }
                             Spacer(Modifier.width(26.dp))
                             Box(Modifier.width(playlistCoverSize).fillMaxHeight(), contentAlignment = Alignment.Center) {
                                 Box(Modifier.width(1.5.dp).fillMaxHeight().background(stemCol))
-                                Box(
-                                    Modifier
-                                        .size(if (emphasized) 6.dp else 5.dp)
-                                        .clip(CircleShape)
-                                        .background(if (emphasized) skin.accent else if (connHovered) skin.muted else skin.line)
-                                        .border(1.dp, skin.pageBackground, CircleShape)
-                                )
                             }
                             Row(
                                 Modifier
+                                    .sizeIn(minWidth = 28.dp, minHeight = 22.dp)
                                     .clip(pillShape)
                                     .onPointerEvent(PointerEventType.Enter) { connHovered = true }
                                     .onPointerEvent(PointerEventType.Exit) { connHovered = false }
                                     .background(pillBg)
                                     .then(if (pillBorder != Color.Transparent) Modifier.border(0.8.dp, pillBorder, pillShape) else Modifier)
-                                    .clickable { selectPair(t1 to t2, rowKey to rowKeys[nextIdx]) }
+                                    .semantics { if (pillText == null) contentDescription = "编辑 ${t1.title} 到 ${t2.title} 的转场" }
+                                    .clickable(role = Role.Button) { selectPair(t1 to t2, rowKey to rowKeys[nextIdx]) }
                                     .padding(horizontal = 8.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                BasicText(
-                                    pillText,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                    style = skin.sub.copy(
-                                        color = pillTextCol,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (emphasized) FontWeight.Medium else FontWeight.Normal
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (pillText != null) {
+                                    BasicText(
+                                        pillText,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        style = skin.sub.copy(
+                                            color = pillTextCol,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (emphasized) FontWeight.Medium else FontWeight.Normal
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Canvas(Modifier.size(5.dp, 7.dp)) {
                                     val middle = Offset(size.width * 0.80f, size.height * 0.50f)
                                     val stroke = 1.dp.toPx()
@@ -2676,15 +2833,16 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
         }
 
         @Composable
-        fun PlaylistPanel(modifier: Modifier = Modifier) {
+        fun PlaylistPanel(modifier: Modifier, removeCurrentPair: (() -> Unit)?) {
             val curQueueIdx = queueEntries.indexOfFirst { it.displayIndex == queue.currentIndex }
-            LaunchedEffect(playlistTab, curQueueIdx, pageEntering) {
-                if (playlistTab == "queue" && curQueueIdx >= 0 && !pageEntering && !cache.queueScrolledToCurrent) {
-                    cache.queueScrolledToCurrent = true
-                    // Item 0 is queue-header; scrolling to curQueueIdx keeps the current track near the top with context.
-                    queueScroll.scrollToItem(curQueueIdx)
+            val locateIndex = queueEntries.getOrNull(curQueueIdx)?.item?.id?.let { currentId ->
+                when (playlistTab) {
+                    "queue" -> curQueueIdx + 1 // Item 0 is the queue header.
+                    "playlists" -> activePlaylistItems.indexOfFirst { it.id == currentId }
+                    "saved" -> savedPairs.indexOfFirst { (outgoing, incoming) -> outgoing.id == currentId || incoming.id == currentId }
+                    else -> -1
                 }
-            }
+            } ?: -1
             val hasQueueWrap = queueEntries.size > 1 &&
                 queueEntries.first().displayIndex == 0 &&
                 queueEntries.last().displayIndex == queue.order.lastIndex &&
@@ -2708,33 +2866,27 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                 else -> null
             }
 
-            Column(modifier) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            Row(modifier) {
+                Box(Modifier.fillMaxHeight().width(1.dp).background(skin.line))
+                Column(Modifier.weight(1f).fillMaxHeight()) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        BasicText(
-                            "播放列表",
-                            modifier = Modifier.weight(1f),
-                            style = skin.main.copy(color = skin.text, fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Chip(if (following) "跟随播放" else "当前转场", compact = true, quiet = true, selected = following) {
-                                showPair(null)
-                                selectTab("queue")
-                                queueNote = ""
-                                // The queue status above the tracks occupies the first list item.
-                                queueScroll.requestScrollToItem(if (curQueueIdx >= 0) curQueueIdx + 1 else 0)
-                            }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicText(
+                                "播放列表",
+                                modifier = Modifier.weight(1f),
+                                style = skin.main.copy(color = skin.text, fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             MaterialSymbolButton(MaterialSymbol.Refresh, enabled = !refreshing && !movingQueue && !movingPlaylist && scanJob == null) {
                                 refreshing = true
                                 queueNote = ""
@@ -2744,71 +2896,93 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                 }
                             }
                         }
-                    }
-                    SegmentedTabs(
-                        options = MixAlgorithm.entries.map { it.name to it.label },
-                        selected = algorithm.name
-                    ) { name ->
-                        algorithmNote = runCatching { plugin.selectAlgorithm(MixAlgorithm.valueOf(name)) }
-                            .exceptionOrNull()?.message.orEmpty()
-                    }
-                    if (algorithmNote.isNotEmpty()) Label(algorithmNote, small = true)
-                    SegmentedTabs(
-                        options = listOf("queue" to "队列", "playlists" to "歌单", "saved" to "已保存", "custom" to "自选"),
-                        selected = playlistTab,
-                        onSelect = ::selectTab
-                    )
-                    cardSummary?.let { Label(it, small = true) }
-                    if (playlistTab == "queue") {
-                        if (scanningQueue) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                val progress = if (applyingQueueOrder) "正在同步队列…" else scanProgress
-                                    ?.let { (done, total) -> "扫描 $done/$total" }.orEmpty()
-                                Label(progress, small = true)
-                                if (!applyingQueueOrder) Chip("取消", compact = true) { scanJob?.cancel() }
+                        SegmentedTabs(
+                            options = listOf("queue" to "队列", "playlists" to "歌单", "saved" to "已保存", "custom" to "自选"),
+                            selected = playlistTab,
+                            onSelect = ::selectTab
+                        )
+                        AlgorithmSwitchRow(
+                            options = MixAlgorithm.entries.map { it.name to it.label },
+                            selected = algorithm.name,
+                            following = following,
+                            onSelect = { name ->
+                                algorithmNote = runCatching { plugin.selectAlgorithm(MixAlgorithm.valueOf(name)) }
+                                    .exceptionOrNull()?.message.orEmpty()
+                            },
+                            onToggleFollowing = {
+                                showPair(if (following) displayedPair else null)
+                            }
+                        )
+                        if (algorithmNote.isNotEmpty()) Label(algorithmNote, small = true)
+                        if (playlistTab == "queue") {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.weight(1f)) {
+                                    cardSummary?.let {
+                                        BasicText(
+                                            it,
+                                            style = SaltTheme.textStyles.sub.copy(color = SaltTheme.colors.subText),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (scanningQueue) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        val progress = if (applyingQueueOrder) "正在同步队列…" else scanProgress
+                                            ?.let { (done, total) -> "扫描 $done/$total" }.orEmpty()
+                                        Label(progress, small = true)
+                                        if (!applyingQueueOrder) Chip("取消", compact = true) { scanJob?.cancel() }
+                                    }
+                                } else {
+                                    val fixed = (queue.currentIndex + 1).coerceIn(0, queue.order.size)
+                                    Chip(
+                                        "智能重排", primary = true, compact = true,
+                                        enabled = host?.canReorderQueue == true && !queue.shuffled && !refreshing &&
+                                            !movingQueue && scanJob == null && queue.order.size - fixed >= 2,
+                                        modifier = Modifier.width(playlistHeaderActionWidth),
+                                        click = ::reorderUpcomingQueue
+                                    )
+                                }
                             }
                         } else {
-                            val fixed = (queue.currentIndex + 1).coerceIn(0, queue.order.size)
-                            Chip(
-                                "智能重排", primary = true, compact = true,
-                                enabled = host?.canReorderQueue == true && !queue.shuffled && !refreshing &&
-                                    !movingQueue && scanJob == null && queue.order.size - fixed >= 2,
-                                click = ::reorderUpcomingQueue
-                            )
+                            cardSummary?.let { Label(it, small = true) }
+                        }
+                        if (playlistTab == "playlists") {
+                            val pl = activePlaylist
+                            if (playlists.isNotEmpty()) {
+                                PlaylistToolbar(
+                                    playlists = playlists,
+                                    current = pl,
+                                    canPick = scanJob == null && !movingPlaylist,
+                                    canScan = !refreshing && !movingPlaylist && scanJob == null && (pl?.tracks?.size ?: 0) >= 2,
+                                    activity = scanProgress?.takeUnless { scanningQueue }?.let { (done, total) -> "扫描 $done/$total" },
+                                    onCancel = if (scanJob != null && !scanningQueue) ({ scanJob?.cancel() }) else null,
+                                    onPick = {
+                                        selectedPlaylistId = it.id
+                                        cache.selectedPlaylistId = it.id
+                                        scanNote = ""
+                                        playlistNote = ""
+                                    },
+                                    onScan = { pl?.let { scanTracks(it.members.map(PlaylistMember::path)) } }
+                                )
+                            }
+                            val note = when {
+                                scanNote.isNotBlank() -> scanNote
+                                playlistNote.isNotBlank() -> playlistNote
+                                playlists.isEmpty() -> "未读取到 SPW 歌单，可点击刷新"
+                                pl != null && pl.tracks.size < 2 -> "编辑转场需要至少两首本地歌曲"
+                                pl != null && pl.tracks.size != pl.members.size -> "含未匹配本地曲目，暂不支持调序"
+                                else -> null
+                            }
+                            note?.let { Label(it, small = true) }
                         }
                     }
-                    if (playlistTab == "playlists") {
-                        val pl = activePlaylist
-                        if (playlists.isNotEmpty()) {
-                            PlaylistToolbar(
-                                playlists = playlists,
-                                current = pl,
-                                canPick = scanJob == null && !movingPlaylist,
-                                canScan = !refreshing && !movingPlaylist && scanJob == null && (pl?.tracks?.size ?: 0) >= 2,
-                                activity = scanProgress?.takeUnless { scanningQueue }?.let { (done, total) -> "扫描 $done/$total" },
-                                onCancel = if (scanJob != null && !scanningQueue) ({ scanJob?.cancel() }) else null,
-                                onPick = {
-                                    selectedPlaylistId = it.id
-                                    cache.selectedPlaylistId = it.id
-                                    scanNote = ""
-                                    playlistNote = ""
-                                },
-                                onScan = { pl?.let { scanTracks(it.members.map(PlaylistMember::path)) } }
-                            )
-                        }
-                        val note = when {
-                            scanNote.isNotBlank() -> scanNote
-                            playlistNote.isNotBlank() -> playlistNote
-                            playlists.isEmpty() -> "未读取到 SPW 歌单，可点击刷新"
-                            pl != null && pl.tracks.size < 2 -> "编辑转场需要至少两首本地歌曲"
-                            pl != null && pl.tracks.size != pl.members.size -> "含未匹配本地曲目，暂不支持调序"
-                            else -> null
-                        }
-                        note?.let { Label(it, small = true) }
-                    }
-                }
 
-                SaltDivider()
+                    SaltDivider()
 
                 val rowDrag = remember(playlistScroll) { PlaylistRowDrag() }
                 val queueKeys = remember(queueEntries) { queueEntries.map { it.queueId.toString() } }
@@ -2831,16 +3005,17 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                     "playlists" -> playlistKeys
                     else -> emptyList()
                 }
-                PlaylistScrollArea(playlistScroll, Modifier.weight(1f).fillMaxWidth(), rowDrag, reorder, visibleKeys, covers) {
+                val playlistItems: LazyListScope.() -> Unit = {
                     when (playlistTab) {
                         "queue" -> {
+                            val notes = listOfNotNull(
+                                "随机播放顺序 · 关闭随机播放后可调序".takeIf { queue.shuffled },
+                                queueNote.takeIf { it.isNotBlank() }
+                            )
                             item("queue-header") {
-                                Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (queue.shuffled) Label("随机播放顺序 · 关闭随机播放后可调序", small = true)
-                                    Label(queue.nextPairNote, small = true)
-                                    if (queueNote.isNotBlank() && queueNote != queue.nextPairNote) Label(queueNote, small = true)
-                                    if (queueTracks.isEmpty() && queue.order.isNotEmpty()) {
-                                        Label("队列里的歌曲未匹配到本地曲库", small = true)
+                                if (notes.isNotEmpty()) {
+                                    Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        for (note in notes) Label(note, small = true)
                                     }
                                 }
                             }
@@ -2856,8 +3031,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                 wrapAround = hasQueueWrap,
                                 onPlay = if (host?.canPlayTracks == true) { index ->
                                     playFromList { it.playQueueTrack(queueEntries[index]) }
-                                } else null,
-                                onMove = { fromIdx, toIdx -> handleMoveQueue(fromIdx, toIdx) }
+                                } else null
                             )
                         }
                         "playlists" -> {
@@ -2873,8 +3047,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                     isAdjacent = { i -> pl.tracks[i].memberIndex + 1 == pl.tracks[i + 1].memberIndex },
                                     onPlay = if (host?.canPlayTracks == true) { index ->
                                         playFromList { it.playPlaylistTrack(activePlaylistItems, index) }
-                                    } else null,
-                                    onMove = { fromIdx, toIdx -> handleMovePlaylist(pl.id, fromIdx, toIdx) }
+                                    } else null
                                 )
                             }
                         }
@@ -2887,10 +3060,21 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                     "saved:" + pairKey(sA.id, sB.id)
                                 }) { idx ->
                                     val (sA, sB) = savedPairs[idx]
+                                    val key = pairKey(sA.id, sB.id)
                                     val isSel = a?.id == sA.id && b?.id == sB.id
                                     Box(Modifier.padding(bottom = 6.dp)) {
-                                        SavedTransitionRow(sA, sB, savedPlans[pairKey(sA.id, sB.id)], isSel, covers) {
-                                            selectPair(sA to sB)
+                                        ContextMenuArea(
+                                            items = {
+                                                listOf(ContextMenuItem("删除") {
+                                                    if (isSel && removeCurrentPair != null) removeCurrentPair()
+                                                    else removeSavedPair(sA, sB)
+                                                })
+                                            },
+                                            enabled = key !in writingPlans
+                                        ) {
+                                            SavedTransitionRow(sA, sB, savedPlans[key], isSel, covers) {
+                                                selectPair(sA to sB)
+                                            }
                                         }
                                     }
                                 }
@@ -2904,10 +3088,10 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     InlinePicker(library.filter { it.id != b?.id }, "A · 退出曲", a) {
-                                        showPair(EditorPair(it, b))
+                                        selectPair(EditorPair(it, b))
                                     }
                                     InlinePicker(library.filter { it.id != a?.id }, "B · 进入曲", b) {
-                                        showPair(EditorPair(a, it))
+                                        selectPair(EditorPair(a, it))
                                     }
                                 }
                             } else {
@@ -2916,6 +3100,103 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                         }
                     }
                 }
+                val panelPalette = remember(skin) { stagePalette(skin) }
+                val (dragHighlightA, dragHighlightB) = when (playlistTab) {
+                    "queue" -> resolveHighlightedPair(
+                        tracks = queueTracks,
+                        rowKeys = queueKeys,
+                        currentTrackIndex = curQueueIdx,
+                        isAdjacent = { i -> queueEntries[i].displayIndex + 1 == queueEntries[i + 1].displayIndex },
+                        wrapAround = hasQueueWrap
+                    )
+                    "playlists" -> activePlaylist?.let { pl ->
+                        resolveHighlightedPair(
+                            tracks = activePlaylistItems,
+                            rowKeys = playlistKeys,
+                            currentTrackIndex = -1,
+                            isAdjacent = { i -> pl.tracks[i].memberIndex + 1 == pl.tracks[i + 1].memberIndex },
+                            wrapAround = false
+                        )
+                    } ?: (-1 to -1)
+                    else -> -1 to -1
+                }
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    PlaylistScrollArea(
+                        state = playlistScroll,
+                        modifier = Modifier.fillMaxSize(),
+                        drag = rowDrag,
+                        reorder = reorder,
+                        rowKeys = visibleKeys,
+                        dragRowBackground = { position ->
+                            val idx = position.origin.index
+                            when {
+                                idx == dragHighlightA -> panelPalette.curveVol.copy(alpha = if (skin.isDark) 0.16f else 0.08f).compositeOver(skin.surface)
+                                idx == dragHighlightB -> panelPalette.curveFilter.copy(alpha = if (skin.isDark) 0.16f else 0.08f).compositeOver(skin.surface)
+                                else -> skin.surface
+                            }
+                        },
+                        dragRowContent = { position ->
+                            val idx = position.origin.index
+                            val track = position.origin.track
+                            val rowNumber = when (playlistTab) {
+                                "queue" -> queueEntries.getOrNull(idx)?.let { it.displayIndex + 1 } ?: (idx + 1)
+                                "playlists" -> activePlaylist?.tracks?.getOrNull(idx)?.let { it.memberIndex + 1 } ?: (idx + 1)
+                                else -> idx + 1
+                            }
+                            PlaylistTrackRowContent(
+                                track = track,
+                                rowNumber = rowNumber,
+                                isCurrent = playlistTab == "queue" && idx == curQueueIdx,
+                                isA = idx == dragHighlightA,
+                                isB = idx == dragHighlightB,
+                                emphasizeIndex = true,
+                                covers = covers,
+                                metadata = trackMetadata[track.path],
+                                palette = panelPalette,
+                                canReorder = true,
+                                handleEnabled = true,
+                                handleEmphasized = true
+                            )
+                        },
+                        content = playlistItems
+                    )
+                    val canLocate = locateIndex >= 0 && rowDrag.position == null
+                    BasicButton(
+                        onClick = { playlistScroll.requestScrollToItem(locateIndex) },
+                        enabled = canLocate,
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                            .padding(end = playlistEndPadding, bottom = playerBarInset + playlistLocateBottomInset)
+                            .size(playlistLocateButtonSize),
+                        size = ControlSize.Small,
+                        shape = CircleShape,
+                        colors = ButtonColors(
+                            containerColor = skin.popupBackground(),
+                            contentColor = skin.text,
+                            disabledContainerColor = skin.surface,
+                            disabledContentColor = skin.muted
+                        ),
+                        border = BorderStroke(0.5.dp, SolidColor(skin.line)),
+                        contentPadding = PaddingValues(0.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.MyLocation,
+                            contentDescription = "定位当前播放的歌曲",
+                            modifier = Modifier.size(20.dp),
+                            tint = if (canLocate) skin.text else skin.muted.copy(alpha = 0.55f)
+                        )
+                    }
+                }
+                }
+            }
+        }
+
+        val panelContent = rememberUpdatedState<@Composable (Modifier, (() -> Unit)?) -> Unit>({ modifier, removeCurrent ->
+            PlaylistPanel(modifier, removeCurrent)
+        })
+        // Keep the list's scroll, focus and search state when the editor switches to another pair.
+        val playlistPanel = remember {
+            movableContentOf<Modifier, (() -> Unit)?> { modifier, removeCurrent ->
+                panelContent.value(modifier, removeCurrent)
             }
         }
 
@@ -2931,20 +3212,19 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                             a = aa,
                             b = bb,
                             covers = covers,
-                            tempoPair = trackMetadata[aa.path]?.let { from ->
-                                trackMetadata[bb.path]?.let(from::tempoPair)
-                            },
                             savedPlan = savedPlans[pairKey(aa.id, bb.id)],
                             algorithm = algorithm,
+                            writingPlans = writingPlans,
                             onBack = onBack,
+                            onPinPair = { if (pinnedPair == null) showPair(displayedPair) },
                             onTrackAnalyzed = { path, metadata -> trackMetadata[path] = metadata },
-                            playlistPanel = { PlaylistPanel(playlistModifier) }
+                            playlistPanel = { removeCurrent -> playlistPanel(playlistModifier, removeCurrent) }
                         )
                     }
                 } else {
                     val scroll = rememberScrollState()
                     Column(Modifier.fillMaxSize()) {
-                        EditorHeader(skin = skin, plugin = plugin, statusText = message, onBack = onBack)
+                        EditorHeader(skin = skin, plugin = plugin, onBack = onBack)
                         Row(Modifier.weight(1f).fillMaxWidth()) {
                             Box(
                                 Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll),
@@ -2954,14 +3234,14 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                     Modifier
                                         .widthIn(max = 1100.dp)
                                         .fillMaxWidth()
-                                        .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 20.dp),
+                                        .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 20.dp + playerBarInset),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     val emptyNote = if (following) queue.nextPairNote else "从右侧选齐两首歌后即可编辑转场"
                                     SaltCard { Label(message.ifBlank { emptyNote }, small = true) }
                                 }
                             }
-                            PlaylistPanel(playlistModifier)
+                            playlistPanel(playlistModifier, null)
                         }
                     }
                 }
@@ -2971,6 +3251,8 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
     }
 }
 
+private enum class PlanWrite { Save, Delete }
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairWorkspace(
@@ -2978,12 +3260,13 @@ private fun PairWorkspace(
     a: MediaItem,
     b: MediaItem,
     covers: PlaylistCoverStore,
-    tempoPair: String?,
     savedPlan: Plan?,
     algorithm: MixAlgorithm,
+    writingPlans: MutableMap<String, PlanWrite>,
     onBack: (() -> Unit)?,
+    onPinPair: () -> Unit,
     onTrackAnalyzed: (String, TrackAnalysisMetadata) -> Unit,
-    playlistPanel: @Composable () -> Unit
+    playlistPanel: @Composable (() -> Unit) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val skin = LocalSkin.current
@@ -3012,7 +3295,7 @@ private fun PairWorkspace(
     var task by remember { mutableStateOf<Job?>(null) }
     var isPlaying by remember { mutableStateOf(false) }
     var playheadSec by remember { mutableStateOf<Double?>(null) }
-    var writingPlan by remember { mutableStateOf(false) }
+    val writingPlan = planKey in writingPlans
     val pendingPosition = remember { AtomicReference<Double?>(null) }
     val draft = plugin.drafts[planKey]
     val p = draft ?: savedPlan ?: autoPlan
@@ -3029,14 +3312,7 @@ private fun PairWorkspace(
     val lengthB = effectiveLengthMs(b, waveB)
     val window = p?.window(lengthA, lengthB)
     val dirty = draft != null && draft != savedPlan
-    val idleStatus by rememberUpdatedState(when {
-        dirty -> "有未保存的修改"
-        savedPlan != null -> "已加载保存设置"
-        else -> "已自动规划"
-    })
-    var status by remember(planKey) {
-        mutableStateOf(if (cachedPair != null) idleStatus else "正在分析双轨…")
-    }
+    var editError by remember(planKey) { mutableStateOf<String?>(null) }
 
     fun setOpenParameter(parameter: TransitionParameter?) {
         hoveredPlan = null
@@ -3057,13 +3333,8 @@ private fun PairWorkspace(
 
     LaunchedEffect(plugin, a.id, b.id, pageEntering, pageClosing) {
         if (pageEntering || pageClosing) return@LaunchedEffect
-        var wasPlaying = false
         while (true) {
             val running = plugin.worker.isPlaying()
-            if (wasPlaying && !running && status == "试听中") {
-                status = idleStatus
-            }
-            wasPlaying = running
             isPlaying = running
             playheadSec = if (running) plugin.worker.positionSeconds() else null
             delay(if (running) 33L else 180L)
@@ -3078,7 +3349,7 @@ private fun PairWorkspace(
         playheadSec = null
         hoveredPlan = null
         analyzing = cachedPair == null
-        status = if (analyzing) "正在自动分析双轨…" else idleStatus
+        editError = null
         try {
             val data = plugin.worker.analyzePair(a.path, b.path, algorithm)
             fun DspTrack.metadata() = TrackAnalysisMetadata(profile.bpm, profile.keyName, profile.camelot)
@@ -3108,10 +3379,9 @@ private fun PairWorkspace(
             onTrackAnalyzed(a.path, metadataA)
             onTrackAnalyzed(b.path, metadataB)
             reasons = snapshot.reasons
-            status = idleStatus
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            status = e.cause?.message ?: e.message ?: "分析失败"
+            editError = e.cause?.message ?: e.message ?: "分析失败"
         } finally {
             analyzing = false
         }
@@ -3139,37 +3409,38 @@ private fun PairWorkspace(
     }
     val isCustom = editingCustom || (!isAutoSelected && activePresetId == null)
 
-    fun applyPlan(next: Plan?, note: String? = null) {
+    fun updateDraft(next: Plan?, saving: Boolean = false) {
+        val baseline = plugin.plans.value[planKey] ?: autoPlan.takeIf { plugin.algorithm.value == algorithm }
+        val draft = transitionDraft(next, baseline, saving)
+        if (draft == null) plugin.drafts.remove(planKey)
+        else plugin.drafts[planKey] = draft
+    }
+
+    fun applyPlan(next: Plan?) {
         stopAudition()
-        val committed = plugin.plans.value[planKey]
-        val clean = next == (committed ?: autoPlan)
-        if (clean || next == null) plugin.drafts.remove(planKey)
-        else plugin.drafts[planKey] = next
-        status = when {
-            note != null -> note
-            next == null -> if (analyzing) "正在自动分析双轨…" else "暂无可用的转场方案"
-            clean -> if (committed != null) "已加载保存设置" else "已应用自动推荐"
-            else -> "有未保存的修改"
-        }
+        updateDraft(next, saving = writingPlans[planKey] == PlanWrite.Save)
+        editError = null
     }
 
     fun recordEdit(before: TransitionEdit, after: TransitionEdit) {
         if (before != after) {
+            onPinPair()
             plugin.uiCache.editHistories[planKey] = history
             history.record(before, after)
         }
     }
 
-    fun adjust(next: Plan, note: String? = null, selection: TransitionSelection? = null) {
+    fun adjust(next: Plan, selection: TransitionSelection? = null) {
         val before = currentEdit()
         val after = TransitionEdit(next, selection ?: before.selection.afterManualChange(before.plan, next))
         recordEdit(before, after)
-        if (next != before.plan || note != null) applyPlan(next, note)
+        if (next != before.plan) applyPlan(next)
     }
 
     fun restoreEdit(redo: Boolean) {
         val current = currentEdit()
         val restored = (if (redo) history.redo(current) else history.undo(current)) ?: return
+        onPinPair()
         setOpenParameter(null)
         applyPlan(restored.plan)
     }
@@ -3208,15 +3479,14 @@ private fun PairWorkspace(
             return
         }
         rendering = true
-        status = "正在准备试听…"
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 plugin.worker.preview(a.path, b.path, plan, mix, pendingPosition::get)
                 isPlaying = plugin.worker.isPlaying()
-                status = if (isPlaying) "试听中" else idleStatus
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                status = e.cause?.message ?: e.message ?: "试听失败"
+                val reason = e.cause?.message ?: e.message ?: e.javaClass.simpleName
+                WorkshopApi.ui.toast("试听失败 · $reason", WorkshopApi.Ui.ToastType.Error)
             } finally {
                 if (task === coroutineContext[Job]) {
                     rendering = false
@@ -3231,7 +3501,6 @@ private fun PairWorkspace(
     fun toggleAudition() {
         if (plugin.worker.isPlaying() || rendering) {
             stopAudition()
-            status = "已停止试听"
         } else {
             startAudition()
         }
@@ -3241,9 +3510,7 @@ private fun PairWorkspace(
         if (pageClosing) {
             history.finishGesture(currentEdit())
             setOpenParameter(null)
-            val auditionWasActive = rendering || plugin.worker.isPlaying()
             stopAudition()
-            if (auditionWasActive) status = idleStatus
         }
     }
 
@@ -3257,17 +3524,19 @@ private fun PairWorkspace(
                 else -> "保存"
             }
             Chip(saveLabel, primary = true, compact = true, enabled = !analyzing && !writingPlan && canSave && savedPlan != p) {
-                writingPlan = true
-                scope.launch {
+                if (planKey in writingPlans) return@Chip
+                onPinPair()
+                writingPlans[planKey] = PlanWrite.Save
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         withContext(Dispatchers.IO) { plugin.save(a.id, b.id, p) }
-                        if (plugin.drafts[planKey] == p) plugin.drafts.remove(planKey)
-                        status = if (planKey in plugin.drafts) "已保存 · 还有未保存的修改" else "已保存"
+                        editError = null
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
-                        status = e.message ?: "保存失败"
+                        editError = e.message ?: "保存失败"
                     } finally {
-                        writingPlan = false
+                        updateDraft(plugin.drafts[planKey])
+                        writingPlans.remove(planKey)
                     }
                 }
             }
@@ -3284,51 +3553,54 @@ private fun PairWorkspace(
     }
 
     @Composable
-    fun WaveformPlaceholder(text: String) {
+    fun WaveformPlaceholder(text: String, feedback: String? = null) {
         SaltCard {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(Modifier.weight(1f)) { Label(text, small = true) }
+                Column(Modifier.weight(1f)) {
+                    Label(text, small = true)
+                    feedback?.let { Label(it, small = true) }
+                }
                 editActions()
             }
         }
     }
 
+    val draftLabel = "未保存修改".takeIf { dirty }
+    val editFeedback = editError ?: draftLabel
+    fun removeCurrentPair() {
+        val saved = savedPlan ?: return
+        if (planKey in writingPlans) return
+        onPinPair()
+        writingPlans[planKey] = PlanWrite.Delete
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val beforeDelete = currentEdit()
+                withContext(Dispatchers.IO) { plugin.remove(a.id, b.id) }
+                val remainingDraft = plugin.drafts[planKey]?.takeUnless { it == saved }
+                if (remainingDraft != null && remainingDraft != autoPlan) {
+                    applyPlan(remainingDraft)
+                } else {
+                    val baseline = TransitionEdit(autoPlan, TransitionSelection())
+                    recordEdit(beforeDelete, baseline)
+                    applyPlan(baseline.plan)
+                }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                editError = failure.message ?: "删除失败"
+            } finally {
+                writingPlans.remove(planKey)
+            }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         EditorHeader(
             skin = skin,
             plugin = plugin,
-            statusText = status,
-            onBack = onBack,
-            actions = {
-                if (p != null && savedPlan != null) {
-                    Chip("删除", compact = true, quiet = true, enabled = !writingPlan) {
-                        writingPlan = true
-                        scope.launch {
-                            try {
-                                val beforeDelete = currentEdit()
-                                withContext(Dispatchers.IO) { plugin.remove(a.id, b.id) }
-                                val remainingDraft = plugin.drafts[planKey]?.takeUnless { it == savedPlan }
-                                if (remainingDraft != null && remainingDraft != autoPlan) {
-                                    applyPlan(remainingDraft, "已删除保存方案 · 保留未保存的修改")
-                                } else {
-                                    val baseline = TransitionEdit(autoPlan, TransitionSelection())
-                                    recordEdit(beforeDelete, baseline)
-                                    applyPlan(baseline.plan, if (autoPlan == null) "已删除保存方案" else "已删除保存方案 · 恢复自动推荐")
-                                }
-                            } catch (e: Exception) {
-                                if (e is CancellationException) throw e
-                                status = e.message ?: "删除失败"
-                            } finally {
-                                writingPlan = false
-                            }
-                        }
-                    }
-                }
-            }
+            onBack = onBack
         )
 
         Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -3336,25 +3608,27 @@ private fun PairWorkspace(
                 Modifier.weight(1f).fillMaxHeight(),
                 contentAlignment = Alignment.TopCenter
             ) {
-                val deckHeight = ((maxHeight - 405.dp) / 2).coerceIn(104.dp, 164.dp)
+                val deckHeight = ((maxHeight - playerBarInset - 405.dp) / 2).coerceIn(104.dp, 164.dp)
                 Column(
                     Modifier
                         .widthIn(max = 1100.dp)
                         .fillMaxWidth()
                         .verticalScroll(scroll)
-                        .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 20.dp),
+                        .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 20.dp + playerBarInset),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                 val wA = waveA
                 val wB = waveB
+                val waveformColorOverrides by plugin.waveformColors.collectAsState()
+                val customWaveColors = waveformColorOverrides.forTheme(skin.isDark)
                 if (p != null && wA != null && wB != null) {
-                    val palette = remember(skin) { stagePalette(skin) }
+                    val palette = remember(skin, customWaveColors) { stagePalette(skin, customWaveColors) }
 
                     // 1. Hero Panoramic Stage (Centered-box draggable minimap -> Track A -> Waveforms -> Track B).
                     if (p.useHost) {
-                        WaveformPlaceholder("此曲对由 SPW 按播放器设置切换，可在 SPW 播放时试听。")
+                        WaveformPlaceholder("此曲对由 SPW 按播放器设置切换，可在 SPW 播放时试听。", editFeedback)
                     } else if (p.noMix) {
-                        WaveformPlaceholder("无过渡效果。保存后，上一首播到曲尾，下一首从头开始。")
+                        WaveformPlaceholder("无过渡效果。保存后，上一首播到曲尾，下一首从头开始。", editFeedback)
                     } else {
                         val shown = hoveredPlan ?: p
                         val shownWindow = shown.window(lengthA, lengthB)
@@ -3366,7 +3640,7 @@ private fun PairWorkspace(
                             waveA = wA,
                             waveB = wB,
                             deckHeight = deckHeight,
-                            tempoPair = tempoPair,
+                            editFeedback = editFeedback,
                             plan = shown,
                             editPlan = p,
                             audibleWindow = shownWindow,
@@ -3381,18 +3655,29 @@ private fun PairWorkspace(
                             rendering = rendering,
                             onToggleAudition = { toggleAudition() },
                             onUpdate = { next -> adjust(next) },
-                            onEditStart = { history.beginGesture(currentEdit()) },
+                            onEditStart = {
+                                onPinPair()
+                                history.beginGesture(currentEdit())
+                            },
                             onEditEnd = { history.finishGesture(currentEdit()) },
                             onSeekPreview = { sec ->
                                 window?.let { startAudition((it.previewOrigin + sec).coerceAtLeast(0.0)) }
                             },
+                            customWaveColors = customWaveColors,
+                            onPreviewWaveColor = { band, rgb ->
+                                val next = plugin.waveformColors.value.withBand(skin.isDark, band, rgb)
+                                plugin.previewWaveformColors(next)
+                            },
+                            onCommitWaveColor = { band, rgb ->
+                                val next = plugin.waveformColors.value.withBand(skin.isDark, band, rgb)
+                                plugin.previewWaveformColors(next)
+                                scope.launch(Dispatchers.IO) { plugin.persistWaveformColors() }
+                            },
                             editActions = editActions
                         )
-                        if (shownWindow == null) {
-                            Label("过渡需要至少 0.2 秒可用重叠，请移动切点或调整长度。", small = true)
-                        } else if (shownWindow.durationMs != shownWindow.nominalMs) {
-                            val seconds = shownWindow.durationMs / 1000L
-                            Label(if (seconds == 0L) "实际重叠不到 1 秒" else "实际重叠 $seconds 秒", small = true)
+                        // Keep the menu anchor stable while hovering over length options.
+                        if (window == null) {
+                            Label("无法生成转场，请移动切点或调整过渡长度。", small = true)
                         }
                     }
 
@@ -3437,7 +3722,7 @@ private fun PairWorkspace(
                                 if (autoPlan != null) {
                                     EqualPresetTile("自动", selected = isAutoSelected, modifier = presetTile) {
                                         setOpenParameter(null)
-                                        autoPlan?.let { adjust(it, "已应用自动推荐", TransitionSelection()) }
+                                        autoPlan?.let { adjust(it, TransitionSelection()) }
                                     }
                                 }
                                 for (preset in Plan.presets) {
@@ -3447,7 +3732,7 @@ private fun PairWorkspace(
                                         modifier = presetTile
                                     ) {
                                         setOpenParameter(null)
-                                        adjust(preset.apply(p), "预设：${preset.label}", TransitionSelection(presetId = preset.id))
+                                        adjust(preset.apply(p), TransitionSelection(presetId = preset.id))
                                     }
                                 }
                             }
@@ -3482,9 +3767,7 @@ private fun PairWorkspace(
                                     checked = p.snap,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    val next = !p.snap
-                                    val nextPlan = p.copy(snap = next)
-                                    adjust(nextPlan, if (next) "已开启原速拍点磁吸" else "已关闭拍点磁吸")
+                                    adjust(p.copy(snap = !p.snap))
                                 }
                             }
 
@@ -3532,11 +3815,12 @@ private fun PairWorkspace(
                         }
                     }
                 } else {
-                    WaveformPlaceholder("${a.title}  →  ${b.title} · $status")
+                    val hint = editError ?: if (analyzing) "正在分析双轨…" else "暂无可用的转场方案"
+                    WaveformPlaceholder("${a.title}  →  ${b.title} · $hint", draftLabel)
                 }
             }
         }
-            playlistPanel()
+            playlistPanel(::removeCurrentPair)
         }
     }
 }

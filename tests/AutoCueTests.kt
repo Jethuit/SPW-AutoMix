@@ -26,6 +26,8 @@ fun main() {
         ::swapUsagePivotDecouplingAndPresetMatching,
         ::transitionHistoryRestoresSelectionsAndGroupsDrag,
         ::manualPresetEditAndDeletionCanBeUndone,
+        ::draftRevertedDuringSaveSurvivesTheWrite,
+        ::playlistDragScrollsAboveThePlaybackBar,
         ::updateRedirectsStayOnGitHub,
         ::automaticUpdateFailuresRetryBeforeTomorrow
     )
@@ -78,6 +80,26 @@ private fun manualPresetEditAndDeletionCanBeUndone() {
     history.record(saved, removed)
     check(history.undo(removed) == saved)
     check(history.redo(saved) == removed)
+}
+
+private fun draftRevertedDuringSaveSurvivesTheWrite() {
+    val oldPlan = Plan(20.0, 2.0, 120.0, 120.0, 4, "smooth", false, 0.5)
+    val submitted = oldPlan.copy(bars = 8)
+    val reverted = transitionDraft(oldPlan, oldPlan, saving = true)
+    check(reverted == oldPlan)
+    check(transitionDraft(reverted, submitted) == oldPlan)
+    check(transitionDraft(reverted, oldPlan) == null)
+    check(transitionDraft(submitted, submitted) == null)
+}
+
+private fun playlistDragScrollsAboveThePlaybackBar() {
+    val fullHeight = 900
+    val visibleHeight = playlistDragViewportHeight(fullHeight, playerBarHeight = 84)
+    val pointerAtBottom = visibleHeight - 2f
+    check(playlistDragScrollVelocity(pointerAtBottom, fullHeight.toFloat(), 56f, 720f) == 0f)
+    check(playlistDragScrollVelocity(pointerAtBottom, visibleHeight.toFloat(), 56f, 720f) > 0f)
+    check(playlistDragScrollVelocity(visibleHeight / 2f, visibleHeight.toFloat(), 56f, 720f) == 0f)
+    check(playlistDragViewportHeight(40, playerBarHeight = 84) == 0)
 }
 
 private fun updateRedirectsStayOnGitHub() {

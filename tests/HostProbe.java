@@ -485,6 +485,16 @@ class HostProbe {
         Object singleton = Arrays.stream(resolver.getDeclaredFields())
             .filter(f -> Modifier.isStatic(f.getModifiers()) && f.getType() == resolver)
             .findFirst().orElseThrow().get(null);
+        var toggle = bridge.getAutomixToggle();
+        Method resolveMethodHook = Arrays.stream(resolver.getDeclaredMethods())
+            .filter(m -> Modifier.isPublic(m.getModifiers()) && Arrays.equals(m.getParameterTypes(),
+                new Class<?>[]{String.class, String.class, List.class}))
+            .findFirst().orElseThrow();
+        var toggleHook = resolveMethodHook.invoke(singleton, toggle.getDeclaringClass().getName(),
+            toggle.getName(), List.of("boolean"));
+        if (toggleHook == null || !toggleHook.toString().contains("supported=true"))
+            throw new AssertionError("Workshop did not resolve the Morvanium toggle as a supported method hook");
+        System.out.println("PASS Morvanium toggle supports observing changes through Workshop");
         Method resolve = Arrays.stream(resolver.getDeclaredMethods())
             .filter(m -> Modifier.isPublic(m.getModifiers()) && Arrays.equals(m.getParameterTypes(),
                 new Class<?>[]{String.class, String.class, String.class, List.class}))
@@ -506,7 +516,9 @@ class HostProbe {
         var custom=new Plan(155.,3.,100.,102.,4,"fade-cut",true,.5,"low-out",TransitionEffect.LegacyEcho,"bass-swap-end",true,false);
         var legacy=(JsonObject)Json.Default.parseToJsonElement(custom.json().toString().replace("\"sync\":false","\"sync\":true"));
         var saved=Map.of("1:AB",Plan.Companion.read(legacy));
-        if(bridge.apply(call,saved)==null)throw new AssertionError("Saved pair missed");
+        var savedStatus = bridge.apply(call, saved);
+        if (savedStatus == null || !savedStatus.startsWith("已替换转场计划"))
+            throw new AssertionError("Saved pair did not report the plan replacement: " + savedStatus);
         var transition=transitionFrom(call.result);
         checkRate(transition);
         if(!targets.getCueA().get(transition).equals(155000L) ||
@@ -700,7 +712,16 @@ class HostProbe {
             throw new AssertionError("The following editor did not update or clear its active pair with the host queue");
         var pinned = new EditorPair(library.get(0), library.get(1), new kotlin.Pair<>("10", "12"));
         var incomplete = new EditorPair(library.get(1), null, null);
-        if (EditorPair.Companion.displayed(afterAdvance, pinned) != pinned ||
+        var repeatedPair = EditorPair.Companion.displayed(bridge.queueView(repeated, library), null);
+        var loopPair = EditorPair.Companion.displayed(bridge.queueView(
+            queue("Circle", directQueue, 2, List.of(), -1), library), null);
+        if (!current.isSameSelection(pinned) || current.isSameSelection(repeatedPair) ||
+            !Objects.equals(repeatedPair.getRowKeys(), new kotlin.Pair<>("14", "12")) ||
+            !Objects.equals(loopPair.getRowKeys(), new kotlin.Pair<>("13", "10")))
+            throw new AssertionError("The editor did not distinguish the current pair from another queue occurrence");
+        if (EditorPair.Companion.displayed(afterAdvance, current) != current ||
+            EditorPair.Companion.displayed(afterAdvance, exhausted) != exhausted ||
+            EditorPair.Companion.displayed(afterAdvance, pinned) != pinned ||
             EditorPair.Companion.displayed(terminal, incomplete) != incomplete)
             throw new AssertionError("A host update replaced a manually selected editor pair");
 

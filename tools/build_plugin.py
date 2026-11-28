@@ -12,7 +12,7 @@ from bundle_runtime import build_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT / "build"
-VERSION = "0.3.0"
+VERSION = "0.3.1-dev.35"
 PLUGIN_ID = "com.jethuit.spw.automix"
 SALTUI_VERSION = "3.1.0-alpha02"
 

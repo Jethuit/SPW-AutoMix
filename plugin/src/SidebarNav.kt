@@ -592,8 +592,6 @@ private fun AutoMixPage(plugin: MainPlugin, skin: Skin) {
         Modifier
             .fillMaxSize()
             .background(skin.pageBackground)
-            // SPW places the player bar over the page instead of reducing its measured height.
-            .padding(bottom = 84.dp)
             .pointerInput(Unit) { detectTapGestures {} }
     ) {
         NativeEditor(plugin, skin, onBack = { AutoMixNav.requestReturn() })

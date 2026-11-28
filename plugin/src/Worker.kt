@@ -18,14 +18,8 @@ internal data class TrackAnalysisMetadata(val bpm: Double?, val keyName: String?
 
     val bpmLabel: String? get() = bpm?.let { "${formatBpm(it)} BPM" }
 
-    fun tempoPair(other: TrackAnalysisMetadata): String? {
-        val from = bpm ?: return null
-        val to = other.bpm ?: return null
-        return "${formatBpm(from)} → ${formatBpm(to)} BPM"
-    }
-
     companion object {
-        private fun formatBpm(value: Double): String {
+        fun formatBpm(value: Double): String {
             val tenths = (value * 10).roundToInt()
             return if (tenths % 10 == 0) (tenths / 10).toString() else "${tenths / 10}.${tenths % 10}"
         }

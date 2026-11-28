@@ -28,6 +28,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val updates = AutoMixUpdates(version, scope, openSettings = openUpdateConfig, onUpdate = onUpdate)
         var discovery: Thread? = null
+        val morvaniumEnabled = mutableStateOf<Boolean?>(null)
         @Volatile var upcoming: UpcomingTransition? = null
         @Volatile var position: Pair<String, Long>? = null
         @Volatile var automatic: PreparedAutoMix? = null
@@ -43,6 +44,8 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     internal val plans = savedPlans.asStateFlow()
     private val selectedAlgorithm = MutableStateFlow(MixAlgorithm.Original)
     internal val algorithm = selectedAlgorithm.asStateFlow()
+    private val customWaveformColors = MutableStateFlow(WaveformColorOverrides())
+    internal val waveformColors = customWaveformColors.asStateFlow()
     internal val drafts = mutableStateMapOf<String, Plan>()
     @Volatile internal var running = false
     private val availableHost = MutableStateFlow<HostPlayback?>(null)
@@ -54,12 +57,35 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     internal lateinit var worker: Worker
         private set
 
-    internal val status: String get() = statusState.value
+    private val status: String get() = statusState.value
+    internal val morvaniumDisabled: Boolean get() = activation?.morvaniumEnabled?.value == false
 
     private fun updateStatus(state: Activation, message: String) {
         if (EventQueue.isDispatchThread()) {
             if (activation === state) statusState.value = message
         } else EventQueue.invokeLater { updateStatus(state, message) }
+    }
+
+    private fun morvaniumStatus(host: HostPlayback, enabled: Boolean?): String = when (enabled) {
+        false -> "SPW 的 Morvanium 智能过渡已关闭 · 转场仅可试听"
+        true -> if (host.liveHighPass.value) "已就绪 · 等待转场 · 支持高通" else "已就绪 · 等待转场"
+        null -> "无法读取 SPW 的 Morvanium 智能过渡状态"
+    }
+
+    private fun updatePlaybackStatus(state: Activation, host: HostPlayback, message: String? = null) {
+        if (!EventQueue.isDispatchThread()) {
+            EventQueue.invokeLater { updatePlaybackStatus(state, host, message) }
+            return
+        }
+        if (activation !== state) return
+        val enabled = host.automixEnabled()
+        val changed = state.morvaniumEnabled.value != enabled
+        state.morvaniumEnabled.value = enabled
+        if (message != null && enabled != false) {
+            updateStatus(state, message)
+        } else if (changed) {
+            updateStatus(state, morvaniumStatus(host, enabled))
+        }
     }
 
     @Synchronized internal fun save(a: String, b: String, p: Plan) {
@@ -97,6 +123,16 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         bridge?.rescheduleAutomix()
     }
 
+    internal fun previewWaveformColors(next: WaveformColorOverrides) {
+        customWaveformColors.value = next
+    }
+
+    @Synchronized internal fun persistWaveformColors() {
+        if (!running) return
+        config.set("waveformColors", customWaveformColors.value.toJsonString())
+        runCatching { config.save() }
+    }
+
     @Synchronized override fun start() {
         if (activation != null) return
         worker = Worker(config.getConfigPath().parent.resolve("analysis")) {
@@ -118,6 +154,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             config.reload()
             val storedAlgorithm = config.get("algorithm", MixAlgorithm.Original.name)
             selectedAlgorithm.value = MixAlgorithm.entries.firstOrNull { it.name == storedAlgorithm } ?: MixAlgorithm.Original
+            customWaveformColors.value = WaveformColorOverrides.read(config.get("waveformColors", "{}"))
             savedPlans.value = Json.parseToJsonElement(config.get("plans","{}")).jsonObject.mapNotNull { (k,v) ->
                 runCatching { Plan.read(v.jsonObject) }.getOrNull()?.takeIf { it.valid() }?.let { k to it }
             }.toMap()
@@ -173,7 +210,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                 } catch (failure: Exception) {
                     if (activation === state && algorithm.value == mode &&
                         host.upcomingTransition(queue.value) == pair && pair.key !in plans.value) {
-                        updateStatus(state, "自动分析失败 · ${failure.detail().take(120)}")
+                        updatePlaybackStatus(state, host, "自动分析失败 · ${failure.detail().take(120)}")
                     }
                     return@collectLatest
                 }
@@ -236,12 +273,12 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             state.handles += WorkshopApi.hookRegistrar.hookMethod(target.declaringClass.name, target.name,
                 target.parameterTypes.map { it.name }, object : MethodHook(50) {
                     override fun after(call: MethodHookParam) {
-                        if (activation !== state || call.throwable != null) return
+                        if (activation !== state || call.throwable != null || host.automixEnabled() == false) return
                         try {
                             val prepared = state.automatic?.takeIf { it.algorithm == algorithm.value }
-                            host.apply(call, plans.value, prepared)?.let { updateStatus(state, it) }
+                            host.apply(call, plans.value, prepared)?.let { updatePlaybackStatus(state, host, it) }
                         } catch (failure: Exception) {
-                            updateStatus(state, "已保留宿主过渡 · ${failure.detail()}")
+                            updatePlaybackStatus(state, host, "已保留宿主过渡 · ${failure.detail()}")
                         }
                     }
                 })
@@ -259,13 +296,24 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                             val updated = runCatching { HostBassLiveFilter.writeHighPass(call.result, cutoff) }
                                 .getOrDefault(false)
                             if (!updated && host.liveHighPass.compareAndSet(true, false)) {
-                                updateStatus(state, "高通仅试听 · 宿主滤波接入失效")
+                                updatePlaybackStatus(state, host, "高通仅试听 · 宿主滤波接入失效")
                             }
                         }
                     })
                 host.liveHighPass.value = true
             }.onFailure { System.err.println("AutoMix 实播高通接入失败 · ${it.detail()}") }
         }
+        if (transition.isSuccess) runCatching {
+            val target = host.automixToggle
+            state.handles += WorkshopApi.hookRegistrar.hookMethod(target.declaringClass.name, target.name,
+                target.parameterTypes.map { it.name }, object : MethodHook(50) {
+                    override fun after(call: MethodHookParam) {
+                        if (call.throwable != null) return
+                        // Read after the current event so an internal off/on reschedule is seen as one change.
+                        EventQueue.invokeLater { updatePlaybackStatus(state, host) }
+                    }
+                })
+        }.onFailure { System.err.println("AutoMix 智能过渡开关监听失败 · ${it.detail()}") }
         val navigation = sidebar.mapCatching { entry ->
             state.handles += entry.register(this) { activation === state }
             entry.sidebarWarning
@@ -274,8 +322,9 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             if (activation !== state) return
             availableHost.value = host
         }
+        if (transition.isSuccess) state.morvaniumEnabled.value = host.automixEnabled()
         val messages = listOfNotNull(
-            transition.fold({ if (host.liveHighPass.value) "切歌时自动接管 · 支持高通" else "切歌时自动接管" },
+            transition.fold({ morvaniumStatus(host, state.morvaniumEnabled.value) },
                 { "过渡未接入 · ${it.detail()}" }),
             navigation.fold({ warning -> warning?.let { "侧栏不可用，可从模组配置打开 · $it" } },
                 { "编辑器未接入 · ${it.detail()}" }),
