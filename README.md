@@ -93,7 +93,7 @@ py -3 tools/build_plugin.py --system-runtime
 
 ### 产物说明
 - 默认输出到 `build/libs/`，可通过 `--output-dir` 指定输出目录。
-- 正式离线版会同步生成对应的 `-FFmpeg-source.zip`（包含上游源码压缩包与构建配方）。
+- 正式发布时可附加 `--ffmpeg-source` 同步生成对应的 `-FFmpeg-source.zip`（包含上游源码压缩包与构建配方）。
 - 轻量版文件名带 `.lite` 后缀，运行时从 SPW 进程的 `PATH` 查找 FFmpeg，也可通过环境变量 `AUTOMIX_FFMPEG` 指定路径（修改后需重启 SPW）。
 
 ## 项目结构

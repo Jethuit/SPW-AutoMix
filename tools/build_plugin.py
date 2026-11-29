@@ -12,7 +12,7 @@ from bundle_runtime import build_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT / "build"
-VERSION = "0.4.0"
+VERSION = "0.4.1-dev.9"
 PLUGIN_ID = "com.jethuit.spw.automix"
 SALTUI_VERSION = "3.1.0-alpha02"
 
@@ -76,6 +76,7 @@ def main():
     parser.add_argument("--toolchain", type=Path, default=ROOT.parent / "spw status/build/tools")
     parser.add_argument("--host", type=Path, default=Path("E:/SteamLibrary/steamapps/common/Salt Player for Windows/app/ffmpeg-x64.dll"))
     parser.add_argument("--system-runtime", action="store_true", help="Build the light edition using the computer's FFmpeg")
+    parser.add_argument("--ffmpeg-source", action="store_true", help="Also emit the matching -FFmpeg-source.zip bundle (for releases)")
     parser.add_argument("--output-dir", type=Path, default=BUILD_DIR / "libs", help="Directory for the install package and source bundle")
     args = parser.parse_args()
     tools = args.toolchain.resolve()
@@ -86,11 +87,12 @@ def main():
         raise SystemExit("Java not found. Set AUTOMIX_BUILD_JAVA to a JDK's java executable.")
     version = f"{VERSION}.lite" if args.system_runtime else VERSION
     out = args.output_dir.resolve() / f"SPW-AutoMix-v{version}.spmod"
+    emit_ffmpeg_source = args.ffmpeg_source and not args.system_runtime
     source_out = out.with_name(f"SPW-AutoMix-v{version}-FFmpeg-source.zip")
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         raise SystemExit(f"Version already built: {out}")
-    if not args.system_runtime and source_out.exists():
+    if emit_ffmpeg_source and source_out.exists():
         raise SystemExit(f"FFmpeg source bundle already built: {source_out}")
     salt_cache = BUILD_DIR / "saltui-cache" / SALTUI_VERSION
     raw_salt_jars = ensure_saltui_jars(salt_cache)
@@ -113,7 +115,7 @@ def main():
             (classes / "automix-system-runtime").write_text("system\n", encoding="ascii")
         else:
             runtime = work / "automix-runtime.zip"
-            runtime_source = work / "ffmpeg-source.zip"
+            runtime_source = (work / "ffmpeg-source.zip") if emit_ffmpeg_source else None
             digest = build_runtime(BUILD_DIR / "runtime-downloads", runtime, runtime_source)
             (classes / "automix-runtime.sha256").write_text(digest + "\n", encoding="ascii")
         manifest = ["Manifest-Version: 1.0", "Plugin-Class: automix.MainPlugin",
@@ -132,7 +134,7 @@ def main():
                 archive.write(runtime, "classes/automix-runtime.zip", compress_type=zipfile.ZIP_STORED)
         with (work / "plugin.zip").open("rb") as src, out.open("xb") as dest:
             shutil.copyfileobj(src, dest)
-        if not args.system_runtime:
+        if emit_ffmpeg_source and runtime_source is not None:
             with runtime_source.open("rb") as src, source_out.open("xb") as dest:
                 shutil.copyfileobj(src, dest)
             print(source_out)

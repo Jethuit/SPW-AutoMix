@@ -45,9 +45,52 @@ internal object DspMixAnalysis {
     private val bandEnds = intArrayOf(60, 95, 150, 240, 380, 600, 950, 1500, 2400, 3800, 6000, 9500)
         .map { it * FRAME / RATE }
 
+    private const val UNBEATED_GAP_SECONDS = 1.8
+    private const val ANCHOR_STEP_SECONDS = 0.5
+
+    /**
+     * Builds the feature-bucketing time grid by keeping every real beat verbatim (so binarySearch
+     * in planners finds every beat/downbeat) while filling long unbeated intros, outros, and
+     * breakdowns with ~0.5 s anchors so几十秒 of quiet audio never collapses into one bucket.
+     */
+    fun featureGrid(profile: DspProfile): DoubleArray {
+        val beats = profile.beats
+        if (beats.size < 2) {
+            return DoubleArray((profile.duration * 2).toInt().coerceAtLeast(1)) { it * ANCHOR_STEP_SECONDS }
+        }
+        val grid = ArrayList<Double>(beats.size + 32)
+        fun appendGap(start: Double, end: Double, includeStart: Boolean) {
+            val span = end - start
+            if (span <= UNBEATED_GAP_SECONDS) {
+                if (includeStart && start >= 0.0 && start < end - 0.05) grid.add(roundToScale(start, 1000.0))
+                return
+            }
+            val steps = (span / ANCHOR_STEP_SECONDS).toInt().coerceAtLeast(1)
+            val step = span / steps
+            val firstIdx = if (includeStart) 0 else 1
+            for (k in firstIdx until steps) {
+                val t = roundToScale(start + k * step, 1000.0)
+                if (grid.isEmpty() || t > grid.last() + 1e-4) grid.add(t)
+            }
+        }
+        if (beats.first() > UNBEATED_GAP_SECONDS) {
+            appendGap(0.0, beats.first(), includeStart = true)
+        }
+        for (i in beats.indices) {
+            val t = beats[i]
+            if (grid.isEmpty() || t > grid.last() + 1e-4) grid.add(t)
+            if (i + 1 < beats.size && beats[i + 1] - t > UNBEATED_GAP_SECONDS) {
+                appendGap(t, beats[i + 1], includeStart = false)
+            }
+        }
+        if (profile.duration - beats.last() > UNBEATED_GAP_SECONDS) {
+            appendGap(beats.last(), profile.duration, includeStart = false)
+        }
+        return grid.toDoubleArray()
+    }
+
     fun extract(samples: FloatArray, profile: DspProfile): DspMixFeatures {
-        val times = profile.beats.takeIf { it.size >= 2 }
-            ?: DoubleArray((profile.duration * 2).toInt().coerceAtLeast(1)) { it * 0.5 }
+        val times = featureGrid(profile)
         val frames = FloatArray(times.size * DspMixFeatures.WIDTH)
         val counts = IntArray(times.size)
         val bandPower = DoubleArray(DspMixFeatures.BANDS)

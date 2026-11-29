@@ -10,6 +10,11 @@ import kotlin.math.round
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+internal enum class AnalysisAlgorithm(val label: String, val subtitle: String) {
+    Legacy("传统算法", "分析更快，开销更低"),
+    Ai("AI 算法", "拍点更准，耗时稍长")
+}
+
 internal data class DspProfile(
     val duration: Double,
     val bpm: Double,
@@ -22,7 +27,10 @@ internal data class DspProfile(
     val lufs2s: DoubleArray,
     val lowRatio1s: DoubleArray,
     val lowRatioHead: Double,
-    val lowRatioTail: Double
+    val lowRatioTail: Double,
+    val introBpm: Double? = null,
+    val outroBpm: Double? = null,
+    val analyzer: String = "dsp"
 )
 
 internal data class DspWaveform(val peaks: IntArray, val low: IntArray, val mid: IntArray, val high: IntArray)
@@ -69,7 +77,7 @@ internal object DspAnalysis {
         Section(0.4898083010035343, -0.9796166020070686, 0.4898083010035343, -0.6997380282733656, 0.25949517574077186)
     )
 
-    fun profile(samples: FloatArray): DspProfile {
+    fun profile(samples: FloatArray, beatModel: BeatModelWorker? = null): DspProfile {
         checkDspInterrupted()
         val duration = samples.size.toDouble() / PROFILE_RATE
         if (samples.size < PROFILE_RATE) {
@@ -79,7 +87,12 @@ internal object DspAnalysis {
 
         val loudness = measureLoudness(samples)
         val features = spectralFeatures(samples)
-        val tempo = DspTempo.estimate(features.kick, features.snare, duration)
+        val modelBeats = beatModel?.let { worker ->
+            val spect = DspLogMel.extract(samples)
+            worker.predict(spect)?.let { logits ->
+                DspBeatPostprocessor.decode(logits.beat, logits.downbeat, duration)
+            }
+        }
         val key = DspTonality.estimate(samples, PROFILE_RATE)
         val ratio = features.lowRatio
         val framesPerSecond = (PROFILE_RATE.toDouble() / STFT_HOP).roundToInt()
@@ -88,11 +101,25 @@ internal object DspAnalysis {
             val end = minOf(start + framesPerSecond, ratio.size)
             roundToScale(mean(ratio, start, end), 1000.0)
         }
+        val headRatio = roundToScale(mean(ratioBlocks, 0, minOf(20, ratioBlocks.size)), 1000.0)
+        val tailRatio = roundToScale(mean(ratioBlocks, maxOf(0, ratioBlocks.size - 25), ratioBlocks.size), 1000.0)
+
+        if (modelBeats != null) {
+            return DspProfile(
+                roundToScale(duration, 1000.0), modelBeats.bpm, modelBeats.confidence,
+                modelBeats.beats, modelBeats.downbeats,
+                key?.name, key?.camelot, loudness.integrated, loudness.twoSecond, ratioBlocks,
+                headRatio, tailRatio,
+                introBpm = modelBeats.introBpm, outroBpm = modelBeats.outroBpm,
+                analyzer = "beat-this-small0"
+            )
+        }
+        val tempo = DspTempo.estimate(features.kick, features.snare, duration)
         return DspProfile(
             roundToScale(duration, 1000.0), tempo.bpm, tempo.confidence, tempo.beats, tempo.downbeats,
             key?.name, key?.camelot, loudness.integrated, loudness.twoSecond, ratioBlocks,
-            roundToScale(mean(ratioBlocks, 0, minOf(20, ratioBlocks.size)), 1000.0),
-            roundToScale(mean(ratioBlocks, maxOf(0, ratioBlocks.size - 25), ratioBlocks.size), 1000.0)
+            headRatio, tailRatio,
+            analyzer = "dsp"
         )
     }
 

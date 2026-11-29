@@ -64,7 +64,10 @@ internal object PortableRuntime {
 
     private fun ready(directory: Path): Boolean =
         Files.isDirectory(directory, NOFOLLOW_LINKS) && Files.isRegularFile(directory.resolve(".ready")) &&
-            Files.isRegularFile(directory.resolve(executable))
+            Files.isRegularFile(directory.resolve(executable)) &&
+            Files.isRegularFile(directory.resolve(BeatModelWorker.EXECUTABLE)) &&
+            Files.isRegularFile(directory.resolve(BeatModelWorker.ORT_DLL)) &&
+            Files.isRegularFile(directory.resolve(BeatModelWorker.MODEL_FILE))
 
     private fun resource(name: String) = checkNotNull(PortableRuntime::class.java.getResourceAsStream("/$name")) {
         "安装包缺少内置运行环境资源 · $name"

@@ -44,6 +44,8 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     internal val plans = savedPlans.asStateFlow()
     private val selectedAlgorithm = MutableStateFlow(MixAlgorithm.Original)
     internal val algorithm = selectedAlgorithm.asStateFlow()
+    private val selectedAnalysisAlgorithm = MutableStateFlow(AnalysisAlgorithm.Legacy)
+    internal val analysisAlgorithm = selectedAnalysisAlgorithm.asStateFlow()
     private val customWaveformColors = MutableStateFlow(WaveformColorOverrides())
     internal val waveformColors = customWaveformColors.asStateFlow()
     internal val drafts = mutableStateMapOf<String, Plan>()
@@ -123,6 +125,19 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         bridge?.rescheduleAutomix()
     }
 
+    @Synchronized internal fun selectAnalysisAlgorithm(next: AnalysisAlgorithm) {
+        check(running)
+        val previous = analysisAlgorithm.value
+        if (next == previous) return
+        config.set("analysisAlgorithm", next.name)
+        if (!config.save()) {
+            config.set("analysisAlgorithm", previous.name)
+            error("分析算法设置写入失败")
+        }
+        selectedAnalysisAlgorithm.value = next
+        bridge?.rescheduleAutomix()
+    }
+
     internal fun previewWaveformColors(next: WaveformColorOverrides) {
         customWaveformColors.value = next
     }
@@ -135,7 +150,10 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
 
     @Synchronized override fun start() {
         if (activation != null) return
-        worker = Worker(config.getConfigPath().parent.resolve("analysis")) {
+        worker = Worker(
+            cache = config.getConfigPath().parent.resolve("analysis"),
+            analysisMode = { analysisAlgorithm.value }
+        ) {
             WorkshopApi.playback.pause()
         }
         val state = Activation(worker, pluginContext.pluginVersion, { updateConfig }) { release ->
@@ -154,6 +172,8 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             config.reload()
             val storedAlgorithm = config.get("algorithm", MixAlgorithm.Original.name)
             selectedAlgorithm.value = MixAlgorithm.entries.firstOrNull { it.name == storedAlgorithm } ?: MixAlgorithm.Original
+            val storedAnalysis = config.get("analysisAlgorithm", AnalysisAlgorithm.Legacy.name)
+            selectedAnalysisAlgorithm.value = AnalysisAlgorithm.entries.firstOrNull { it.name == storedAnalysis } ?: AnalysisAlgorithm.Legacy
             customWaveformColors.value = WaveformColorOverrides.read(config.get("waveformColors", "{}"))
             savedPlans.value = Json.parseToJsonElement(config.get("plans","{}")).jsonObject.mapNotNull { (k,v) ->
                 runCatching { Plan.read(v.jsonObject) }.getOrNull()?.takeIf { it.valid() }?.let { k to it }
@@ -197,9 +217,9 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     private fun prepareUpcoming(state: Activation, host: HostPlayback) {
         val queue = runCatching { host.queueStates() }.getOrNull() ?: return
         state.scope.launch {
-            combine(queue, plans, algorithm) { value, saved, mode ->
-                host.upcomingTransition(value)?.takeUnless { it.key in saved } to mode
-            }.distinctUntilChanged().collectLatest { (pair, mode) ->
+            combine(queue, plans, algorithm, analysisAlgorithm) { value, saved, mode, analysis ->
+                Triple(host.upcomingTransition(value)?.takeUnless { it.key in saved }, mode, analysis)
+            }.distinctUntilChanged().collectLatest { (pair, mode, analysis) ->
                 state.upcoming = pair
                 state.automatic = null
                 if (pair == null) return@collectLatest
@@ -208,21 +228,22 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: Exception) {
-                    if (activation === state && algorithm.value == mode &&
+                    if (activation === state && algorithm.value == mode && analysisAlgorithm.value == analysis &&
                         host.upcomingTransition(queue.value) == pair && pair.key !in plans.value) {
                         updatePlaybackStatus(state, host, "自动分析失败 · ${failure.detail().take(120)}")
                     }
                     return@collectLatest
                 }
-                if (activation !== state || algorithm.value != mode ||
+                if (activation !== state || algorithm.value != mode || analysisAlgorithm.value != analysis ||
                     host.upcomingTransition(queue.value) != pair || pair.key in plans.value) {
                     return@collectLatest
                 }
-                val prepared = PreparedAutoMix(pair.key, plan, mode)
+                val prepared = PreparedAutoMix(pair.key, plan, mode, analysis)
                 state.automatic = prepared
                 EventQueue.invokeLater {
-                    if (activation !== state || algorithm.value != mode || state.automatic !== prepared ||
-                        host.upcomingTransition(queue.value) != pair || pair.key in plans.value) return@invokeLater
+                    if (activation !== state || algorithm.value != mode || analysisAlgorithm.value != analysis ||
+                        state.automatic !== prepared || host.upcomingTransition(queue.value) != pair ||
+                        pair.key in plans.value) return@invokeLater
                     val position = host.currentPositionMs()?.takeIf { it.first == pair.from.id }?.second
                         ?: state.position?.takeIf { it.first == pair.from.id }?.second
                     val start = (plan.cueA + (-plan.cueB).coerceAtLeast(0.0)) * 1000.0
@@ -235,9 +256,9 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
 
     private fun preAnalyzeFollowing(state: Activation, host: HostPlayback) {
         state.scope.launch {
-            combine(host.queueStates(), algorithm) { queue, mode ->
-                if (mode == MixAlgorithm.Spotify) host.followingTracks(queue, 3).drop(1) else emptyList()
-            }.distinctUntilChanged().collectLatest { tracks ->
+            combine(host.queueStates(), algorithm, analysisAlgorithm) { queue, mode, analysis ->
+                (if (mode == MixAlgorithm.Spotify) host.followingTracks(queue, 3).drop(1) else emptyList()) to analysis
+            }.distinctUntilChanged().collectLatest { (tracks, _) ->
                 // Yield the first I/O slot to the imminent pair and avoid decoding an entire queue.
                 if (tracks.isEmpty()) return@collectLatest
                 kotlinx.coroutines.delay(1500)
@@ -275,7 +296,9 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                     override fun after(call: MethodHookParam) {
                         if (activation !== state || call.throwable != null || host.automixEnabled() == false) return
                         try {
-                            val prepared = state.automatic?.takeIf { it.algorithm == algorithm.value }
+                            val prepared = state.automatic?.takeIf {
+                                it.algorithm == algorithm.value && it.analysis == analysisAlgorithm.value
+                            }
                             host.apply(call, plans.value, prepared)?.let { updatePlaybackStatus(state, host, it) }
                         } catch (failure: Exception) {
                             updatePlaybackStatus(state, host, "已保留宿主过渡 · ${failure.detail()}")

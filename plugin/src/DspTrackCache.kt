@@ -16,7 +16,14 @@ import java.util.concurrent.TimeUnit
 
 internal data class DspTrack(val profile: DspProfile, val waveform: DspWaveform)
 
-internal class DspTrackCache(private val directory: Path, private val ffmpeg: () -> String) {
+internal class DspTrackCache(
+    private val directory: Path,
+    private val ffmpeg: () -> String,
+    private val beatModel: BeatModelWorker? = null,
+    private val analysisMode: () -> AnalysisAlgorithm = { AnalysisAlgorithm.Legacy }
+) {
+    private data class CacheKey(val source: Source, val mode: AnalysisAlgorithm)
+
     private data class Source(val path: Path, val size: Long, val modifiedNanos: Long) {
         fun key(version: String): String {
             // Preserve Python's JSON escaping and separators when looking up an existing v4 cache.
@@ -32,11 +39,11 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
         }
     }
 
-    private val profiles = object : LinkedHashMap<Source, DspProfile>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Source, DspProfile>) = size > 128
+    private val profiles = object : LinkedHashMap<CacheKey, DspProfile>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, DspProfile>) = size > 128
     }
-    private val mixFeatures = object : LinkedHashMap<Source, DspMixFeatures>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Source, DspMixFeatures>) = size > 24
+    private val mixFeatures = object : LinkedHashMap<CacheKey, DspMixFeatures>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, DspMixFeatures>) = size > 24
     }
 
     private val waveforms = object : LinkedHashMap<Source, DspWaveform>(8, 0.75f, true) {
@@ -45,6 +52,15 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
 
     private data class Paths(val profile: Path, val waveform: Path)
 
+    private fun effectiveMode(): AnalysisAlgorithm =
+        if (analysisMode() == AnalysisAlgorithm.Ai && beatModel != null) AnalysisAlgorithm.Ai else AnalysisAlgorithm.Legacy
+
+    private fun profileVersion(mode: AnalysisAlgorithm): String =
+        if (mode == AnalysisAlgorithm.Ai) AI_PROFILE_VERSION else LEGACY_PROFILE_VERSION
+
+    private fun mixVersion(mode: AnalysisAlgorithm): String =
+        if (mode == AnalysisAlgorithm.Ai) AI_MIX_VERSION else LEGACY_MIX_VERSION
+
     private fun source(path: String): Source {
         val original = Path.of(path).toRealPath()
         val attrs = Files.readAttributes(original, BasicFileAttributes::class.java)
@@ -52,14 +68,15 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
         return Source(original, attrs.size(), attrs.lastModifiedTime().to(TimeUnit.NANOSECONDS))
     }
 
-    private fun paths(source: Source, version: String = "analysis-wave-v5"): Paths {
+    private fun paths(source: Source, version: String): Paths {
         val key = source.key(version)
         return Paths(directory.resolve("$key.profile.json"), directory.resolve("$key.json"))
     }
 
     fun profile(path: String): DspProfile {
         val track = source(path)
-        return cachedProfile(track) ?: analyze(track)
+        val mode = effectiveMode()
+        return cachedProfile(track, mode) ?: analyze(track, mode)
     }
 
     fun cachedProfile(path: String): DspProfile? {
@@ -70,41 +87,60 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
         } catch (_: IllegalArgumentException) {
             return null
         }
-        return cachedProfile(track)
+        return cachedProfile(track, effectiveMode())
     }
 
-    private fun cachedProfile(track: Source): DspProfile? {
-        synchronized(profiles) { profiles[track] }?.let { return it }
-        val profile = readCachedProfile(track) ?: return null
-        synchronized(profiles) { profiles[track] = profile }
+    private fun cachedProfile(track: Source, mode: AnalysisAlgorithm): DspProfile? {
+        val key = CacheKey(track, mode)
+        synchronized(profiles) { profiles[key] }?.let { return it }
+        val profile = readCachedProfile(track, mode) ?: return null
+        synchronized(profiles) { profiles[key] = profile }
         return profile
     }
 
-    private fun readCachedProfile(track: Source): DspProfile? {
-        val current = paths(track)
-        val previous = paths(track, "analysis-wave-v4")
-        for (entry in listOf(current, previous)) {
+    private fun readCachedProfile(track: Source, mode: AnalysisAlgorithm): DspProfile? {
+        val candidates = if (mode == AnalysisAlgorithm.Ai) {
+            listOf(paths(track, AI_PROFILE_VERSION))
+        } else {
+            listOf(paths(track, LEGACY_PROFILE_VERSION), paths(track, "analysis-wave-v4"))
+        }
+        for (entry in candidates) {
             readProfile(readJson(entry.profile, PROFILE_CACHE_BYTES))?.let { return it }
             readProfile(readJson(entry.waveform, WAVEFORM_CACHE_BYTES)?.get("analysis") as? JsonObject)?.let { return it }
         }
         return null
     }
 
+    private fun readAnyCachedWaveform(track: Source): DspWaveform? {
+        for (version in listOf(AI_PROFILE_VERSION, "analysis-wave-v6", LEGACY_PROFILE_VERSION, "analysis-wave-v4")) {
+            val json = readJson(paths(track, version).waveform, WAVEFORM_CACHE_BYTES) ?: continue
+            readWaveform(json)?.let { return it }
+        }
+        return null
+    }
+
     fun track(path: String): DspTrack {
         val track = source(path)
-        waveforms[track]?.let { wave -> cachedProfile(track)?.let { return DspTrack(it, wave) } }
-        val target = paths(track)
-        val previous = paths(track, "analysis-wave-v4")
-        for (entry in listOf(target, previous)) {
+        val mode = effectiveMode()
+        val key = CacheKey(track, mode)
+        waveforms[track]?.let { wave -> cachedProfile(track, mode)?.let { return DspTrack(it, wave) } }
+        val target = paths(track, profileVersion(mode))
+        val fullCandidates = if (mode == AnalysisAlgorithm.Ai) {
+            listOf(target)
+        } else {
+            listOf(target, paths(track, "analysis-wave-v4"))
+        }
+        for (entry in fullCandidates) {
             val json = readJson(entry.waveform, WAVEFORM_CACHE_BYTES) ?: continue
             val profile = readProfile(json["analysis"] as? JsonObject) ?: continue
             val wave = readWaveform(json) ?: continue
-            val current = synchronized(profiles) { profiles.getOrPut(track) { profile } }
+            val current = synchronized(profiles) { profiles.getOrPut(key) { profile } }
             waveforms[track] = wave
             return DspTrack(current, wave)
         }
-        val profile = cachedProfile(track) ?: analyze(track)
-        val waveform = DspAnalysis.waveform(DspPcm.read(ffmpeg(), track.path.toString(), 16_000, 1))
+        val profile = cachedProfile(track, mode) ?: analyze(track, mode)
+        val waveform = readAnyCachedWaveform(track)
+            ?: DspAnalysis.waveform(DspPcm.read(ffmpeg(), track.path.toString(), 16_000, 1))
         require(waveform.peaks.isNotEmpty()) { "未解码出可分析的波形" }
         write(track, target.waveform, buildJsonObject {
             put("analysis", profile.json())
@@ -119,18 +155,20 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
 
     fun mix(path: String): Pair<DspProfile, DspMixFeatures> {
         val track = source(path)
-        val existing = cachedProfile(track)
-        val target = mixPath(track, MIX_VERSION)
+        val mode = effectiveMode()
+        val key = CacheKey(track, mode)
+        val existing = cachedProfile(track, mode)
+        val target = mixPath(track, mixVersion(mode))
         if (existing != null) {
-            val stored = synchronized(mixFeatures) { mixFeatures[track] }?.takeIf { it.loudness100ms != null }
+            val stored = synchronized(mixFeatures) { mixFeatures[key] }?.takeIf { it.loudness100ms != null }
                 ?: readMix(target, existing, withLoudness = true)
             if (stored != null) {
-                synchronized(mixFeatures) { mixFeatures[track] = stored }
+                synchronized(mixFeatures) { mixFeatures[key] = stored }
                 return existing to stored
             }
         }
         val samples = decodeProfile(track)
-        val profile = existing ?: analyze(track, samples)
+        val profile = existing ?: analyze(track, mode, samples)
         val features = DspMixAnalysis.extract(samples, profile)
         writeAtomic(track, target) { temp ->
             DataOutputStream(Files.newOutputStream(temp).buffered()).use { output ->
@@ -146,7 +184,7 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
                 levels.forEach(output::writeFloat)
             }
         }
-        synchronized(mixFeatures) { mixFeatures[track] = features }
+        synchronized(mixFeatures) { mixFeatures[key] = features }
         return profile to features
     }
 
@@ -158,11 +196,13 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
         } catch (_: IllegalArgumentException) {
             return null
         }
-        val profile = cachedProfile(track) ?: return null
-        val features = synchronized(mixFeatures) { mixFeatures[track] }
-            ?: readMix(mixPath(track, MIX_VERSION), profile, withLoudness = true)
-            ?: readMix(mixPath(track, "mix-features-v1"), profile, withLoudness = false)
-        if (features != null) synchronized(mixFeatures) { mixFeatures[track] = features }
+        val mode = effectiveMode()
+        val key = CacheKey(track, mode)
+        val profile = cachedProfile(track, mode) ?: return null
+        val features = synchronized(mixFeatures) { mixFeatures[key] }
+            ?: readMix(mixPath(track, mixVersion(mode)), profile, withLoudness = true)
+            ?: if (mode == AnalysisAlgorithm.Legacy) readMix(mixPath(track, "mix-features-v1"), profile, withLoudness = false) else null
+        if (features != null) synchronized(mixFeatures) { mixFeatures[key] = features }
         return profile to features
     }
 
@@ -176,7 +216,7 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
             DataInputStream(Files.newInputStream(path).buffered()).use { input ->
                 val count = input.readInt()
                 val width = DspMixFeatures.WIDTH
-                if (count !in 1..4501) return null
+                if (count !in 1..5001) return null
                 val baseBytes = 20L + count * (8 + 4 * (width + 2))
                 if (withLoudness && bytes < baseBytes + 8 || !withLoudness && bytes != baseBytes) return null
                 val first = input.readDouble()
@@ -185,7 +225,7 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
                 val times = DoubleArray(count) { input.readDouble() }
                 if (times.indices.any { times[it] !in 0.0..profile.duration ||
                         it > 0 && times[it] <= times[it - 1] }) return null
-                if (profile.beats.size >= 2 && !profile.beats.contentEquals(times)) return null
+                if (profile.beats.size >= 2 && !DspMixAnalysis.featureGrid(profile).contentEquals(times)) return null
                 fun values(size: Int) = FloatArray(size) { input.readFloat().also { require(it in 0f..1.001f) } }
                 val descriptors = values(count * width)
                 val boundaries = values(count)
@@ -208,11 +248,16 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
 
     private fun decodeProfile(source: Source) = DspPcm.read(ffmpeg(), source.path.toString(), 22_050, 1)
 
-    private fun analyze(source: Source, samples: FloatArray = decodeProfile(source)): DspProfile {
-        val profile = DspAnalysis.profile(samples)
+    private fun analyze(
+        source: Source,
+        mode: AnalysisAlgorithm,
+        samples: FloatArray = decodeProfile(source)
+    ): DspProfile {
+        val worker = if (mode == AnalysisAlgorithm.Ai) beatModel else null
+        val profile = DspAnalysis.profile(samples, worker)
         require(profile.duration > 0.0) { "未解码出可分析的音频" }
-        write(source, paths(source).profile, profile.json())
-        synchronized(profiles) { profiles[source] = profile }
+        write(source, paths(source, profileVersion(mode)).profile, profile.json())
+        synchronized(profiles) { profiles[CacheKey(source, mode)] = profile }
         return profile
     }
 
@@ -268,14 +313,18 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
             val duration = number("duration").takeIf { it > 0.0 && it <= MAX_CACHED_PROFILE_SECONDS } ?: return null
             val bpm = number("bpm").takeIf { it in 30.0..300.0 } ?: return null
             val key = json["key"] as? JsonObject
+            val introBpm = (json["intro_bpm"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it in 30.0..300.0 }
+            val outroBpm = (json["outro_bpm"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it in 30.0..300.0 }
+            val analyzer = (json["analyzer"] as? JsonPrimitive)?.contentOrNull ?: "dsp"
             DspProfile(
                 duration, bpm, number("bpm_confidence"), doubles("beats", MAX_CACHED_PROFILE_SECONDS * 5 + 1),
-                doubles("downbeats", MAX_CACHED_PROFILE_SECONDS * 5 / 4 + 1),
+                doubles("downbeats", MAX_CACHED_PROFILE_SECONDS * 5 + 1),
                 key?.get("name")?.jsonPrimitive?.contentOrNull,
                 key?.get("camelot")?.jsonPrimitive?.contentOrNull,
                 number("lufs"), doubles("lufs_2s", MAX_CACHED_PROFILE_SECONDS / 2 + 1),
                 doubles("low_ratio_1s", MAX_CACHED_PROFILE_SECONDS + 1),
-                number("low_ratio_head"), number("low_ratio_tail")
+                number("low_ratio_head"), number("low_ratio_tail"),
+                introBpm = introBpm, outroBpm = outroBpm, analyzer = analyzer
             )
         } catch (_: IllegalArgumentException) {
             null
@@ -320,10 +369,16 @@ internal class DspTrackCache(private val directory: Path, private val ffmpeg: ()
         put("low_ratio_1s", lowRatio1s.json())
         put("low_ratio_head", lowRatioHead)
         put("low_ratio_tail", lowRatioTail)
+        introBpm?.let { put("intro_bpm", it) }
+        outroBpm?.let { put("outro_bpm", it) }
+        put("analyzer", analyzer)
     }
 
     private companion object {
-        const val MIX_VERSION = "mix-features-v2"
+        const val AI_PROFILE_VERSION = "analysis-wave-v7"
+        const val LEGACY_PROFILE_VERSION = "analysis-wave-v5"
+        const val AI_MIX_VERSION = "mix-features-v4"
+        const val LEGACY_MIX_VERSION = "mix-features-v2"
         const val PROFILE_CACHE_BYTES = 512 * 1024
         const val WAVEFORM_CACHE_BYTES = 2 * 1024 * 1024
         // Retain valid larger legacy entries while bounding parsed arrays before reusing them.

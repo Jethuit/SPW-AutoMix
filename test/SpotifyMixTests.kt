@@ -214,7 +214,7 @@ private fun synthesize(path: Path, bpm: Double, pitches: DoubleArray): Path {
 
 private fun validateCache(ffmpeg: String, root: Path, a: String, b: String) {
     var decodes = 0
-    val cache = DspTrackCache(root) { decodes++; ffmpeg }
+    val cache = DspTrackCache(root, ffmpeg = { decodes++; ffmpeg })
     val legacy = cache.profile(a)
     val start = System.nanoTime()
     val first = cache.mix(a)
@@ -225,7 +225,7 @@ private fun validateCache(ffmpeg: String, root: Path, a: String, b: String) {
         "BPM estimates: ${first.first.bpm}, ${second.first.bpm}"
     }
     val warmStart = System.nanoTime()
-    val warm = DspTrackCache(root) { error("A warm cache must not launch FFmpeg") }
+    val warm = DspTrackCache(root, ffmpeg = { error("A warm cache must not launch FFmpeg") })
     val (firstWarm, featuresWarm) = warm.mix(a)
     warm.mix(b)
     val warmMs = (System.nanoTime() - warmStart) / 1_000_000

@@ -39,6 +39,7 @@ internal data class PairAnalysis(val a: DspTrack, val b: DspTrack, val recommend
 
 internal class Worker(
     private val cache: Path,
+    private val analysisMode: () -> AnalysisAlgorithm = { AnalysisAlgorithm.Legacy },
     private val autoPauseHost: () -> Unit = {}
 ) {
     private val requests = ReentrantLock()
@@ -48,19 +49,33 @@ internal class Worker(
     private var closed = false
     private var hostPlaying: Boolean? = null
     private var audition = 0L
-    private val ffmpeg by lazy {
-        if (Worker::class.java.getResource("/automix-system-runtime") != null) {
-            System.getenv("AUTOMIX_FFMPEG")?.takeIf { it.isNotBlank() } ?: "ffmpeg"
+    private val systemRuntime = Worker::class.java.getResource("/automix-system-runtime") != null
+    private val runtimeDir: Path? by lazy {
+        if (systemRuntime) {
+            System.getenv("AUTOMIX_BEAT_DIR")?.takeIf { it.isNotBlank() }?.let(Path::of)
         } else {
             try {
-                PortableRuntime.prepare(cache.resolveSibling("runtime")).resolve("ffmpeg.exe").toString()
+                PortableRuntime.prepare(cache.resolveSibling("runtime"))
             } catch (e: IOException) {
                 checkDspInterrupted()
-                throw AudioRuntimeException("无法准备 FFmpeg · ${e.message}", e)
+                throw AudioRuntimeException("无法准备内置音频运行环境 · ${e.message}", e)
             }
         }
     }
-    private val tracks = DspTrackCache(cache) { ffmpeg }
+    private val ffmpeg by lazy {
+        if (systemRuntime) {
+            System.getenv("AUTOMIX_FFMPEG")?.takeIf { it.isNotBlank() } ?: "ffmpeg"
+        } else {
+            requireNotNull(runtimeDir).resolve("ffmpeg.exe").toString()
+        }
+    }
+    private val beatModel: BeatModelWorker? =
+        if (!systemRuntime || !System.getenv("AUTOMIX_BEAT_DIR").isNullOrBlank()) {
+            BeatModelWorker { runtimeDir }
+        } else {
+            null
+        }
+    private val tracks = DspTrackCache(cache, { ffmpeg }, beatModel, analysisMode)
 
     private data class RecommendationKey(
         val a: DspProfile, val b: DspProfile, val algorithm: MixAlgorithm,
@@ -278,6 +293,7 @@ internal class Worker(
     @Synchronized fun stop() {
         closed = true
         activeThread?.interrupt()
+        beatModel?.close()
         cachedWav = null
         cachedKey = null
         stopPreview()

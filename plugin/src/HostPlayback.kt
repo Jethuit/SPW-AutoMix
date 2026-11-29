@@ -36,7 +36,12 @@ internal data class UpcomingTransition(val from: PlaybackTrack, val to: Playback
     val key = pairKey(from.id, to.id)
 }
 
-internal data class PreparedAutoMix(val key: String, val plan: Plan, val algorithm: MixAlgorithm)
+internal data class PreparedAutoMix(
+    val key: String,
+    val plan: Plan,
+    val algorithm: MixAlgorithm,
+    val analysis: AnalysisAlgorithm = AnalysisAlgorithm.Legacy
+)
 
 internal class HostPlayback(symbols: HostSymbols) {
     private val mix = runCatching { HostMixTargets(symbols) }
