@@ -104,7 +104,7 @@ internal object DspPreview {
             }
         }
         if (effectSend != null) {
-            if (plan.echo) addEcho(mixed, effectSend, before, overlap, window, plan.bpmA)
+            if (plan.echo) addEcho(mixed, effectSend, before, overlap, window, plan.bpmA, plan.effect)
             else addReverb(mixed, effectSend, before, overlap, after, window, plan.effect)
         }
         if (plan.noiseTail) addNoiseTail(mixed, before, overlap, window)
@@ -242,18 +242,30 @@ internal object DspPreview {
         outgoing: Boolean,
         adjoiningContext: Boolean
     ) {
-        if (outgoing && window.phaseEnd < pivot || !outgoing && window.phaseStart > pivot) return
-        var left = 0
-        var right = frames
-        while (left < right) {
-            val middle = (left + right) / 2
-            if (window.phase(middle.toDouble() / (frames - 1)) < pivot) left = middle + 1 else right = middle
+        val range = sweep.activeRange(pivot, outgoing)
+        if (window.phaseEnd < range.start || window.phaseStart > range.endInclusive) return
+        fun firstFrameAt(targetPhase: Double): Int {
+            var left = 0
+            var right = frames
+            while (left < right) {
+                val middle = (left + right) / 2
+                if (window.phase(middle.toDouble() / (frames - 1)) < targetPhase) left = middle + 1 else right = middle
+            }
+            return left
         }
         val fade = minOf(frames / 4, EFFECT_RAMP)
-        val start = if (outgoing) (left - fade).coerceAtLeast(0) else 0
-        val end = if (outgoing) frames else (left + fade).coerceAtMost(frames)
+        val start: Int
+        val end: Int
+        if (sweep.fullWindow) {
+            start = 0
+            end = frames
+        } else {
+            val boundary = firstFrameAt(if (outgoing) range.start else range.endInclusive)
+            start = if (outgoing) (boundary - fade).coerceAtLeast(0) else 0
+            end = if (outgoing) frames else (boundary + fade).coerceAtMost(frames)
+        }
         if (start >= end) return
-        val clippedAtEdge = if (outgoing) window.phaseStart > pivot else window.phaseEnd < pivot
+        val clippedAtEdge = if (outgoing) window.phaseStart > range.start else window.phaseEnd < range.endInclusive
         val ramp = fade > 1 && end - start >= fade && (!clippedAtEdge || adjoiningContext)
         fun coefficientsAt(frame: Int): Coefficients {
             val phase = window.phase(frame.toDouble() / (frames - 1))
@@ -382,9 +394,11 @@ internal object DspPreview {
         before: Int,
         overlap: Int,
         window: TransitionWindow,
-        bpm: Double
+        bpm: Double,
+        effect: TransitionEffect
     ) {
-        val delay = round(RATE * (30.0 / bpm).coerceIn(0.04, 1.5)).toInt().coerceAtLeast(1)
+        val delay = round(RATE * effect.echoDelayMs(bpm) / 1000.0).toInt().coerceAtLeast(1)
+        val feedback = effect.echoFeedback
         val wet = DoubleArray(overlap) { frame ->
             val phase = window.phase(frame.toDouble() / (overlap - 1))
             val rise = ((phase - 0.55) / 0.20).coerceIn(0.0, 1.0)
@@ -400,7 +414,7 @@ internal object DspPreview {
                 val input = frame * CHANNELS
                 val target = (before + start + frame) * CHANNELS
                 for (channel in 0 until CHANNELS) {
-                    val delayed = filter.sample(tap[input + channel], channel) * Plan.HOST_ECHO_FEEDBACK
+                    val delayed = filter.sample(tap[input + channel], channel) * feedback
                     tap[input + channel] = delayed
                     output[target + channel] += delayed * wet[start + frame]
                 }

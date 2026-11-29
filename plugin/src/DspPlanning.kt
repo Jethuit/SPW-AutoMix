@@ -51,8 +51,10 @@ internal object DspPlanning {
     fun transition(a: DspProfile, b: DspProfile): DspRecommendation {
         val intro = entry(b)
         val tail = outro(a)
-        val barA = 240.0 / a.bpm
-        val barB = 240.0 / b.bpm
+        val bpmA = a.outroBpm ?: a.bpm
+        val bpmB = b.introBpm ?: b.bpm
+        val barA = 240.0 / bpmA
+        val barB = 240.0 / bpmB
         val tailSpan = (tail.fadeEnd - tail.bodyEnd).coerceAtLeast(0.0)
         val longIntro = intro.mainSection?.let { it - intro.cue >= 4.0 * barB } == true
         val longMix = longIntro && (tailSpan >= 3.5 * barA || a.duration >= 150.0 && b.duration >= 200.0)
@@ -64,12 +66,12 @@ internal object DspPlanning {
 
         val reliable = a.bpmConfidence >= 0.35 && b.bpmConfidence >= 0.35 &&
             (a.beats.isNotEmpty() || a.downbeats.isNotEmpty()) && (b.beats.isNotEmpty() || b.downbeats.isNotEmpty())
-        val shortCanAlign = Plan.canAlign(a.bpm, b.bpm, 2)
+        val shortCanAlign = Plan.canAlign(bpmA, bpmB, 2)
         var bars = 2
         var alignment: Alignment? = null
         var anchorLabel = ""
         if (reliable && shortCanAlign) {
-            val driftLimit = 15.0 / abs(b.bpm - a.bpm)
+            val driftLimit = 15.0 / abs(bpmB - bpmA)
             val candidates = if (longMix) intArrayOf(8, 4, 2) else intArrayOf(4, 2)
             // Consider every viable downbeat length before falling back to ordinary beats.
             candidateGrid@ for (useDownbeats in listOf(true, false)) {
@@ -77,7 +79,7 @@ internal object DspPlanning {
                 val gridB = if (useDownbeats) b.downbeats else b.beats
                 if (gridA.isEmpty() || gridB.isEmpty()) continue
                 for (length in candidates) {
-                    if (!Plan.canAlign(a.bpm, b.bpm, length)) continue
+                    if (!Plan.canAlign(bpmA, bpmB, length)) continue
                     alignment = chooseAlignment(a, b, gridA, gridB, targetA(length * barA), intro, length, barA, barB, driftLimit)
                     if (alignment != null) {
                         bars = length
@@ -94,15 +96,24 @@ internal object DspPlanning {
         val lowA = windowLow(a.lowRatio1s, cueA, overlap)
         val lowB = windowLow(b.lowRatio1s, cueB, overlap)
         // Use supported SPW processing for both the editor and the background recommendation.
+        val slowMild = maxOf(bpmA, bpmB) < 96.0 && lowA < 0.28 && lowB < 0.28
+        val paddedIntro = intro.mainSection?.let { it - intro.cue >= 2.0 * barB } == true
+        val gentleOutro = tailSpan >= 2.0 * barA
+        val punchyShort = bars <= 2 && maxOf(bpmA, bpmB) >= 115.0 && lowA >= 0.28 && lowB >= 0.34
         val style = when {
-            alignment == null -> TransitionStyle("smooth", "none", "none")
+            alignment == null && slowMild -> TransitionStyle("slow-melt", "bass-blend", "low-out-full")
+            alignment == null -> TransitionStyle("smooth", if (lowA >= 0.18 || lowB >= 0.18) "bass-blend" else "none", "none")
+            slowMild -> TransitionStyle("slow-melt", "bass-blend", "none")
+            punchyShort -> TransitionStyle("dip-cut", "bass-gap", "none")
+            bars in listOf(4, 8) && gentleOutro && paddedIntro && lowB < 0.28 ->
+                TransitionStyle("duck-bed", "bass-blend", if (lowA >= 0.26) "low-out" else "none")
             bars == 4 && lowA >= 0.30 && lowB >= 0.30 -> TransitionStyle("overlap", "bass-swap", "low-out")
             bars == 8 && (lowA >= 0.32 && lowB >= 0.20 || lowB >= 0.25) -> TransitionStyle("fade-cut", "bass-swap", "low-out")
             bars == 8 -> TransitionStyle("overlap", "bass-swap", "none")
             else -> TransitionStyle("smooth", "bass-swap", "none")
         }
         val plan = Plan(
-            cueA = milliseconds(cueA), cueB = milliseconds(cueB), bpmA = a.bpm, bpmB = b.bpm,
+            cueA = milliseconds(cueA), cueB = milliseconds(cueB), bpmA = bpmA, bpmB = bpmB,
             bars = bars, volume = style.volume, bass = style.eq != "none", swap = 0.5,
             filter = style.filter, eq = style.eq, snap = alignment != null
         )
@@ -115,7 +126,7 @@ internal object DspPlanning {
         val reasons = buildList {
             add(format(
                 "节奏与拍网：A %.2f BPM（置信度 %.2f）→ B %.2f BPM（相对 A %+.1f%%），%s",
-                a.bpm, a.bpmConfidence, b.bpm, (b.bpm - a.bpm) / a.bpm * 100.0, tempoReason
+                bpmA, a.bpmConfidence, bpmB, (bpmB - bpmA) / bpmA * 100.0, tempoReason
             ))
             val main = intro.mainSection?.let { format("B 约 %.1fs 进入持续主段，", it) }.orEmpty()
             val handoff = if (alignment != null) format("双轨%s在过渡开始后 %.2fs 对齐，", anchorLabel, alignment.anchor)
@@ -125,7 +136,11 @@ internal object DspPlanning {
                 tail.bodyEnd, tail.fadeEnd, main, handoff, cueA, cueB, bars, overlap
             ))
             alignment?.let { add("候选评分：" + it.score.describe()) }
-            val filterDescription = if (style.filter == "none") "（无扫频滤波）" else "（仅在交接半窗内扫频）"
+            val filterDescription = when (style.filter) {
+                "none" -> "（无扫频滤波）"
+                "low-out-full" -> "（全窗口平缓远景淡出）"
+                else -> "（仅在交接半窗内扫频）"
+            }
             add(format(
                 "频段与半窗滤波：A 退出低频占比 %.0f%% / B 进入低频占比 %.0f%%，采用 %s + %s + %s%s",
                 lowA * 100.0, lowB * 100.0, style.volume, style.eq, style.filter, filterDescription

@@ -24,6 +24,7 @@ fun main() {
         ::reverbOptionsShareCurvesAndKeepSavedEcho,
         ::fastOutKeepsTheOutgoingTrackUpLonger,
         ::swapUsagePivotDecouplingAndPresetMatching,
+        ::allCurvesStayBoundedMonotonicAndFiniteAcrossParameterSweep,
         ::transitionHistoryRestoresSelectionsAndGroupsDrag,
         ::manualPresetEditAndDeletionCanBeUndone,
         ::draftRevertedDuringSaveSurvivesTheWrite,
@@ -255,6 +256,12 @@ private fun transitionPresetsRoundTripAndKeepAuditionOnlyEffectsExplicit() {
     check(presets.toSet().size == presets.size) { "Two preset buttons use identical settings" }
     val noMix = presets.single { it.noMix }
     check(!noMix.useHost && noMix.window(180_000, 180_000) == null)
+    for (id in listOf("vocal", "drop", "distant")) {
+        val preset = Plan.presets.single { it.id == id }
+        check(!preset.apply(base).hasPreviewOnlyEffects(liveHighPass = true)) {
+            "New preset $id should be live-capable when liveHighPass=true"
+        }
+    }
 
     val preview = base.copy(eq = "three-band", filter = "high-out-low-in", bass = true)
     check(preview.hasPreviewOnlyEffects() && preview.previewOnlyEq)
@@ -264,10 +271,14 @@ private fun transitionPresetsRoundTripAndKeepAuditionOnlyEffectsExplicit() {
 
 private fun fastOutKeepsTheOutgoingTrackUpLonger() {
     val plan = Plan(160.0, 2.0, 120.0, 120.0, 4, "fade-fast-out", false, 0.5)
+    val powerPlan = plan.copy(volume = "mix-power")
     val window = checkNotNull(plan.window(180_000, 180_000))
     val knots = window.gains(plan)
+    val powerKnots = window.gains(powerPlan)
     val duringHold = knots.single { it.first == 0.625 }
-    check(duringHold.second == 1.0 && duringHold.third == 1.0) { "The outgoing track faded too soon" }
+    val powerAtHold = powerKnots.minBy { abs(it.first - 0.625) }
+    check(duringHold.second >= 0.88 && duringHold.third >= 0.88) { "Expected high dual-track hold with headroom: $duringHold" }
+    check(duringHold.second > powerAtHold.second + 0.15) { "The outgoing track faded too soon compared to mix-power" }
     check(knots.first() == Triple(0.0, 1.0, 0.0) && knots.last() == Triple(1.0, 0.0, 1.0))
 }
 
@@ -277,7 +288,23 @@ private fun reverbOptionsShareCurvesAndKeepSavedEcho() {
     val mid = TransitionEffect.ReverbMidFade
     val cut = TransitionEffect.ReverbEndCut
     val fade = TransitionEffect.ReverbEndFade
-    check(TransitionEffect.options.keys.toList() == listOf(mid, cut, fade, TransitionEffect.None))
+    check(
+        TransitionEffect.options.keys.toList() == listOf(
+            TransitionEffect.None,
+            TransitionEffect.LegacyEcho,
+            TransitionEffect.EchoQuarter,
+            mid,
+            cut,
+            fade
+        )
+    )
+    for (effect in listOf(TransitionEffect.LegacyEcho, TransitionEffect.EchoQuarter)) {
+        val edited = plan.copy(effect = effect)
+        check(Plan.read(edited.json()) == edited && edited.echo && !edited.hasPreviewOnlyEffects())
+        check(window.effectKnots(effect) == window.echoWetKnots())
+    }
+    check(abs(TransitionEffect.LegacyEcho.echoDelayMs(120.0) - 250.0) < 1e-6)
+    check(abs(TransitionEffect.EchoQuarter.echoDelayMs(120.0) - 125.0) < 1e-6)
     for (effect in listOf(mid, cut, fade)) {
         val edited = plan.copy(effect = effect)
         check(Plan.read(edited.json()) == edited && edited.hasPreviewOnlyEffects() && !edited.echo)
@@ -290,21 +317,23 @@ private fun reverbOptionsShareCurvesAndKeepSavedEcho() {
 }
 
 private fun swapUsagePivotDecouplingAndPresetMatching() {
-    val plain = Plan(160.0, 2.0, 120.0, 120.0, 4, "smooth", false, 0.5, filter = "none", eq = "none")
+    val plain = Plan(160.0, 2.0, 120.0, 120.0, 4, "linear", false, 0.5, filter = "none", eq = "none")
     check(!plain.usesSwap)
+    check(!plain.copy(volume = "full-overlap").usesSwap)
     check(!plain.copy(eq = "bass-swap-start").usesSwap)
     check(!plain.copy(eq = "bass-swap-end").usesSwap)
     check(!plain.copy(eq = "bass-fade-out", filter = "noise-out").usesSwap)
+    check(!plain.copy(filter = "low-out-full").usesSwap)
     check(!plain.copy(eq = "bass-swap", volume = "overlap", filter = "low-out", useHost = true).usesSwap)
     check(!plain.copy(eq = "bass-swap", volume = "off", filter = "low-out").usesSwap)
 
-    for (eq in listOf("bass-swap", "fast-bass-cut", "bass-cut-fast", "bass-cut-long", "three-band")) {
+    for (eq in listOf("bass-swap", "fast-bass-cut", "bass-cut-fast", "bass-cut-long", "bass-blend", "bass-gap", "three-band")) {
         check(plain.copy(eq = eq).usesSwap) { "Expected usesSwap for eq=$eq" }
     }
-    for (volume in listOf("overlap", "mid-cut", "fade-cut", "cut-fade")) {
+    for (volume in listOf("smooth", "overlap", "mid-cut", "fade-cut", "cut-fade", "fade-fast-out", "mix-power", "mix-handoff", "duck-bed", "dip-cut", "slow-melt")) {
         check(plain.copy(volume = volume).usesSwap) { "Expected usesSwap for volume=$volume" }
     }
-    for (filter in listOf("low-out", "low-in", "high-out-half")) {
+    for (filter in listOf("low-out", "low-in", "high-out-half", "high-in-gentle")) {
         check(plain.copy(filter = filter).usesSwap) { "Expected usesSwap for filter=$filter" }
     }
 
@@ -320,7 +349,8 @@ private fun swapUsagePivotDecouplingAndPresetMatching() {
 
     val offPreset = Plan.presets.single { it.id == "off" }
     check(offPreset.matches(offPreset.apply(plain).copy(swap = 0.70)))
-    val noSwapPreset = Plan.Preset("flat", "Flat", "smooth", "bass-fade-out", "none")
+    val noSwapPreset = Plan.Preset("flat", "Flat", "linear", "bass-fade-out", "low-out-full")
+    check(!noSwapPreset.apply(plain).usesSwap)
     check(noSwapPreset.matches(noSwapPreset.apply(plain).copy(swap = 0.70)))
 
     val fadePreset = Plan.presets.single { it.id == "fade" }
@@ -330,4 +360,86 @@ private fun swapUsagePivotDecouplingAndPresetMatching() {
     val risePreset = Plan.presets.single { it.id == "rise" }
     check(risePreset.apply(plain).usesSwap)
     check(!risePreset.matches(risePreset.apply(plain).copy(swap = 0.70)))
+}
+
+private fun allCurvesStayBoundedMonotonicAndFiniteAcrossParameterSweep() {
+    val swaps = listOf(0.05, 0.5, 0.95)
+    val barLengths = listOf(1, 2, 4, 8, 12, 16)
+    for (bars in barLengths) {
+        for (swap in swaps) {
+            val base = Plan(120.0, 2.0, 120.0, 120.0, bars, "smooth", false, swap)
+            val window = checkNotNull(base.window(240_000, 240_000))
+            for (volume in Plan.volumes.keys) {
+                val plan = base.copy(volume = volume)
+                val gains = window.gains(plan)
+                check(gains.first() == Triple(0.0, 1.0, 0.0) && gains.last() == Triple(1.0, 0.0, 1.0)) {
+                    "Bad endpoints for volume=$volume bars=$bars swap=$swap"
+                }
+                for (i in gains.indices) {
+                    val (u, a, b) = gains[i]
+                    check(u.isFinite() && a.isFinite() && b.isFinite() && u in 0.0..1.0 && a in 0.0..1.0 && b in 0.0..1.0) {
+                        "Out-of-bounds gain for volume=$volume bars=$bars swap=$swap: ${gains[i]}"
+                    }
+                    if (i > 0) check(u > gains[i - 1].first) {
+                        "Non-monotonic u for volume=$volume bars=$bars swap=$swap at index $i"
+                    }
+                }
+            }
+            for (eq in Plan.eqs.keys) {
+                val plan = base.copy(eq = eq, bass = eq != "none")
+                for (deck in 0..1) {
+                    val knots = window.eqKnots(plan, deck)
+                    for (i in knots.indices) {
+                        val (u, db) = knots[i]
+                        check(u.isFinite() && db.isFinite() && u in 0.0..1.0 && db in (Plan.HOST_BASS_CUT_DB - 1e-6)..1e-6) {
+                            "Out-of-bounds EQ knot for eq=$eq deck=$deck bars=$bars swap=$swap: ${knots[i]}"
+                        }
+                        if (i > 0) check(u > knots[i - 1].first) {
+                            "Non-monotonic EQ u for eq=$eq deck=$deck bars=$bars swap=$swap"
+                        }
+                    }
+                }
+                if (eq in listOf("bass-fade-start", "bass-fade-out", "bass-cut-fast", "bass-cut-long")) {
+                    val incoming = checkNotNull(plan.eqEnvelope(1)) { "Missing deck B bass protection for eq=$eq" }
+                    check(incoming.start == 0.0 && incoming.end > 0.0 && incoming.attenuationAt(0.0) == 1.0 && incoming.attenuationAt(1.0) == 0.0)
+                }
+            }
+            for (filter in Plan.filters.keys) {
+                val plan = base.copy(filter = filter)
+                for (deck in 0..1) {
+                    val knots = window.filterKnots(plan, deck)
+                    for (i in knots.indices) {
+                        val (u, hz) = knots[i]
+                        check(u.isFinite() && hz.isFinite() && u in 0.0..1.0 && hz in Plan.AUDITION_HPF_MIN_HZ..Plan.HOST_LPF_MAX_HZ) {
+                            "Out-of-bounds filter knot for filter=$filter deck=$deck bars=$bars swap=$swap: ${knots[i]}"
+                        }
+                        if (i > 0) check(u > knots[i - 1].first) {
+                            "Non-monotonic filter u for filter=$filter deck=$deck bars=$bars swap=$swap"
+                        }
+                    }
+                }
+            }
+            for (effect in TransitionEffect.entries) {
+                val knots = window.effectKnots(effect)
+                for (i in knots.indices) {
+                    val (u, wet) = knots[i]
+                    check(u.isFinite() && wet.isFinite() && u in 0.0..1.0 && wet in 0.0..1.0) {
+                        "Out-of-bounds effect knot for effect=$effect bars=$bars swap=$swap: ${knots[i]}"
+                    }
+                    if (i > 0) check(u > knots[i - 1].first) {
+                        "Non-monotonic effect u for effect=$effect bars=$bars swap=$swap"
+                    }
+                }
+            }
+        }
+    }
+    val fullSweep = FilterSweep.LowPassFullOut
+    check(fullSweep.activeRange(0.5, outgoing = true) == 0.0..1.0)
+    check(abs(fullSweep.cutoff(0.0, 0.5, outgoing = true) - Plan.HOST_LPF_MAX_HZ) < 1e-6)
+    check(abs(fullSweep.cutoff(1.0, 0.5, outgoing = true) - Plan.HOST_LPF_FULL_MIN_HZ) < 1e-6)
+    val gentleHp = FilterSweep.HighPassGentle
+    val gentleMax = gentleHp.cutoff(0.0, 0.5, outgoing = false)
+    check(gentleMax in 300.0..350.0 && HostHighPass.encode(gentleMax) > Plan.HOST_LPF_MAX_HZ)
+    check(Plan.filterOptions(liveHighPass = true)["high-in-gentle"] == "温和净低切入")
+    check(Plan.filterOptions(liveHighPass = false)["high-in-gentle"] == "温和净低切入（仅试听）")
 }

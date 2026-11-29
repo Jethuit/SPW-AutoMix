@@ -439,9 +439,10 @@ internal class HostPlayback(symbols: HostSymbols) {
             }
         }
         if (applyEcho) {
-            val delay = (30000.0 / p.bpmA).coerceIn(40.0, 1500.0)
+            val delay = p.effect.echoDelayMs(p.bpmA)
+            val feedback = p.effect.echoFeedback
             add(0, "echo_delay_ms", listOf(0.0 to delay, 1.0 to delay))
-            add(0, "echo_feedback", listOf(0.0 to Plan.HOST_ECHO_FEEDBACK, 1.0 to Plan.HOST_ECHO_FEEDBACK))
+            add(0, "echo_feedback", listOf(0.0 to feedback, 1.0 to feedback))
             add(0, "echo_wet", window.echoWetKnots())
         }
         val name = if (p.snap && Plan.canAlign(p.bpmA, p.bpmB, p.bars)) "BEAT_ALIGNED" else "ENERGY_CROSSFADE"

@@ -67,7 +67,12 @@ internal object SpotifySpectralHandoff {
             Plan(a.duration, 0.0, a.bpm, b.bpm, 1, "off", false, 0.5),
             listOf("G算法 · 可用音频不足以重叠，直接衔接")
         )
-        val eq = if (choice.bass > 0.17) "bass-fade-out" else "none"
+        val gentleSlow = maxOf(a.bpm, b.bpm) < 105.0 && !choice.focused
+        val eq = when {
+            choice.bass <= 0.17 -> "none"
+            gentleSlow -> "bass-blend"
+            else -> "bass-fade-out"
+        }
         val plan = Plan(
             milliseconds(choice.a.cue), milliseconds(choice.b.cue), a.bpm, b.bpm, choice.bars,
             if (choice.focused) "mix-handoff" else "mix-power",

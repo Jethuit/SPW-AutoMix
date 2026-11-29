@@ -31,7 +31,8 @@ internal object SpotifyMixPlanning {
     private data class Candidate(
         val a: Span, val cueB: Double, val drift: Double, val driftInBeats: Double,
         val bars: Int, val costs: DoubleArray, val bass: Double, val vocalOverlap: Double, val pivot: Double,
-        val renderCost: Double
+        val renderCost: Double, val voiceAFirstHalf: Double, val voiceBFirstHalf: Double,
+        val incomingDropPeak: Double, val bassChange: Double
     )
 
     private data class Match(val candidate: Candidate, val compared: Int, val grid: Grid, val ratio: BeatRatio)
@@ -44,7 +45,9 @@ internal object SpotifyMixPlanning {
             return SpotifySpectralHandoff.plan(a, b, x, y, "拍网可靠度不足")
         }
 
-        val ratio = b.bpm / a.bpm
+        val bpmA = a.outroBpm ?: a.bpm
+        val bpmB = b.introBpm ?: b.bpm
+        val ratio = bpmB / bpmA
         val beatRatio = when {
             ratio in 1.75..2.25 -> BeatRatio(1, 2)
             ratio in 0.44..0.57 -> BeatRatio(2, 1)
@@ -63,12 +66,30 @@ internal object SpotifyMixPlanning {
         val mask = chosen.vocalOverlap
         val chroma = chosen.costs[1]
         val bassSwap = chosen.bass > 0.09
-        val volume = if (mask > 0.12 || chroma > 0.52) "mix-handoff" else "mix-power"
-        val filter = if (mask > 0.22) "low-out" else "none"
+        val slowGentle = (chosen.bars >= 8 || maxOf(bpmA, bpmB) < 95.0) && chosen.bassChange < 0.14
+        val punchyDrop = chosen.bars <= 4 && chosen.incomingDropPeak >= 0.55 && chosen.bass > 0.14 && mask < 0.12
+        val vocalEscort = chosen.voiceAFirstHalf - chosen.voiceBFirstHalf >= 0.18 &&
+            chosen.voiceAFirstHalf >= 0.32 && mask in 0.06..0.28
+        val gentleAmbient = slowGentle && chosen.incomingDropPeak < 0.25 && chosen.bass < 0.14
+        val (volume, eq, filter) = when {
+            punchyDrop -> Triple("dip-cut", "bass-gap", "none")
+            vocalEscort -> Triple("duck-bed", "bass-blend", if (mask > 0.12) "low-out" else "none")
+            gentleAmbient -> Triple("slow-melt", if (bassSwap) "bass-blend" else "none", "low-out-full")
+            else -> {
+                val vol = if (mask > 0.12 || chroma > 0.52) "mix-handoff" else "mix-power"
+                val eqMode = when {
+                    !bassSwap -> "none"
+                    slowGentle -> "bass-blend"
+                    else -> "bass-swap"
+                }
+                val filt = if (mask > 0.22) "low-out" else "none"
+                Triple(vol, eqMode, filt)
+            }
+        }
         val plan = Plan(
-            cueA = milliseconds(chosen.a.time), cueB = milliseconds(chosen.cueB), bpmA = a.bpm, bpmB = b.bpm,
-            bars = chosen.bars, volume = volume, bass = bassSwap, swap = chosen.pivot,
-            filter = filter, eq = if (bassSwap) "bass-swap" else "none", snap = true
+            cueA = milliseconds(chosen.a.time), cueB = milliseconds(chosen.cueB), bpmA = bpmA, bpmB = bpmB,
+            bars = chosen.bars, volume = volume, bass = eq != "none", swap = chosen.pivot,
+            filter = filter, eq = eq, snap = true
         )
         val rhythm = if (match.ratio.straight) match.grid.label else "倍半速${match.grid.label}"
         return DspRecommendation(plan, listOf(
@@ -86,8 +107,10 @@ internal object SpotifyMixPlanning {
         var compared = 0
         var best: Candidate? = null
         var bestCost = Double.POSITIVE_INFINITY
-        val step = 60.0 * ratio.strideA / out.profile.bpm
-        val incomingStep = 60.0 * ratio.strideB / into.profile.bpm
+        val bpmA = out.profile.outroBpm ?: out.profile.bpm
+        val bpmB = into.profile.introBpm ?: into.profile.bpm
+        val step = 60.0 * ratio.strideA / bpmA
+        val incomingStep = 60.0 * ratio.strideB / bpmB
         if (abs(step - incomingStep) > step * 0.22) return null
         for (bars in lengths) {
             val count = 4 * bars / ratio.strideA
@@ -158,8 +181,10 @@ internal object SpotifyMixPlanning {
         val b = into.profile
         val x = out.features
         val y = into.features
+        val bpmA = a.outroBpm ?: a.bpm
+        val bpmB = b.introBpm ?: b.bpm
         val count = (from.end - from.start) / ratio.strideA
-        val duration = bars * 240.0 / a.bpm
+        val duration = bars * 240.0 / bpmA
         val deviations = DoubleArray(count + 1) { offset ->
             (y.times[to.start + offset * ratio.strideB] - to.time) -
                 (x.times[from.start + offset * ratio.strideA] - from.time)
@@ -167,7 +192,7 @@ internal object SpotifyMixPlanning {
         val low = deviations.min()
         val high = deviations.max()
         // Use the shorter beat for drift, including the intervening beats of a 2:1 pairing.
-        val beat = 60.0 / maxOf(a.bpm, b.bpm)
+        val beat = 60.0 / maxOf(bpmA, bpmB)
         val driftLimit = 0.35 * beat
         val latestA = if (out.levels.detailed) out.levels.audibleEnd else x.audibleEnd
         val minShift = maxOf(-to.time, high - driftLimit)
@@ -202,6 +227,11 @@ internal object SpotifyMixPlanning {
         var vocalOverlap = 0.0
         var bass = 0.0
         var power = 0.0
+        var voiceAFirstHalf = 0.0
+        var voiceBFirstHalf = 0.0
+        var firstHalfCount = 0
+        var bassChange = 0.0
+        var prevBass = -1.0
         for (k in 0 until count) {
             val i = from.start + k * ratio.strideA
             val j = to.start + k * ratio.strideB
@@ -219,7 +249,17 @@ internal object SpotifyMixPlanning {
             val voiceB = value(y, j, ratio.strideB, DspMixFeatures.VOICE)
             vocals += (voiceA + voiceB) * 0.5
             vocalOverlap += weight * voiceA * voiceB
-            bass += weight * value(x, i, ratio.strideA, DspMixFeatures.BASS) * value(y, j, ratio.strideB, DspMixFeatures.BASS)
+            if (k < (count + 1) / 2) {
+                voiceAFirstHalf += voiceA
+                voiceBFirstHalf += voiceB
+                firstHalfCount++
+            }
+            val bassA = value(x, i, ratio.strideA, DspMixFeatures.BASS)
+            val bassB = value(y, j, ratio.strideB, DspMixFeatures.BASS)
+            bass += weight * bassA * bassB
+            val combinedBass = (bassA + bassB) * 0.5
+            if (prevBass >= 0.0) bassChange += abs(combinedBass - prevBass)
+            prevBass = combinedBass
             power += weight
         }
         if (quiet / count > 0.85) return null
@@ -242,6 +282,15 @@ internal object SpotifyMixPlanning {
                 pivotCost = cost
             }
         }
+        val pivotStep = (pivot * count).roundToInt().coerceIn(0, count - 1)
+        var incomingDropPeak = 0.0
+        for (offset in (pivotStep - 2).coerceAtLeast(0)..(pivotStep + 2).coerceAtMost(count)) {
+            val j = (to.start + offset * ratio.strideB).coerceIn(y.drops.indices)
+            incomingDropPeak = maxOf(incomingDropPeak, y.drops[j].toDouble())
+        }
+        val avgVoiceAFirst = if (firstHalfCount > 0) voiceAFirstHalf / firstHalfCount else 0.0
+        val avgVoiceBFirst = if (firstHalfCount > 0) voiceBFirstHalf / firstHalfCount else 0.0
+        val avgBassChange = if (count > 1) bassChange / (count - 1) else 0.0
         val tail = ((x.audibleEnd - x.times[from.end]) / 60).coerceIn(0.0, 1.0)
         val head = ((to.time - y.audibleStart) / 60).coerceIn(0.0, 1.0)
         val costs = doubleArrayOf(
@@ -271,7 +320,10 @@ internal object SpotifyMixPlanning {
             0.043 * irregularity + 0.023 * (outgoingLoss / 7).coerceAtMost(2.0) +
                 0.025 * (incomingLoss / 7).coerceAtMost(2.0)
         } else 0.0
-        return Candidate(from, cueB, drift, drift / beat, bars, costs, bass / power, vocalOverlap / power, pivot, renderCost)
+        return Candidate(
+            from, cueB, drift, drift / beat, bars, costs, bass / power, vocalOverlap / power, pivot, renderCost,
+            avgVoiceAFirst, avgVoiceBFirst, incomingDropPeak, avgBassChange
+        )
     }
 
     data class Track(val index: Int, val bpm: Double, val reliable: Boolean, val key: String?, val timbre: DoubleArray?)
