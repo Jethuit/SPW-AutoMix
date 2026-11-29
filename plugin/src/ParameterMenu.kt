@@ -190,7 +190,7 @@ internal fun <T : Any> ParameterMenu(
             gap = 6.dp,
             margin = 10.dp,
             minHeight = 72.dp,
-            maxHeight = 176.dp,
+            maxHeight = 216.dp,
             density = density
         )
         PopupMenu(

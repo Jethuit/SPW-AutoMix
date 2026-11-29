@@ -85,7 +85,11 @@ import com.moriafly.salt.ui.Text as SaltText
 import com.moriafly.salt.ui.material.glass
 import com.moriafly.salt.ui.material.glassSource
 import com.moriafly.salt.ui.material.rememberGlassSource
+import androidx.compose.ui.window.PopupProperties
+import com.moriafly.salt.ui.popup.PopupMenu
 import com.moriafly.salt.ui.popup.PopupMenuBackdrop
+import com.moriafly.salt.ui.popup.PopupMenuDefaults
+import com.moriafly.salt.ui.popup.PopupMenuMaterial
 import com.moriafly.salt.ui.screen.BasicScreenDefaults
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
 import com.xuncorp.spw.workshop.api.WorkshopApi
@@ -287,7 +291,7 @@ private fun stagePalette(skin: Skin, custom: WaveformColorSet = WaveformColorSet
             mixEdge = skin.accent.copy(alpha = 0.30f),
             beatGrid = skin.line.copy(alpha = skin.line.alpha * 0.72f),
             barGrid = skin.muted.copy(alpha = skin.muted.alpha * 0.28f),
-            beatTick = skin.muted.copy(alpha = skin.muted.alpha * 0.42f),
+            beatTick = Color(0xFF94A3B8),
             downbeatTick = Color(0xFF10B981),
             waveLow = Color(0xFF2563EB),
             waveMid = Color(0xFFF59E0B),
@@ -315,7 +319,7 @@ private fun stagePalette(skin: Skin, custom: WaveformColorSet = WaveformColorSet
             mixEdge = Color(0x33FFFFFF),
             beatGrid = if (material) Color.White.copy(alpha = 0.08f) else Color(0xFF2E3138),
             barGrid = if (material) Color.White.copy(alpha = 0.18f) else Color(0xFF424650),
-            beatTick = Color(0x669CA3AF),
+            beatTick = Color(0xFF9CA3AF),
             downbeatTick = Color(0xFF22C55E),
             waveLow = Color(0xFF2563EB),
             waveMid = Color(0xFFD97706),
@@ -359,7 +363,13 @@ internal data class PairAnalysisSnapshot(
     val reasons: List<String>
 )
 
-internal data class PairSnapshotKey(val pair: String, val pathA: String, val pathB: String, val mode: MixAlgorithm)
+internal data class PairSnapshotKey(
+    val pair: String,
+    val pathA: String,
+    val pathB: String,
+    val mode: MixAlgorithm,
+    val analysis: AnalysisAlgorithm = AnalysisAlgorithm.Legacy
+)
 
 internal data class EditorPair(
     val outgoing: MediaItem?,
@@ -396,7 +406,14 @@ internal class AutoMixUiCache {
     val editHistories = mutableMapOf<String, TransitionEditHistory>()
 }
 
-private val transitionLengths = linkedMapOf(1 to "1 小节", 2 to "2 小节", 4 to "4 小节", 8 to "8 小节")
+private val transitionLengths = linkedMapOf(
+    1 to "1 小节",
+    2 to "2 小节",
+    4 to "4 小节",
+    8 to "8 小节",
+    12 to "12 小节",
+    16 to "16 小节"
+)
 // Keep the final rows reachable without clipping the content sampled by SPW's playback bar.
 private val playerBarInset = 84.dp
 
@@ -546,102 +563,8 @@ private fun SegmentedTabs(
     }
 }
 
-@Composable
-private fun AlgorithmSwitchRow(
-    options: List<Pair<String, String>>,
-    selected: String,
-    following: Boolean,
-    onSelect: (String) -> Unit,
-    onToggleFollowing: () -> Unit
-) {
-    val skin = LocalSkin.current
-    val colors = SaltTheme.colors
-    val outerShape = RoundedCornerShape(7.dp)
-    val itemShape = RoundedCornerShape(5.dp)
-    val trackBg = colors.background
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        BasicText(
-            "规划算法",
-            style = SaltTheme.textStyles.sub.copy(color = colors.subText, fontSize = 11.sp),
-            maxLines = 1
-        )
-        Row(
-            Modifier
-                .weight(1f)
-                .height(26.dp)
-                .clip(outerShape)
-                .background(trackBg)
-                .padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            for ((key, label) in options) {
-                val active = key == selected
-                var hovered by remember(key) { mutableStateOf(false) }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(itemShape)
-                        .onPointerEvent(PointerEventType.Enter) { hovered = true }
-                        .onPointerEvent(PointerEventType.Exit) { hovered = false }
-                        .background(when {
-                            active -> skin.selectedControl
-                            hovered -> skin.hover
-                            else -> Color.Transparent
-                        })
-                        .then(if (active) Modifier.border(0.8.dp, colors.stroke, itemShape) else Modifier)
-                        .semantics { this.selected = active }
-                        .clickable(role = Role.Tab) { onSelect(key) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    BasicText(
-                        label,
-                        style = SaltTheme.textStyles.sub.copy(
-                            color = if (active) colors.text else colors.subText,
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-        var followHovered by remember { mutableStateOf(false) }
-        Box(
-            Modifier
-                .width(playlistHeaderActionWidth)
-                .height(26.dp)
-                .clip(outerShape)
-                .onPointerEvent(PointerEventType.Enter) { followHovered = true }
-                .onPointerEvent(PointerEventType.Exit) { followHovered = false }
-                .background(when {
-                    following -> skin.selectedControl
-                    followHovered -> skin.hover
-                    else -> trackBg
-                })
-                .then(if (following) Modifier.border(0.8.dp, colors.stroke, outerShape) else Modifier)
-                .clickable(role = Role.Switch, onClick = onToggleFollowing)
-                .semantics { toggleableState = if (following) ToggleableState.On else ToggleableState.Off },
-            contentAlignment = Alignment.Center
-        ) {
-            BasicText(
-                "跟随播放",
-                style = SaltTheme.textStyles.sub.copy(
-                    color = if (following) colors.text else colors.subText,
-                    fontSize = 11.sp,
-                    fontWeight = if (following) FontWeight.Medium else FontWeight.Normal
-                ),
-                maxLines = 1
-            )
-        }
-    }
-}
+
+private data class PresetAction(val label: String, val selected: Boolean, val onClick: () -> Unit)
 
 @Composable
 private fun EqualPresetTile(
@@ -1250,11 +1173,7 @@ private fun nearestIn(arr: DoubleArray, target: Double): Pair<Double, Double>? {
 
 private fun usesMovableSwap(plan: Plan): Boolean = plan.usesSwap
 
-private fun swapRange(window: TransitionWindow?): ClosedFloatingPointRange<Double> {
-    val lo = max(0.05, window?.phaseStart ?: 0.05)
-    val hi = min(0.95, window?.phaseEnd ?: 0.95)
-    return if (hi - lo >= 0.02) lo..hi else 0.05..0.95
-}
+private fun swapRange(): ClosedFloatingPointRange<Double> = 0.05..0.95
 
 private const val maxDownbeatSnapSeconds = 0.045
 private const val maxBeatSnapSeconds = 0.018
@@ -1519,36 +1438,35 @@ private fun BeatGridSeam(
         val uMax = 1.16 * dur
         fun uToX(u: Double): Float = (0.12f + 0.76f * (u / dur).toFloat()) * w
 
-        val dotYA = 6.75.dp.toPx()
-        val dotYB = 17.25.dp.toPx()
-        val beatDotCol = palette.beatTick
+        val midY = round(h / 2f)
+        val tickH = round(8.5.dp.toPx()).coerceAtLeast(4f)
+        val downbeatW = round(2.6.dp.toPx()).coerceAtLeast(3f)
+        val beatW = (round(1.8.dp.toPx()) - 1f).coerceAtLeast(1f)
+        val beatTickCol = palette.beatTick
 
-        fun drawBeatGrid(wave: TrackWaves, cue: Double, centerY: Float) {
-            val halfTick = 3.75.dp.toPx()
+        fun drawBeatGrid(wave: TrackWaves, cue: Double, topHalf: Boolean) {
+            val top = if (topHalf) midY - tickH else midY
             for (beat in wave.beats) {
                 val offset = beat - cue
                 if (offset < uMin) continue
                 if (offset > uMax) break
                 val x = uToX(offset)
-                if (wave.downbeats.binarySearch(beat) >= 0) {
-                    drawLine(
-                        palette.downbeatTick,
-                        Offset(x, centerY - halfTick),
-                        Offset(x, centerY + halfTick),
-                        2.8.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                } else {
-                    drawCircle(beatDotCol, 1.7.dp.toPx(), Offset(x, centerY))
-                }
+                val isDownbeat = wave.downbeats.binarySearch(beat) >= 0
+                val rectW = if (isDownbeat) downbeatW else beatW
+                val color = if (isDownbeat) palette.downbeatTick else beatTickCol
+                drawRect(
+                    color = color,
+                    topLeft = Offset(round(x - rectW / 2f), top),
+                    size = Size(rectW, tickH)
+                )
             }
         }
 
         drawRect(palette.outsideDim, Offset.Zero, Size(mixL, h))
         drawRect(palette.outsideDim, Offset(mixL + mixW, 0f), Size(w - mixL - mixW, h))
 
-        drawBeatGrid(waveA, plan.cueA, dotYA)
-        drawBeatGrid(waveB, plan.cueB, dotYB)
+        drawBeatGrid(waveA, plan.cueA, topHalf = true)
+        drawBeatGrid(waveB, plan.cueB, topHalf = false)
 
         val edgeCol = palette.mixEdge
         drawLine(edgeCol, Offset(mixL, 0f), Offset(mixL, h), 1.dp.toPx())
@@ -1599,7 +1517,16 @@ private fun DeckStage(
     val skin = LocalSkin.current
     val palette = remember(skin, customWaveColors) { stagePalette(skin, customWaveColors) }
     val curPlan by rememberUpdatedState(editPlan)
-    val gainKnots = remember(plan, audibleWindow) { audibleWindow?.gains(plan).orEmpty() }
+    // Anchor displayed transition curves and swap handle to the fixed 0%..100% mix box
+    // so dragging Track A or Track B never squeezes or pulls the curves with track edges.
+    val curveWindow = remember(plan, audibleWindow) {
+        if (audibleWindow == null) null
+        else {
+            val nominal = (plan.duration * 1000.0).roundToLong().coerceAtLeast(Plan.MIN_OVERLAP_MS)
+            TransitionWindow(0L, 0L, nominal, 0L, nominal)
+        }
+    }
+    val gainKnots = remember(plan, curveWindow) { curveWindow?.gains(plan).orEmpty() }
     val setter by rememberUpdatedState(onUpdate)
     val beginEdit by rememberUpdatedState(onEditStart)
     val endEdit by rememberUpdatedState(onEditEnd)
@@ -1729,7 +1656,7 @@ private fun DeckStage(
                             beginEdit()
                             draggingDeck = true
                             dragStartCue = if (idx == 0) curPlan.cueA else curPlan.cueB
-                            val range = swapRange(curPlan.window(lengthA, lengthB))
+                            val range = swapRange()
                             dragStartSwap = curPlan.swap.coerceIn(range)
                             cumDx = 0f
                             val sx = (0.12f + 0.76f * dragStartSwap.toFloat()) * size.width
@@ -1750,7 +1677,7 @@ private fun DeckStage(
                         cumDx += delta.x
                         val mixWidth = size.width * 0.76
                         if (draggingSwap) {
-                            val range = swapRange(curPlan.window(lengthA, lengthB))
+                            val range = swapRange()
                             var rawSwap = (dragStartSwap + cumDx / mixWidth).coerceIn(range)
                             var snapMsg: String? = null
                             if (snapOn) {
@@ -1851,13 +1778,8 @@ private fun DeckStage(
             }
 
             val flat = listOf(0.0 to 0.50, 1.0 to 0.50)
-            if (audibleWindow != null) {
-                // Keep the bars fixed on screen while placing the audible envelope at its actual phase.
-                val gains = buildList {
-                    if (audibleWindow.phaseStart > 0.0) add(0.0 to if (idx == 0) 1.0 else 0.0)
-                    for ((progress, a, b) in gainKnots) add(audibleWindow.phase(progress) to if (idx == 0) a else b)
-                    if (audibleWindow.phaseEnd < 1.0) add(1.0 to if (idx == 0) 0.0 else 1.0)
-                }
+            if (curveWindow != null) {
+                val gains = gainKnots.map { (progress, a, b) -> progress to if (idx == 0) a else b }
                 plotCurve(TransitionParameter.VOLUME, palette.curveVol, gains)
                 if (plan.eq != "none") {
                     val bands = if (plan.previewOnlyEq) EqBand.entries.asReversed() else listOf(EqBand.Low)
@@ -1867,9 +1789,9 @@ private fun DeckStage(
                             EqBand.Mid -> palette.curveEq.copy(alpha = 0.72f)
                             EqBand.High -> palette.curveEq.copy(alpha = 0.48f)
                         }
-                        val knots = audibleWindow.eqKnots(plan, idx, band)
+                        val knots = curveWindow.eqKnots(plan, idx, band)
                         plotCurve(TransitionParameter.EQ, color, knots.map { (progress, db) ->
-                            audibleWindow.phase(progress) to (0.08 + 0.42 * 10.0.pow(db / 20.0))
+                            progress to (0.08 + 0.42 * 10.0.pow(db / 20.0))
                         })
                     }
                 } else if (emphasizedParameter == TransitionParameter.EQ) {
@@ -1878,12 +1800,12 @@ private fun DeckStage(
                 val sweep = plan.filterSweep(idx)
                 if (sweep != null) {
                     val direction = if (sweep.lowPass) -0.40 else 0.40
-                    plotCurve(TransitionParameter.FILTER, palette.curveFilter, audibleWindow.filterKnots(plan, idx).map { (progress, hz) ->
-                        audibleWindow.phase(progress) to (0.50 + direction * sweep.strengthAt(hz))
+                    plotCurve(TransitionParameter.FILTER, palette.curveFilter, curveWindow.filterKnots(plan, idx).map { (progress, hz) ->
+                        progress to (0.50 + direction * sweep.strengthAt(hz))
                     })
                 } else if (plan.noiseTail && idx == 0) {
                     val points = (0..32).map { step ->
-                        val progress = audibleWindow.phase(step / 32.0)
+                        val progress = step / 32.0
                         progress to (0.50 + (10.0 * Plan.noiseGain(progress)).coerceAtMost(0.40))
                     }
                     plotCurve(TransitionParameter.FILTER, palette.curveFilter, points)
@@ -1891,16 +1813,16 @@ private fun DeckStage(
                     plotCurve(TransitionParameter.FILTER, palette.curveFilter, flat)
                 }
                 if (idx == 0 && (plan.effect != TransitionEffect.None || emphasizedParameter == TransitionParameter.EFFECT)) {
-                    val wet = audibleWindow.effectKnots(plan.effect)
+                    val wet = curveWindow.effectKnots(plan.effect)
                     val scale = if (plan.effect.reverb) 0.4 else 1.0
                     plotCurve(TransitionParameter.EFFECT, palette.curveEffect, wet.map { (progress, level) ->
-                        audibleWindow.phase(progress) to (0.10 + scale * level)
+                        progress to (0.10 + scale * level)
                     })
                 }
             }
 
             if (usesMovableSwap(plan)) {
-                val displaySwap = plan.swap.coerceIn(swapRange(audibleWindow))
+                val displaySwap = plan.swap.coerceIn(swapRange())
                 val sx = mixL + mixW * displaySwap.toFloat()
                 val handleAlpha = opacity(
                     if (plan.eq != "none") TransitionParameter.EQ
@@ -2089,6 +2011,123 @@ private fun DeckStage(
 
 private fun normPathStr(p: String): String = p.trim().replace('/', '\\').lowercase()
 
+private data class HeaderOption<T>(val value: T, val title: String, val subtitle: String)
+
+@Composable
+private fun <T> HeaderAlgorithmMenuButton(
+    symbol: MaterialSymbol,
+    menuTitle: String,
+    options: List<HeaderOption<T>>,
+    selected: T,
+    onSelect: (T) -> Unit
+) {
+    val skin = LocalSkin.current
+    val colors = SaltTheme.colors
+    val closing = LocalAutoMixPageClosing.current
+    val density = LocalDensity.current
+    var expanded by remember { mutableStateOf(false) }
+    LaunchedEffect(closing) {
+        if (closing) expanded = false
+    }
+
+    Box {
+        MaterialSymbolButton(
+            symbol = symbol,
+            enabled = !closing,
+            buttonSize = 40.dp,
+            iconSize = 20.dp,
+            active = expanded,
+            contentDesc = menuTitle
+        ) {
+            expanded = !expanded
+        }
+        if (expanded && !closing) {
+            val position = remember(density) {
+                with(density) { ParameterMenuPosition(6.dp.roundToPx(), 10.dp.roundToPx(), preferBelow = true) }
+            }
+            PopupMenu(
+                expanded = true,
+                onDismissRequest = { expanded = false },
+                modifier = Modifier.width(248.dp),
+                properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
+                style = PopupMenuDefaults.style(material = PopupMenuMaterial.Glass),
+                popupPositionProvider = position,
+                scrollable = false
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    BasicText(
+                        menuTitle,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = SaltTheme.textStyles.sub.copy(
+                            color = colors.subText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        maxLines = 1
+                    )
+                    for (option in options) {
+                        val isSelected = option.value == selected
+                        var hovered by remember(option.value) { mutableStateOf(false) }
+                        val itemShape = RoundedCornerShape(7.dp)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(itemShape)
+                                .onPointerEvent(PointerEventType.Enter) { hovered = true }
+                                .onPointerEvent(PointerEventType.Exit) { hovered = false }
+                                .background(
+                                    when {
+                                        hovered -> skin.hover
+                                        isSelected -> skin.accent.copy(alpha = if (skin.isDark) 0.16f else 0.10f)
+                                        else -> Color.Transparent
+                                    }
+                                )
+                                .clickable(role = Role.RadioButton) {
+                                    expanded = false
+                                    onSelect(option.value)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                BasicText(
+                                    option.title,
+                                    style = SaltTheme.textStyles.sub.copy(
+                                        color = if (isSelected) skin.accent else colors.text,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    maxLines = 1
+                                )
+                                BasicText(
+                                    option.subtitle,
+                                    style = SaltTheme.textStyles.sub.copy(color = colors.subText, fontSize = 11.sp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (isSelected) {
+                                Canvas(Modifier.size(14.dp)) {
+                                    val stroke = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                    val p = Path().apply {
+                                        moveTo(size.width * 0.18f, size.height * 0.52f)
+                                        lineTo(size.width * 0.42f, size.height * 0.76f)
+                                        lineTo(size.width * 0.84f, size.height * 0.26f)
+                                    }
+                                    drawPath(p, skin.accent, style = stroke)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun EditorHeader(
     skin: Skin,
@@ -2096,6 +2135,17 @@ private fun EditorHeader(
     onBack: (() -> Unit)?,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
+    val algorithm by plugin.algorithm.collectAsState()
+    val analysisAlgorithm by plugin.analysisAlgorithm.collectAsState()
+    val mixOptions = remember {
+        listOf(
+            HeaderOption(MixAlgorithm.Original, MixAlgorithm.Original.label, "原版低频平衡过渡"),
+            HeaderOption(MixAlgorithm.Spotify, MixAlgorithm.Spotify.label, "多特征与短时响度规划")
+        )
+    }
+    val analysisOptions = remember {
+        AnalysisAlgorithm.entries.map { HeaderOption(it, it.label, it.subtitle) }
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -2124,7 +2174,7 @@ private fun EditorHeader(
         }
         Row(
             Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (plugin.morvaniumDisabled) {
@@ -2143,6 +2193,20 @@ private fun EditorHeader(
                 }
             }
             actions()
+            HeaderAlgorithmMenuButton(
+                symbol = MaterialSymbol.Route,
+                menuTitle = "规划算法",
+                options = mixOptions,
+                selected = algorithm,
+                onSelect = { next -> runCatching { plugin.selectAlgorithm(next) } }
+            )
+            HeaderAlgorithmMenuButton(
+                symbol = MaterialSymbol.GraphicEq,
+                menuTitle = "分析算法",
+                options = analysisOptions,
+                selected = analysisAlgorithm,
+                onSelect = { next -> runCatching { plugin.selectAnalysisAlgorithm(next) } }
+            )
             plugin.updates?.let { AutoMixAboutAction(plugin.pluginContext.pluginVersion, it) }
         }
     }
@@ -2179,7 +2243,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
     CompositionLocalProvider(LocalSkin provides skin) {
         val cache = plugin.uiCache
         val algorithm by plugin.algorithm.collectAsState()
-        var algorithmNote by remember { mutableStateOf("") }
+        val analysisAlgorithm by plugin.analysisAlgorithm.collectAsState()
         val pageEntering = LocalAutoMixPageEntering.current
         val pageClosing = LocalAutoMixPageClosing.current
         val canCommitState by rememberUpdatedState(!pageEntering && !pageClosing)
@@ -2210,6 +2274,14 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
         }
         val trackMetadata = cache.trackMetadata
         var metadataRevision by remember { mutableStateOf(0) }
+        var lastAnalysisMode by remember(cache) { mutableStateOf(analysisAlgorithm) }
+        LaunchedEffect(analysisAlgorithm) {
+            if (analysisAlgorithm != lastAnalysisMode) {
+                lastAnalysisMode = analysisAlgorithm
+                trackMetadata.clear()
+                metadataRevision++
+            }
+        }
         val covers = cache.covers
         var message by remember(cache) { mutableStateOf(if (cache.initialized) "" else "正在读取队列与曲库…") }
         var queueNote by remember { mutableStateOf("") }
@@ -2877,7 +2949,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                     ) {
                         Row(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             BasicText(
@@ -2887,6 +2959,14 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            MaterialSymbolButton(
+                                symbol = if (following) MaterialSymbol.Keep else MaterialSymbol.KeepOff,
+                                enabled = true,
+                                tint = if (following) skin.text else skin.muted,
+                                contentDesc = if (following) "跟随播放（已开启）" else "跟随播放（已关闭）"
+                            ) {
+                                showPair(if (following) displayedPair else null)
+                            }
                             MaterialSymbolButton(MaterialSymbol.Refresh, enabled = !refreshing && !movingQueue && !movingPlaylist && scanJob == null) {
                                 refreshing = true
                                 queueNote = ""
@@ -2901,19 +2981,6 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                             selected = playlistTab,
                             onSelect = ::selectTab
                         )
-                        AlgorithmSwitchRow(
-                            options = MixAlgorithm.entries.map { it.name to it.label },
-                            selected = algorithm.name,
-                            following = following,
-                            onSelect = { name ->
-                                algorithmNote = runCatching { plugin.selectAlgorithm(MixAlgorithm.valueOf(name)) }
-                                    .exceptionOrNull()?.message.orEmpty()
-                            },
-                            onToggleFollowing = {
-                                showPair(if (following) displayedPair else null)
-                            }
-                        )
-                        if (algorithmNote.isNotEmpty()) Label(algorithmNote, small = true)
                         if (playlistTab == "queue") {
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -3214,6 +3281,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                             covers = covers,
                             savedPlan = savedPlans[pairKey(aa.id, bb.id)],
                             algorithm = algorithm,
+                            analysisAlgorithm = analysisAlgorithm,
                             writingPlans = writingPlans,
                             onBack = onBack,
                             onPinPair = { if (pinnedPair == null) showPair(displayedPair) },
@@ -3262,6 +3330,7 @@ private fun PairWorkspace(
     covers: PlaylistCoverStore,
     savedPlan: Plan?,
     algorithm: MixAlgorithm,
+    analysisAlgorithm: AnalysisAlgorithm,
     writingPlans: MutableMap<String, PlanWrite>,
     onBack: (() -> Unit)?,
     onPinPair: () -> Unit,
@@ -3281,7 +3350,7 @@ private fun PairWorkspace(
     val history = remember(plugin.uiCache, planKey) {
         plugin.uiCache.editHistories[planKey] ?: TransitionEditHistory()
     }
-    val snapshotKey = PairSnapshotKey(planKey, a.path, b.path, algorithm)
+    val snapshotKey = PairSnapshotKey(planKey, a.path, b.path, algorithm, analysisAlgorithm)
     val cachedPair = remember(plugin.uiCache, snapshotKey) { plugin.uiCache.pairCache[snapshotKey] }
     var analyzing by remember(snapshotKey) { mutableStateOf(cachedPair == null) }
     var rendering by remember { mutableStateOf(false) }
@@ -3410,7 +3479,9 @@ private fun PairWorkspace(
     val isCustom = editingCustom || (!isAutoSelected && activePresetId == null)
 
     fun updateDraft(next: Plan?, saving: Boolean = false) {
-        val baseline = plugin.plans.value[planKey] ?: autoPlan.takeIf { plugin.algorithm.value == algorithm }
+        val baseline = plugin.plans.value[planKey] ?: autoPlan.takeIf {
+            plugin.algorithm.value == algorithm && plugin.analysisAlgorithm.value == analysisAlgorithm
+        }
         val draft = transitionDraft(next, baseline, saving)
         if (draft == null) plugin.drafts.remove(planKey)
         else plugin.drafts[planKey] = draft
@@ -3699,18 +3770,8 @@ private fun PairWorkspace(
                         }
 
                         BoxWithConstraints(Modifier.fillMaxWidth()) {
-                            val buttonCount = Plan.presets.size + if (autoPlan == null) 1 else 2
-                            val spacing = 5.dp
-                            val minTileWidth = with(LocalDensity.current) {
-                                (Plan.presets.maxOf { it.label.length } * 11).sp.toDp() + 12.dp
-                            }
-                            val contentWidth = maxOf(maxWidth, minTileWidth * buttonCount + spacing * (buttonCount - 1))
-                            Row(
-                                Modifier.horizontalScroll(rememberScrollState()).width(contentWidth),
-                                horizontalArrangement = Arrangement.spacedBy(spacing)
-                            ) {
-                                val presetTile = Modifier.weight(1f)
-                                EqualPresetTile("自定义", selected = isCustom, modifier = presetTile) {
+                            val entries = buildList {
+                                add(PresetAction("自定义", isCustom) {
                                     setOpenParameter(null)
                                     val next = when {
                                         p.noMix -> p.copy(volume = "smooth", useHost = false)
@@ -3718,21 +3779,70 @@ private fun PairWorkspace(
                                         else -> p
                                     }
                                     adjust(next, selection = TransitionSelection(custom = true))
-                                }
+                                })
                                 if (autoPlan != null) {
-                                    EqualPresetTile("自动", selected = isAutoSelected, modifier = presetTile) {
+                                    add(PresetAction("自动", isAutoSelected) {
                                         setOpenParameter(null)
                                         autoPlan?.let { adjust(it, TransitionSelection()) }
-                                    }
+                                    })
                                 }
                                 for (preset in Plan.presets) {
-                                    EqualPresetTile(
-                                        preset.label,
-                                        selected = activePresetId == preset.id,
-                                        modifier = presetTile
-                                    ) {
+                                    add(PresetAction(preset.label, activePresetId == preset.id) {
                                         setOpenParameter(null)
                                         adjust(preset.apply(p), TransitionSelection(presetId = preset.id))
+                                    })
+                                }
+                            }
+                            val spacing = 5.dp
+                            val density = LocalDensity.current
+                            val singleRowMinWidth = with(density) {
+                                entries.fold(0.dp) { acc, item ->
+                                    acc + (item.label.length * 12).sp.toDp() + 18.dp
+                                } + spacing * (entries.size - 1)
+                            }
+                            if (maxWidth >= singleRowMinWidth) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(spacing)
+                                ) {
+                                    for (entry in entries) {
+                                        val weight = when {
+                                            entry.label.length >= 5 -> 1.65f
+                                            entry.label.length >= 3 -> 1.15f
+                                            else -> 1f
+                                        }
+                                        EqualPresetTile(
+                                            entry.label,
+                                            selected = entry.selected,
+                                            modifier = Modifier.weight(weight),
+                                            click = entry.onClick
+                                        )
+                                    }
+                                }
+                            } else {
+                                val firstRowCount = (entries.size + 1) / 2
+                                val rows = listOf(entries.take(firstRowCount), entries.drop(firstRowCount))
+                                Column(
+                                    Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(spacing)
+                                ) {
+                                    for (rowItems in rows) {
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(spacing)
+                                        ) {
+                                            for (entry in rowItems) {
+                                                EqualPresetTile(
+                                                    entry.label,
+                                                    selected = entry.selected,
+                                                    modifier = Modifier.weight(1f),
+                                                    click = entry.onClick
+                                                )
+                                            }
+                                            if (rowItems.size < firstRowCount) {
+                                                Spacer(Modifier.weight((firstRowCount - rowItems.size).toFloat()))
+                                            }
+                                        }
                                     }
                                 }
                             }
