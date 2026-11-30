@@ -94,7 +94,7 @@ py -3 tools/build_plugin.py --system-runtime
 
 ### 产物说明
 - 默认输出到 `build/libs/`，可通过 `--output-dir` 指定输出目录。
-- 正式发布时可附加 `--ffmpeg-source` 同步生成对应的 `-FFmpeg-source.zip`（包含上游源码压缩包与构建配方）。
+- 仅在内置 FFmpeg 源码或构建配方变更时，才需附加 `--ffmpeg-source` 生成新的 `-FFmpeg-source.zip`（包含上游源码压缩包与构建配方）。
 - 轻量版文件名带 `.lite` 后缀，运行时从 SPW 进程的 `PATH` 查找 FFmpeg，也可通过环境变量 `AUTOMIX_FFMPEG` 指定路径（修改后需重启 SPW）。
 
 ## 项目结构
@@ -122,4 +122,4 @@ docs/                                     产品需求、技术设计与各版�
 
 - AutoMix 自有代码采用 [MIT 许可证](LICENSE)。
 - 第三方组件保留各自许可声明：[Beat This!](plugin/resources/META-INF/LICENSE-Beat-This) · [SPW Listen Stats](plugin/resources/META-INF/LICENSE-SPW-Listen-Stats) · [SPW-Lyrics](plugin/resources/META-INF/LICENSE-SPW-Lyrics) · [SaltUI](plugin/resources/META-INF/LICENSE-SaltUI) · [Material Symbols](plugin/resources/META-INF/LICENSE-Material-Symbols) · [Compose 索引工具](tools/LICENSE-RestoreComposeIndex)。
-- 离线包内置的 FFmpeg 以独立子进程运行，采用 LGPL v2.1 或更高版本许可：[构建配方](tools/build_ffmpeg.sh) · [上游源码](https://github.com/FFmpeg/FFmpeg/tree/946fcce07b)。
+- 离线包内置的 FFmpeg 以独立子进程运行，采用 LGPL v2.1 或更高版本许可：[构建配方](tools/build_ffmpeg.sh) · [上游源码](https://github.com/FFmpeg/FFmpeg/tree/946fcce07b) · [已发布源码归档包（v0.4.0）](https://github.com/Jethuit/SPW-AutoMix/releases/download/v0.4.0/SPW-AutoMix-v0.4.0-FFmpeg-source.zip)。
