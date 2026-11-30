@@ -941,7 +941,10 @@ private fun RowScope.PlaylistTrackRowContent(
     palette: StagePalette,
     canReorder: Boolean,
     handleEnabled: Boolean,
-    handleEmphasized: Boolean
+    handleEmphasized: Boolean,
+    showQueueNext: Boolean = false,
+    queueNextLabel: String = "添加到下一首",
+    onQueueNext: (() -> Unit)? = null
 ) {
     val skin = LocalSkin.current
     Row(
@@ -962,6 +965,16 @@ private fun RowScope.PlaylistTrackRowContent(
                         style = skin.sub.copy(color = skin.accent, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
                     )
                 }
+            } else if (showQueueNext && onQueueNext != null) {
+                MaterialSymbolButton(
+                    symbol = MaterialSymbol.PlaylistAdd,
+                    enabled = true,
+                    buttonSize = 24.dp,
+                    iconSize = 18.dp,
+                    tint = if (isA || isB) skin.accent else skin.text,
+                    contentDesc = queueNextLabel,
+                    onClick = onQueueNext
+                )
             } else {
                 BasicText(
                     "$rowNumber",
@@ -1149,11 +1162,20 @@ private fun fmtClock(sec: Double): String {
     return "%d:%02d".format(java.util.Locale.ROOT, total / 60, total % 60)
 }
 
+private fun fmtEdgeTime(sec: Double): String {
+    val negative = sec < -0.05
+    val tenths = (abs(sec) * 10.0).roundToInt()
+    val totalSec = tenths / 10
+    val frac = tenths % 10
+    val prefix = if (negative) "-" else ""
+    return "$prefix${totalSec / 60}:${"%02d".format(java.util.Locale.ROOT, totalSec % 60)}.$frac"
+}
+
 private val Plan.hasOverlap get() = !useHost && !noMix
 
 private fun planName(p: Plan): String = when {
     p.useHost -> "沿用 SPW"
-    p.noMix -> "无过渡效果"
+    p.noMix -> "无过渡"
     else -> Plan.presets.firstOrNull { it.matches(p) }?.label ?: Plan.volumes[p.volume] ?: "自定义"
 }
 
@@ -1554,13 +1576,7 @@ private fun DeckStage(
         tw: TrackWaves,
         track: MediaItem
     ) {
-        val cue = if (idx == 0) plan.cueA else plan.cueB
         val bpm = if (idx == 0) plan.bpmA else plan.bpmB
-        val cueLabel = when {
-            idx == 1 && cue <= -1.0 -> "0:00（延迟 ${(-cue).toInt()} 秒）"
-            idx == 1 && cue < -0.05 -> "0:00（延迟不到 1 秒）"
-            else -> fmtClock(floor(cue))
-        }
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1572,7 +1588,7 @@ private fun DeckStage(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 PlaylistCover(track.id, covers, playlistCoverSize)
-                Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     BasicText(
                         track.title,
                         style = skin.sub.copy(color = skin.text, fontWeight = FontWeight.Medium),
@@ -1588,12 +1604,6 @@ private fun DeckStage(
                         )
                     }
                 }
-                BasicText(
-                    cueLabel,
-                    style = skin.sub.copy(color = skin.muted),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 BasicText("${TrackAnalysisMetadata.formatBpm(bpm)} BPM", style = skin.sub.copy(color = skin.text, fontWeight = FontWeight.Medium))
@@ -1633,12 +1643,24 @@ private fun DeckStage(
         val mid = remember(tw.mid) { WaveformEnvelope(tw.mid) }
         val high = remember(tw.high) { WaveformEnvelope(tw.high) }
 
-        Canvas(
-            Modifier
-                .fillMaxWidth()
-                .height(deckHeight)
-                .background(palette.wellBg)
-                .semantics { contentDescription = if (idx == 0) "拖动A轨波形调整退出点" else "拖动B轨波形调整进入点" }
+        val startTimeLabel = fmtEdgeTime(cue)
+        val endTimeLabel = fmtEdgeTime(cue + plan.duration)
+        val cornerAlignmentStart = if (idx == 0) Alignment.TopStart else Alignment.BottomStart
+        val cornerAlignmentEnd = if (idx == 0) Alignment.TopEnd else Alignment.BottomEnd
+        val cornerVerticalPad = if (idx == 0) PaddingValues(top = 4.dp) else PaddingValues(bottom = 4.dp)
+        val edgeTagStyle = skin.sub.copy(
+            color = if (skin.isDark) Color(0xFFE5E7EB) else Color(0xFF1F2937),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            fontFeatureSettings = "tnum"
+        )
+
+        Box(Modifier.fillMaxWidth().height(deckHeight)) {
+            Canvas(
+                Modifier
+                    .fillMaxSize()
+                    .background(palette.wellBg)
+                    .semantics { contentDescription = if (idx == 0) "拖动A轨波形调整退出点" else "拖动B轨波形调整进入点" }
                 .pointerInput(idx, tw) {
                     detectTapGestures { pos ->
                         if (size.width <= 0) return@detectTapGestures
@@ -1803,12 +1825,6 @@ private fun DeckStage(
                     plotCurve(TransitionParameter.FILTER, palette.curveFilter, curveWindow.filterKnots(plan, idx).map { (progress, hz) ->
                         progress to (0.50 + direction * sweep.strengthAt(hz))
                     })
-                } else if (plan.noiseTail && idx == 0) {
-                    val points = (0..32).map { step ->
-                        val progress = step / 32.0
-                        progress to (0.50 + (10.0 * Plan.noiseGain(progress)).coerceAtMost(0.40))
-                    }
-                    plotCurve(TransitionParameter.FILTER, palette.curveFilter, points)
                 } else if (emphasizedParameter == TransitionParameter.FILTER) {
                     plotCurve(TransitionParameter.FILTER, palette.curveFilter, flat)
                 }
@@ -1846,6 +1862,27 @@ private fun DeckStage(
                 if (px in 0f..w) {
                     drawLine(palette.playhead, Offset(px, 0f), Offset(px, h), 2.0.dp.toPx(), cap = StrokeCap.Round)
                 }
+            }
+        }
+            Box(
+                Modifier
+                    .align(cornerAlignmentStart)
+                    .fillMaxWidth(0.12f)
+                    .padding(cornerVerticalPad)
+                    .padding(end = 6.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                BasicText(startTimeLabel, style = edgeTagStyle, maxLines = 1, softWrap = false)
+            }
+            Box(
+                Modifier
+                    .align(cornerAlignmentEnd)
+                    .fillMaxWidth(0.12f)
+                    .padding(cornerVerticalPad)
+                    .padding(start = 6.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                BasicText(endTimeLabel, style = edgeTagStyle, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -2048,7 +2085,7 @@ private fun <T> HeaderAlgorithmMenuButton(
             PopupMenu(
                 expanded = true,
                 onDismissRequest = { expanded = false },
-                modifier = Modifier.width(248.dp),
+                modifier = Modifier.width(264.dp),
                 properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
                 style = PopupMenuDefaults.style(material = PopupMenuMaterial.Glass),
                 popupPositionProvider = position,
@@ -2177,7 +2214,7 @@ private fun EditorHeader(
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (plugin.morvaniumDisabled) {
+            if (plugin.morvaniumDisabled()) {
                 Row(
                     Modifier.weight(1f, fill = false),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2202,7 +2239,7 @@ private fun EditorHeader(
             )
             HeaderAlgorithmMenuButton(
                 symbol = MaterialSymbol.GraphicEq,
-                menuTitle = "分析算法",
+                menuTitle = "音频分析算法",
                 options = analysisOptions,
                 selected = analysisAlgorithm,
                 onSelect = { next -> runCatching { plugin.selectAnalysisAlgorithm(next) } }
@@ -2567,7 +2604,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             }
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val scan = plugin.worker.scanPlaylist(paths, scanAlgorithm) { done ->
+                    val scan = plugin.worker.scanPlaylist(paths, scanAlgorithm, forSequence = queueOrder != null) { done ->
                         scanProgress = done to total
                     }
                     metadataRevision++
@@ -2582,7 +2619,12 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                     }
 
                     val anchored = queueOrder.fixedPrefix > 0
-                    val result = plugin.worker.sequenceTracks(paths, scanAlgorithm, anchorFirst = anchored)
+                    val result = plugin.worker.sequenceTracks(
+                        paths,
+                        scanAlgorithm,
+                        anchorFirst = anchored,
+                        scanned = scan.summaries
+                    )
                     if (result.analyzed < 2) {
                         report("可分析的歌曲不足两首")
                         return@launch
@@ -2639,6 +2681,41 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             }
         }
 
+        fun queueNextTracks(tracks: List<MediaItem>, label: String) {
+            val bridge = plugin.bridge ?: return
+            if (tracks.isEmpty()) return
+            try {
+                bridge.addTracksToPlayNext(tracks)
+                WorkshopApi.ui.toast("已添加到下一首 · $label", WorkshopApi.Ui.ToastType.Success)
+            } catch (e: Exception) {
+                val reason = e.cause?.message ?: e.message ?: "宿主队列接口不可用"
+                WorkshopApi.ui.toast("添加到下一首失败 · $reason", WorkshopApi.Ui.ToastType.Error)
+            }
+        }
+
+        fun queueNextFromQueue(entry: QueueTrackEntry) {
+            val bridge = plugin.bridge ?: return
+            if (movingQueue || scanningQueue) return
+            movingQueue = true
+            scope.launch {
+                try {
+                    val moved = bridge.moveQueueTrackToNext(entry)
+                    if (moved) {
+                        val verb = if (queue.shuffled) "已添加到下一首" else "已置为下一首"
+                        WorkshopApi.ui.toast("$verb · ${entry.item.title}", WorkshopApi.Ui.ToastType.Success)
+                    } else {
+                        WorkshopApi.ui.toast("无法调整下一首，请刷新队列后重试", WorkshopApi.Ui.ToastType.Warning)
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    val reason = e.cause?.message ?: e.message ?: "宿主队列接口不可用"
+                    WorkshopApi.ui.toast("设置下一首失败 · $reason", WorkshopApi.Ui.ToastType.Error)
+                } finally {
+                    movingQueue = false
+                }
+            }
+        }
+
         fun resolveHighlightedPair(
             tracks: List<MediaItem>,
             rowKeys: List<String>,
@@ -2692,7 +2769,10 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             moveEnabled: Boolean = true,
             isAdjacent: (Int) -> Boolean = { true },
             wrapAround: Boolean = false,
-            onPlay: ((Int) -> Unit)? = null
+            onPlay: ((Int) -> Unit)? = null,
+            canQueueNext: (Int) -> Boolean = { false },
+            queueNextLabel: String = "添加到下一首",
+            onQueueNext: ((Int) -> Unit)? = null
         ) {
             val (highlightIdxA, highlightIdxB) = resolveHighlightedPair(
                 tracks, rowKeys, currentTrackIndex, isAdjacent, wrapAround
@@ -2803,7 +2883,10 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                             palette = palette,
                             canReorder = canReorder,
                             handleEnabled = moveEnabled,
-                            handleEmphasized = rowHovered || isA || isB
+                            handleEmphasized = rowHovered || isA || isB,
+                            showQueueNext = rowHovered && dragPosition == null && onQueueNext != null && canQueueNext(idx),
+                            queueNextLabel = queueNextLabel,
+                            onQueueNext = onQueueNext?.let { action -> { action(idx) } }
                         )
                     }
 
@@ -2939,7 +3022,6 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             }
 
             Row(modifier) {
-                Box(Modifier.fillMaxHeight().width(1.dp).background(skin.line))
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     Column(
                         Modifier
@@ -3098,6 +3180,14 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                 wrapAround = hasQueueWrap,
                                 onPlay = if (host?.canPlayTracks == true) { index ->
                                     playFromList { it.playQueueTrack(queueEntries[index]) }
+                                } else null,
+                                canQueueNext = { idx ->
+                                    idx != curQueueIdx &&
+                                        (queue.shuffled || curQueueIdx < 0 || queueEntries[idx].displayIndex != queue.currentIndex + 1)
+                                },
+                                queueNextLabel = if (queue.shuffled) "添加到下一首" else "置为下一首",
+                                onQueueNext = if ((!queue.shuffled && host?.canReorderQueue == true) || host?.canQueueNext == true) { index ->
+                                    queueNextFromQueue(queueEntries[index])
                                 } else null
                             )
                         }
@@ -3114,6 +3204,12 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                     isAdjacent = { i -> pl.tracks[i].memberIndex + 1 == pl.tracks[i + 1].memberIndex },
                                     onPlay = if (host?.canPlayTracks == true) { index ->
                                         playFromList { it.playPlaylistTrack(activePlaylistItems, index) }
+                                    } else null,
+                                    canQueueNext = { true },
+                                    queueNextLabel = "添加到下一首",
+                                    onQueueNext = if (host?.canQueueNext == true) { index ->
+                                        val item = activePlaylistItems[index]
+                                        queueNextTracks(listOf(item), item.title)
                                     } else null
                                 )
                             }
@@ -3129,15 +3225,29 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                     val (sA, sB) = savedPairs[idx]
                                     val key = pairKey(sA.id, sB.id)
                                     val isSel = a?.id == sA.id && b?.id == sB.id
+                                    val currentPlayingId = queueEntries.getOrNull(curQueueIdx)?.item?.id
                                     Box(Modifier.padding(bottom = 6.dp)) {
                                         ContextMenuArea(
                                             items = {
-                                                listOf(ContextMenuItem("删除") {
-                                                    if (isSel && removeCurrentPair != null) removeCurrentPair()
-                                                    else removeSavedPair(sA, sB)
-                                                })
+                                                buildList {
+                                                    if (host?.canQueueNext == true) {
+                                                        add(ContextMenuItem("添加到下一首") {
+                                                            if (currentPlayingId == sA.id) {
+                                                                queueNextTracks(listOf(sB), sB.title)
+                                                            } else {
+                                                                queueNextTracks(listOf(sA, sB), "${sA.title} → ${sB.title}")
+                                                            }
+                                                        })
+                                                    }
+                                                    if (key !in writingPlans) {
+                                                        add(ContextMenuItem("删除") {
+                                                            if (isSel && removeCurrentPair != null) removeCurrentPair()
+                                                            else removeSavedPair(sA, sB)
+                                                        })
+                                                    }
+                                                }
                                             },
-                                            enabled = key !in writingPlans
+                                            enabled = host?.canQueueNext == true || key !in writingPlans
                                         ) {
                                             SavedTransitionRow(sA, sB, savedPlans[key], isSel, covers) {
                                                 selectPair(sA to sB)
@@ -3342,6 +3452,8 @@ private fun PairWorkspace(
     val scroll = rememberScrollState()
     val host by plugin.hosts.collectAsState()
     val liveHighPass = host?.liveHighPass?.collectAsState()?.value == true
+    val liveThreeBand = host?.liveThreeBand?.collectAsState()?.value == true
+    val liveReverb = host?.liveReverb?.collectAsState()?.value == true
     val pageEntering = LocalAutoMixPageEntering.current
     val pageClosing = LocalAutoMixPageClosing.current
     val canCommitState by rememberUpdatedState(!pageEntering && !pageClosing)
@@ -3793,32 +3905,59 @@ private fun PairWorkspace(
                                     })
                                 }
                             }
-                            val spacing = 5.dp
+                            val spacing = 6.dp
                             val density = LocalDensity.current
                             val singleRowMinWidth = with(density) {
-                                entries.fold(0.dp) { acc, item ->
-                                    acc + (item.label.length * 12).sp.toDp() + 18.dp
-                                } + spacing * (entries.size - 1)
+                                val maxChars = entries.maxOfOrNull { it.label.length } ?: 2
+                                val tileMin = (maxChars * 12).sp.toDp() + 16.dp
+                                tileMin * entries.size + spacing * (entries.size - 1)
                             }
-                            if (maxWidth >= singleRowMinWidth) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(spacing)
-                                ) {
-                                    for (entry in entries) {
-                                        val weight = when {
-                                            entry.label.length >= 5 -> 1.65f
-                                            entry.label.length >= 3 -> 1.15f
-                                            else -> 1f
+                            @Composable
+                            fun AlignedPresetRow(rowItems: List<PresetAction>, slots: Int) {
+                                if (slots % 3 == 0 && rowItems.size == slots) {
+                                    val perColumn = slots / 3
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(spacing)
+                                    ) {
+                                        for (col in 0 until 3) {
+                                            Row(
+                                                Modifier.weight(1f),
+                                                horizontalArrangement = Arrangement.spacedBy(spacing)
+                                            ) {
+                                                for (entry in rowItems.subList(col * perColumn, (col + 1) * perColumn)) {
+                                                    EqualPresetTile(
+                                                        entry.label,
+                                                        selected = entry.selected,
+                                                        modifier = Modifier.weight(1f),
+                                                        click = entry.onClick
+                                                    )
+                                                }
+                                            }
                                         }
-                                        EqualPresetTile(
-                                            entry.label,
-                                            selected = entry.selected,
-                                            modifier = Modifier.weight(weight),
-                                            click = entry.onClick
-                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(spacing)
+                                    ) {
+                                        for (entry in rowItems) {
+                                            EqualPresetTile(
+                                                entry.label,
+                                                selected = entry.selected,
+                                                modifier = Modifier.weight(1f),
+                                                click = entry.onClick
+                                            )
+                                        }
+                                        if (rowItems.size < slots) {
+                                            Spacer(Modifier.weight((slots - rowItems.size).toFloat()))
+                                        }
                                     }
                                 }
+                            }
+
+                            if (maxWidth >= singleRowMinWidth) {
+                                AlignedPresetRow(entries, entries.size)
                             } else {
                                 val firstRowCount = (entries.size + 1) / 2
                                 val rows = listOf(entries.take(firstRowCount), entries.drop(firstRowCount))
@@ -3827,22 +3966,7 @@ private fun PairWorkspace(
                                     verticalArrangement = Arrangement.spacedBy(spacing)
                                 ) {
                                     for (rowItems in rows) {
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(spacing)
-                                        ) {
-                                            for (entry in rowItems) {
-                                                EqualPresetTile(
-                                                    entry.label,
-                                                    selected = entry.selected,
-                                                    modifier = Modifier.weight(1f),
-                                                    click = entry.onClick
-                                                )
-                                            }
-                                            if (rowItems.size < firstRowCount) {
-                                                Spacer(Modifier.weight((firstRowCount - rowItems.size).toFloat()))
-                                            }
-                                        }
+                                        AlignedPresetRow(rowItems, firstRowCount)
                                     }
                                 }
                             }
@@ -3858,9 +3982,9 @@ private fun PairWorkspace(
                                     parameter = TransitionParameter.EFFECT,
                                     color = skin.muted,
                                     selected = p.effect,
-                                    options = TransitionEffect.options,
+                                    options = TransitionEffect.options(liveReverb),
                                     modifier = Modifier.weight(1f),
-                                    selectedLabel = p.effect.label
+                                    selectedLabel = p.effect.displayLabel(liveReverb)
                                 ) { p.copy(effect = it) }
 
                                 PlanParameterMenu(
@@ -3898,7 +4022,7 @@ private fun PairWorkspace(
                                     parameter = TransitionParameter.EQ,
                                     color = palette.curveEq,
                                     selected = p.eq,
-                                    options = Plan.eqs,
+                                    options = Plan.eqOptions(liveThreeBand),
                                     modifier = Modifier.weight(1f)
                                 ) { p.copy(eq = it, bass = it != "none") }
 
@@ -3910,8 +4034,8 @@ private fun PairWorkspace(
                                     modifier = Modifier.weight(1f)
                                 ) { p.copy(filter = it) }
                             }
-                            if (p.hasPreviewOnlyEffects(liveHighPass)) {
-                                val info = if (p.effect.reverb) "混响仅在编辑器试听时生效。"
+                            if (p.hasPreviewOnlyEffects(liveHighPass, liveThreeBand, liveReverb)) {
+                                val info = if (!liveReverb && p.effect.reverb) "混响仅在编辑器试听时生效。"
                                     else "标有「仅试听」的效果在编辑器试听时播放。"
                                 Label(info, small = true)
                             }

@@ -73,36 +73,15 @@ internal fun AutoMixAboutAction(version: String, updates: AutoMixUpdates) {
         if (closing) showAbout = false
     }
 
-    var hovered by remember { mutableStateOf(false) }
-    Box(
-        Modifier
-            .size(40.dp)
-            .onPointerEvent(PointerEventType.Enter) { hovered = true }
-            .onPointerEvent(PointerEventType.Exit) { hovered = false }
-    ) {
-        BasicButton(
-            onClick = { showAbout = true },
-            modifier = Modifier.size(40.dp).semantics {
-                contentDescription = if (hasUpdate) "关于 AutoMix，有可用更新" else "关于 AutoMix"
-            },
-            size = ControlSize.Regular,
+    Box(Modifier.size(40.dp)) {
+        MaterialSymbolButton(
+            symbol = MaterialSymbol.Info,
             enabled = !closing,
-            shape = skin.smallShape,
-            colors = ButtonColors(
-                containerColor = if (hovered && !closing) skin.hover else Color.Transparent,
-                contentColor = skin.text,
-                disabledContainerColor = Color.Transparent,
-                disabledContentColor = skin.muted
-            ),
-            contentPadding = PaddingValues(0.dp)
+            buttonSize = 40.dp,
+            iconSize = 20.dp,
+            contentDesc = if (hasUpdate) "关于 AutoMix，有可用更新" else "关于 AutoMix"
         ) {
-            Canvas(Modifier.size(19.dp)) {
-                val stroke = 1.4.dp.toPx()
-                drawCircle(skin.text, radius = size.minDimension * 0.42f, style = Stroke(stroke))
-                drawCircle(skin.text, radius = size.minDimension * 0.055f, center = Offset(center.x, size.height * 0.33f))
-                drawLine(skin.text, Offset(center.x, size.height * 0.48f),
-                    Offset(center.x, size.height * 0.67f), strokeWidth = stroke, cap = StrokeCap.Round)
-            }
+            showAbout = true
         }
         if (hasUpdate) {
             Box(Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp)
