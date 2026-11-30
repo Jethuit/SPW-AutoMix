@@ -166,6 +166,12 @@ internal class HostTrackPlayback(symbols: HostSymbols) {
     private val play = controller.getMethod("play")
     private val mediaType = symbols.named("com.xuncorp.pisces.PiscesMediaItem")
     private val media = symbols.constructor(mediaType, STRING, STRING, STRING, STRING, STRING, STRING)
+    private val addToPlayNext = controller.methods.firstOrNull {
+        it.name == "addToPlayNext" && it.parameterCount == 2 && it.parameterTypes[1].isArray
+    }
+    private val afterCurrent = addToPlayNext?.parameterTypes?.get(0)?.enumConstants
+        ?.firstOrNull { (it as? Enum<*>)?.name == "AfterCurrent" }
+    val canQueueNext: Boolean get() = addToPlayNext != null && afterCurrent != null
 
     init {
         mediaType.constructorProperties("id", "title", "artist", "album", "albumArtist", "path")
@@ -183,6 +189,16 @@ internal class HostTrackPlayback(symbols: HostSymbols) {
         setQueue.invoke(player, items, index)
         prepare.invoke(player)
         play.invoke(player)
+    }
+
+    fun addNext(tracks: List<MediaItem>) {
+        if (tracks.isEmpty()) return
+        val method = checkNotNull(addToPlayNext) { "宿主不支持添加到下一首" }
+        val position = checkNotNull(afterCurrent) { "宿主不支持添加到下一首" }
+        val items = tracks.map { media.newInstance(it.id, it.title, it.artist, it.album, it.albumArtist, it.path) }
+        val array = java.lang.reflect.Array.newInstance(method.parameterTypes[1].componentType, items.size)
+        items.forEachIndexed { idx, item -> java.lang.reflect.Array.set(array, idx, item) }
+        method.invoke(instance.get(null), position, array)
     }
 }
 

@@ -52,9 +52,13 @@ internal class HostPlayback(symbols: HostSymbols) {
     private val playlistReader = runCatching { HostPlaylistReader(symbols) }
     private val reschedule = runCatching { HostRescheduleTargets(symbols) }
     val liveHighPass = MutableStateFlow(false)
+    val liveThreeBand = MutableStateFlow(false)
+    val liveReverb = MutableStateFlow(false)
+    @Volatile var liveFxController: HostLiveFxController? = null
     val planner get() = mix.getOrThrow().planner
     val automixToggle get() = reschedule.getOrThrow().toggleMethod
     val canPlayTracks get() = trackPlayback.isSuccess
+    val canQueueNext get() = trackPlayback.getOrNull()?.canQueueNext == true
     val canReorderPlaylists get() = playlist.isSuccess
     val canReorderQueue get() = queue.isSuccess
     val warnings = listOf("过渡" to mix, "队列" to queue, "歌单读取" to playlistReader,
@@ -182,6 +186,39 @@ internal class HostPlayback(symbols: HostSymbols) {
     fun playPlaylistTrack(tracks: List<MediaItem>, index: Int) =
         trackPlayback.getOrThrow().playPlaylist(tracks, index)
 
+    fun addTracksToPlayNext(tracks: List<MediaItem>) {
+        if (tracks.isEmpty()) return
+        trackPlayback.getOrThrow().addNext(tracks)
+        rescheduleAutomix()
+    }
+
+    /** Moves an existing queue item directly after the current track when ordered, or queues next in shuffle mode. */
+    suspend fun moveQueueTrackToNext(entry: QueueTrackEntry): Boolean = withQueueEdit {
+        val targets = queue.getOrNull() ?: return@withQueueEdit false
+        val states = targets.states()
+        val current = states.value ?: return@withQueueEdit false
+        if (targets.isShuffled(current)) {
+            if (!canQueueNext) return@withQueueEdit false
+            trackPlayback.getOrThrow().addNext(listOf(entry.item))
+            rescheduleAutomix()
+            return@withQueueEdit true
+        }
+        val order = targets.order(current)
+        val from = order.indexOf(entry.queueId)
+        val cur = targets.normalIndex.getInt(current)
+        if (from !in order.indices || cur !in order.indices || from == cur) return@withQueueEdit false
+        if (from == cur + 1) return@withQueueEdit true
+        val to = if (from > cur) cur + 1 else cur
+        val expected = order.toMutableList().apply { add(to, removeAt(from)) }
+        targets.move(from, to)
+        val updated = withTimeoutOrNull(2000L) {
+            val nextState = states.first { it != null && targets.order(it) != order }
+            nextState != null && targets.order(nextState) == expected
+        } == true
+        if (updated) rescheduleAutomix()
+        updated
+    }
+
     private suspend fun <T> withQueueEdit(edit: suspend () -> T): T {
         queueEdits.lock()
         try {
@@ -304,7 +341,7 @@ internal class HostPlayback(symbols: HostSymbols) {
             transitionMode: String, start: Long, entry: Long, lengthMs: Long, gains: List<Any>,
             curves: List<Any> = emptyList(), scene: String = "TRANSPARENT_BLEND",
             strategy: String = "transparent_blend"
-        ) {
+        ): Any {
             val plan = transition.newInstance(
                 modes.getValue(transitionMode), confidence.get(base), start, entry,
                 lengthMs, 1.0, 1.0, gainCurve.newInstance(gains), emptyList<Any>()
@@ -316,6 +353,7 @@ internal class HostPlayback(symbols: HostSymbols) {
             arrangedEventsField.set(resultObj, emptyList<Any>())
             arrangedStrategyField.set(resultObj, strategy)
             call.setResult(resultObj)
+            return plan
         }
 
         fun installGapless() = install("GAPLESS", lenA, 0L, 0L, listOf(
@@ -397,7 +435,10 @@ internal class HostPlayback(symbols: HostSymbols) {
             return "已替换转场计划 · 无过渡效果"
         }
         fun supports(code: String) = spectral.invoke(call.args[4], code) == true
-        val supportsEq = p.eq != "none" && !p.previewOnlyEq && spectralOK
+        val liveFx = liveFxController
+        val applyLiveThreeBand = p.previewOnlyEq && liveThreeBand.value && liveFx != null && spectralOK
+        val applyLiveReverb = p.effect.reverb && liveReverb.value && liveFx != null && spectralOK
+        val supportsEq = p.eq != "none" && (!p.previewOnlyEq || applyLiveThreeBand) && spectralOK
         val applyFilter = p.filter != "none" && supports("filter_automation")
         val applyEcho = p.echo && supports("beat_synchronized_delay")
         val window = p.window(lenA, lenB)
@@ -445,18 +486,34 @@ internal class HostPlayback(symbols: HostSymbols) {
             add(0, "echo_feedback", listOf(0.0 to feedback, 1.0 to feedback))
             add(0, "echo_wet", window.echoWetKnots())
         }
+        if (applyLiveReverb && curves.isEmpty()) {
+            // Bit-transparent 0 dB carrier ensures Morvanium runs installEffects / 25 ms updateEffects / cleanup
+            // even when reverb is used without any other EQ, filter, or echo curve.
+            val carrierKnots = window.effectKnots(p.effect).map { (u, _) -> u to 0.0 }
+            add(0, "low_shelf_gain_db", carrierKnots)
+        }
         val name = if (p.snap && Plan.canAlign(p.bpmA, p.bpmB, p.bars)) "BEAT_ALIGNED" else "ENERGY_CROSSFADE"
         val scene = when {
-            applyEcho && !applyEq -> "ECHO_RELEASE"
+            (applyEcho || applyLiveReverb) && !applyEq -> "ECHO_RELEASE"
             applyEq -> "SPECTRAL_HANDOFF"
             else -> "TRANSPARENT_BLEND"
         }
         val strategyName = when {
             applyEq -> "spectral_handoff"
-            applyEcho -> "echo_release"
+            applyEcho || applyLiveReverb -> "echo_release"
             else -> "transparent_blend"
         }
-        install(name, effStart, effEntry, effDur, points, curves, scene, strategyName)
+        val installedPlan = install(name, effStart, effEntry, effDur, points, curves, scene, strategyName)
+        if (applyLiveThreeBand || applyLiveReverb) {
+            liveFx.register(
+                installedPlan,
+                LiveTransitionSpec(
+                    window = window,
+                    threeBand = applyLiveThreeBand,
+                    reverb = p.effect.takeIf { applyLiveReverb }
+                )
+            )
+        }
 
         return if (recommended != null) {
             "已替换转场计划 · 自动 · ${p.bars} 小节 (${fmtCue(effStart)}→${fmtCue(effEntry)})"

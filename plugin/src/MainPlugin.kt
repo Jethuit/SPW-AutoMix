@@ -2,6 +2,7 @@
 package automix
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import com.xuncorp.spw.workshop.api.*
@@ -28,7 +29,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val updates = AutoMixUpdates(version, scope, openSettings = openUpdateConfig, onUpdate = onUpdate)
         var discovery: Thread? = null
-        val morvaniumEnabled = mutableStateOf<Boolean?>(null)
+        val morvaniumEnabled = MutableStateFlow<Boolean?>(null)
         @Volatile var upcoming: UpcomingTransition? = null
         @Volatile var position: Pair<String, Long>? = null
         @Volatile var automatic: PreparedAutoMix? = null
@@ -60,7 +61,10 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         private set
 
     private val status: String get() = statusState.value
-    internal val morvaniumDisabled: Boolean get() = activation?.morvaniumEnabled?.value == false
+    @Composable internal fun morvaniumDisabled(): Boolean {
+        val state = activation ?: return false
+        return state.morvaniumEnabled.collectAsState().value == false
+    }
 
     private fun updateStatus(state: Activation, message: String) {
         if (EventQueue.isDispatchThread()) {
@@ -70,7 +74,15 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
 
     private fun morvaniumStatus(host: HostPlayback, enabled: Boolean?): String = when (enabled) {
         false -> "SPW 的 Morvanium 智能过渡已关闭 · 转场仅可试听"
-        true -> if (host.liveHighPass.value) "已就绪 · 等待转场 · 支持高通" else "已就绪 · 等待转场"
+        true -> {
+            val capabilities = buildList {
+                if (host.liveHighPass.value) add("高通")
+                if (host.liveThreeBand.value) add("三频段EQ")
+                if (host.liveReverb.value) add("混响")
+            }
+            if (capabilities.isEmpty()) "已就绪 · 等待转场"
+            else "已就绪 · 等待转场 · 支持${capabilities.joinToString("/")}"
+        }
         null -> "无法读取 SPW 的 Morvanium 智能过渡状态"
     }
 
@@ -94,10 +106,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         check(running && p.valid())
         val key = pairKey(a, b)
         val next = plans.value + (key to p)
-        val encoded = JsonObject(next.mapValues { it.value.json() }).toString()
-        config.set("plans", encoded)
-        check(config.save()) { "曲对设置写入失败" }
-        savedPlans.value = next
+        persistPlans(next, "曲对设置写入失败")
         bridge?.rescheduleAutomix(key)
     }
 
@@ -105,11 +114,21 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         check(running)
         val key = pairKey(a, b)
         val next = plans.value - key
-        val encoded = JsonObject(next.mapValues { it.value.json() }).toString()
-        config.set("plans", encoded)
-        check(config.save()) { "曲对设置删除失败" }
-        savedPlans.value = next
+        persistPlans(next, "曲对设置删除失败")
         bridge?.rescheduleAutomix(key)
+    }
+
+    private fun persistPlans(next: Map<String, Plan>, errorMessage: String) {
+        val previous = config.get("plans", "{}")
+        val encoded = JsonObject(next.mapValues { it.value.json() }).toString()
+        try {
+            config.set("plans", encoded)
+            check(config.save()) { errorMessage }
+        } catch (failure: Exception) {
+            runCatching { config.set("plans", previous) }.onFailure(failure::addSuppressed)
+            throw failure
+        }
+        savedPlans.value = next
     }
 
     @Synchronized internal fun selectAlgorithm(next: MixAlgorithm) {
@@ -132,7 +151,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         config.set("analysisAlgorithm", next.name)
         if (!config.save()) {
             config.set("analysisAlgorithm", previous.name)
-            error("分析算法设置写入失败")
+            error("音频分析算法设置写入失败")
         }
         selectedAnalysisAlgorithm.value = next
         bridge?.rescheduleAutomix()
@@ -217,31 +236,35 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     private fun prepareUpcoming(state: Activation, host: HostPlayback) {
         val queue = runCatching { host.queueStates() }.getOrNull() ?: return
         state.scope.launch {
-            combine(queue, plans, algorithm, analysisAlgorithm) { value, saved, mode, analysis ->
-                Triple(host.upcomingTransition(value)?.takeUnless { it.key in saved }, mode, analysis)
+            combine(queue, plans, algorithm, analysisAlgorithm, state.morvaniumEnabled) { value, saved, mode, analysis, enabled ->
+                val pair = if (enabled == false) null else host.upcomingTransition(value)?.takeUnless { it.key in saved }
+                Triple(pair, mode, analysis)
             }.distinctUntilChanged().collectLatest { (pair, mode, analysis) ->
                 state.upcoming = pair
                 state.automatic = null
-                if (pair == null) return@collectLatest
+                if (pair == null || state.morvaniumEnabled.value == false) return@collectLatest
                 val plan = try {
                     state.worker.planPair(pair.from.path, pair.to.path, mode)
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: Exception) {
-                    if (activation === state && algorithm.value == mode && analysisAlgorithm.value == analysis &&
+                    if (activation === state && state.morvaniumEnabled.value != false &&
+                        algorithm.value == mode && analysisAlgorithm.value == analysis &&
                         host.upcomingTransition(queue.value) == pair && pair.key !in plans.value) {
                         updatePlaybackStatus(state, host, "自动分析失败 · ${failure.detail().take(120)}")
                     }
                     return@collectLatest
                 }
-                if (activation !== state || algorithm.value != mode || analysisAlgorithm.value != analysis ||
+                if (activation !== state || state.morvaniumEnabled.value == false ||
+                    algorithm.value != mode || analysisAlgorithm.value != analysis ||
                     host.upcomingTransition(queue.value) != pair || pair.key in plans.value) {
                     return@collectLatest
                 }
                 val prepared = PreparedAutoMix(pair.key, plan, mode, analysis)
                 state.automatic = prepared
                 EventQueue.invokeLater {
-                    if (activation !== state || algorithm.value != mode || analysisAlgorithm.value != analysis ||
+                    if (activation !== state || state.morvaniumEnabled.value == false ||
+                        algorithm.value != mode || analysisAlgorithm.value != analysis ||
                         state.automatic !== prepared || host.upcomingTransition(queue.value) != pair ||
                         pair.key in plans.value) return@invokeLater
                     val position = host.currentPositionMs()?.takeIf { it.first == pair.from.id }?.second
@@ -256,13 +279,17 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
 
     private fun preAnalyzeFollowing(state: Activation, host: HostPlayback) {
         state.scope.launch {
-            combine(host.queueStates(), algorithm, analysisAlgorithm) { queue, mode, analysis ->
-                (if (mode == MixAlgorithm.Spotify) host.followingTracks(queue, 3).drop(1) else emptyList()) to analysis
+            combine(host.queueStates(), algorithm, analysisAlgorithm, state.morvaniumEnabled) { queue, mode, analysis, enabled ->
+                val tracks = if (mode == MixAlgorithm.Spotify && enabled != false) {
+                    host.followingTracks(queue, 3).drop(1)
+                } else emptyList()
+                tracks to analysis
             }.distinctUntilChanged().collectLatest { (tracks, _) ->
                 // Yield the first I/O slot to the imminent pair and avoid decoding an entire queue.
                 if (tracks.isEmpty()) return@collectLatest
                 kotlinx.coroutines.delay(1500)
                 for (track in tracks) {
+                    if (state.morvaniumEnabled.value == false) break
                     try {
                         state.worker.preAnalyze(track.path, MixAlgorithm.Spotify)
                     } catch (e: CancellationException) {
@@ -325,6 +352,71 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                     })
                 host.liveHighPass.value = true
             }.onFailure { System.err.println("AutoMix 实播高通接入失败 · ${it.detail()}") }
+
+            effects.session.onSuccess { sessionTargets ->
+                runCatching {
+                    val controller = HostLiveFxController(sessionTargets) { detail ->
+                        val disabledThreeBand = host.liveThreeBand.compareAndSet(true, false)
+                        val disabledReverb = host.liveReverb.compareAndSet(true, false)
+                        if (disabledThreeBand || disabledReverb) {
+                            updatePlaybackStatus(state, host, "三频段EQ/混响已回退仅试听 · $detail")
+                        }
+                    }
+                    val installed = mutableListOf<AutoCloseable>()
+                    try {
+                        installed += WorkshopApi.hookRegistrar.hookMethod(
+                            sessionTargets.installEffects.declaringClass.name,
+                            sessionTargets.installEffects.name,
+                            sessionTargets.installEffects.parameterTypes.map { it.name },
+                            object : MethodHook(50) {
+                                override fun after(call: MethodHookParam) {
+                                    if (activation !== state || call.throwable != null) return
+                                    if (call.result != true) return
+                                    if (!host.liveThreeBand.value && !host.liveReverb.value) return
+                                    controller.onInstallEffects(call.thisObject, call.args.getOrNull(0))
+                                }
+                            }
+                        )
+                        installed += WorkshopApi.hookRegistrar.hookMethod(
+                            sessionTargets.updateEffects.declaringClass.name,
+                            sessionTargets.updateEffects.name,
+                            sessionTargets.updateEffects.parameterTypes.map { it.name },
+                            object : MethodHook(50) {
+                                override fun after(call: MethodHookParam) {
+                                    if (activation !== state || call.throwable != null) return
+                                    if (!host.liveThreeBand.value && !host.liveReverb.value) return
+                                    val progress = (call.args.getOrNull(3) as? Double) ?: return
+                                    controller.onUpdateEffects(call.args.getOrNull(1), progress)
+                                }
+                            }
+                        )
+                        installed += WorkshopApi.hookRegistrar.hookMethod(
+                            sessionTargets.cleanup.declaringClass.name,
+                            sessionTargets.cleanup.name,
+                            sessionTargets.cleanup.parameterTypes.map { it.name },
+                            object : MethodHook(50) {
+                                override fun after(call: MethodHookParam) {
+                                    controller.onCleanup(call.args.getOrNull(0))
+                                }
+                            }
+                        )
+                    } catch (failure: Throwable) {
+                        installed.asReversed().forEach { runCatching { it.close() } }
+                        controller.closeAll()
+                        throw failure
+                    }
+                    state.handles.addAll(installed)
+                    state.handles += AutoCloseable {
+                        host.liveFxController = null
+                        host.liveThreeBand.value = false
+                        host.liveReverb.value = false
+                        controller.closeAll()
+                    }
+                    host.liveFxController = controller
+                    host.liveThreeBand.value = true
+                    host.liveReverb.value = true
+                }.onFailure { System.err.println("AutoMix 实播三频段EQ/混响接入失败 · ${it.detail()}") }
+            }.onFailure { System.err.println("AutoMix 实播效果目标解析失败 · ${it.detail()}") }
         }
         if (transition.isSuccess) runCatching {
             val target = host.automixToggle

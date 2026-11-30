@@ -311,18 +311,32 @@ class HostProbe {
                 }
             }
 
-            // Three-band EQ and noise-out must still remain preview-only even when liveHighPass is enabled.
+            // Three-band EQ and reverb must stay preview-only when liveThreeBand / liveReverb are disabled.
             var stillPreviewOnly = new Plan(155., 3., 100., 100., 4, "smooth", true, .5,
-                "noise-out", TransitionEffect.None, "three-band", true, false);
+                "none", TransitionEffect.ReverbMidFade, "three-band", true, false);
+            if (!stillPreviewOnly.valid()) {
+                throw new AssertionError("Expected valid three-band + reverb plan for fallback check");
+            }
             call.result = arranged(baseline);
             bridge.apply(call, Map.of("1:AB", stillPreviewOnly));
             if (!((List<?>) targets.getArrangedCurvesField().get(call.result)).isEmpty()) {
-                throw new AssertionError("Preview-only three-band EQ or noise-out leaked into live playback");
+                throw new AssertionError("Preview-only three-band EQ or reverb leaked into live playback while disabled");
+            }
+
+            // Verify live session hook targets (installEffects, updateEffects, cleanup, BASS bridge, dual streams).
+            var sessionTargets = new HostLiveSessionTargets(symbols);
+            if (sessionTargets.getInstallEffects() == null || sessionTargets.getUpdateEffects() == null ||
+                sessionTargets.getCleanup() == null || sessionTargets.getBassBridgeField() == null ||
+                sessionTargets.getBassSetFx() == null || sessionTargets.getBassSetFxParameters() == null ||
+                sessionTargets.getBassRemoveFx() == null || sessionTargets.getSessionPlan() == null ||
+                sessionTargets.getSessionProcessingState() == null || sessionTargets.getSessionOutgoingStream() == null ||
+                sessionTargets.getSessionIncomingStream() == null || sessionTargets.getChannelHandle() == null) {
+                throw new AssertionError("Incomplete HostLiveSessionTargets resolution");
             }
         } finally {
             bridge.getLiveHighPass().setValue(false);
         }
-        System.out.println("PASS Workshop filter factory hook, in-place BQF high-pass mutation, and dual-track HPF+LPF routing");
+        System.out.println("PASS Workshop filter factory hook, live session FX targets, and dual-track HPF+LPF routing");
     }
 
     static float alpha(long color) throws Exception {
@@ -610,7 +624,7 @@ class HostProbe {
 
         var recommendedPlan = new Plan(147., 2., 100., 100., 4, "overlap", true, .5,
             "low-out", TransitionEffect.None, "bass-swap", true, false);
-        var recommendation = new PreparedAutoMix("1:AB", recommendedPlan, MixAlgorithm.Spotify);
+        var recommendation = new PreparedAutoMix("1:AB", recommendedPlan, MixAlgorithm.Spotify, AnalysisAlgorithm.Legacy);
         call.args[1] = track("B");
         call.result = arranged(baseline);
         var applied = bridge.apply(call, Map.of(), recommendation);
@@ -646,7 +660,7 @@ class HostProbe {
             throw new AssertionError("Automatic playback replaced an explicit host override");
 
         call.result = arranged(baseline);
-        bridge.apply(call, Map.of(), new PreparedAutoMix("1:AC", recommendedPlan, MixAlgorithm.Spotify));
+        bridge.apply(call, Map.of(), new PreparedAutoMix("1:AC", recommendedPlan, MixAlgorithm.Spotify, AnalysisAlgorithm.Legacy));
         if (targets.getCueA().get(transitionFrom(call.result)).equals(147000L))
             throw new AssertionError("A recommendation was applied to a different pair");
         call.result = arranged(nativeMatched);
