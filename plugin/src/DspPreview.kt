@@ -31,8 +31,6 @@ internal object DspPreview {
     private val crossoverMidLow = butterworth(2500.0, lowPass = true)
     private val crossoverMidHigh = butterworth(2500.0, lowPass = false)
     private val echoLow = butterworth(4200.0, lowPass = true)
-    private val noiseHighPass = butterworth(450.0, lowPass = false)
-    private val noiseLowPass = butterworth(4800.0, lowPass = true)
     private val truePeakPhases = oversamplingPhases()
 
     fun canMatchLoudness(lufsA: Double, lufsB: Double): Boolean =
@@ -107,7 +105,6 @@ internal object DspPreview {
             if (plan.echo) addEcho(mixed, effectSend, before, overlap, window, plan.bpmA, plan.effect)
             else addReverb(mixed, effectSend, before, overlap, after, window, plan.effect)
         }
-        if (plan.noiseTail) addNoiseTail(mixed, before, overlap, window)
         limitTruePeak(mixed)
         return wav(mixed)
     }
@@ -296,31 +293,6 @@ internal object DspPreview {
                 val input = audio[index + channel]
                 val filtered = filter.sample(input, channel)
                 audio[index + channel] = input * (1.0 - mix) + filtered * mix
-            }
-        }
-    }
-
-    private fun addNoiseTail(output: DoubleArray, before: Int, overlap: Int, window: TransitionWindow) {
-        val fade = minOf(overlap / 4, EFFECT_RAMP)
-        val softenStart = Plan.noiseGain(window.phaseStart) > 0.0
-        val softenEnd = Plan.noiseGain(window.phaseEnd) > 0.0
-        // Keep the preview repeatable and roll off the hiss at both ends of the spectrum.
-        val random = SplittableRandom(0x4E4F495345L)
-        val highPass = Biquad(noiseHighPass)
-        val lowPass = Biquad(noiseLowPass)
-        for (frame in 0 until overlap) {
-            checkInterrupted(frame)
-            val phase = window.phase(frame.toDouble() / (overlap - 1))
-            var gain = Plan.noiseGain(phase)
-            if (gain <= 0.0) continue
-            if (softenStart && frame < fade) gain *= smoothEdge(frame.toDouble() / (fade - 1))
-            val remaining = overlap - 1 - frame
-            if (softenEnd && remaining < fade) gain *= smoothEdge(remaining.toDouble() / (fade - 1))
-            val index = (before + frame) * CHANNELS
-            for (channel in 0 until CHANNELS) {
-                val white = random.nextDouble(-1.0, 1.0)
-                val colored = lowPass.sample(highPass.sample(white, channel), channel)
-                output[index + channel] += gain * colored
             }
         }
     }

@@ -10,12 +10,15 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
 
 fun main() {
     val tests = listOf(
         ::introUsesSustainedSectionAfterEarlyLift,
         ::fullIntensityAtStartKeepsOpeningEligible,
+        ::partialFinalLoudnessWindowUsesOnlyItsSamples,
         ::shortOverlapCanAlignWhenFourBarsWouldDrift,
         ::noncentralDownbeatTakesPriorityOverAnOrdinaryBeat,
         ::ordinaryBeatsCanAlignWithoutDownbeats,
@@ -36,6 +39,17 @@ fun main() {
         test()
         println("PASS ${test.name}")
     }
+}
+
+private fun partialFinalLoudnessWindowUsesOnlyItsSamples() {
+    val rate = 22_050
+    val section = 2 * rate
+    val samples = FloatArray(section + rate / 5) { index ->
+        if (index < section) 0f else (0.25 * sin(2 * PI * 1000 * (index - section) / rate)).toFloat()
+    }
+    val levels = DspAnalysis.profile(samples).lufs2s
+    check(levels.size == 2 && levels.first() < -70.0 && levels.last() > -16.0) { levels.toList() }
+    check(DspAnalysis.profile(samples.copyOf(section)).lufs2s.size == 1)
 }
 
 private fun transitionHistoryRestoresSelectionsAndGroupsDrag() {
@@ -256,10 +270,9 @@ private fun transitionPresetsRoundTripAndKeepAuditionOnlyEffectsExplicit() {
     check(presets.toSet().size == presets.size) { "Two preset buttons use identical settings" }
     val noMix = presets.single { it.noMix }
     check(!noMix.useHost && noMix.window(180_000, 180_000) == null)
-    for (id in listOf("vocal", "drop", "distant")) {
-        val preset = Plan.presets.single { it.id == id }
-        check(!preset.apply(base).hasPreviewOnlyEffects(liveHighPass = true)) {
-            "New preset $id should be live-capable when liveHighPass=true"
+    for (preset in Plan.presets) {
+        check(!preset.apply(base).hasPreviewOnlyEffects(liveHighPass = true, liveThreeBand = true, liveReverb = true)) {
+            "Preset ${preset.id} should be fully live-capable"
         }
     }
 
@@ -277,7 +290,7 @@ private fun fastOutKeepsTheOutgoingTrackUpLonger() {
     val powerKnots = window.gains(powerPlan)
     val duringHold = knots.single { it.first == 0.625 }
     val powerAtHold = powerKnots.minBy { abs(it.first - 0.625) }
-    check(duringHold.second >= 0.88 && duringHold.third >= 0.88) { "Expected high dual-track hold with headroom: $duringHold" }
+    check(duringHold.second == 1.0 && duringHold.third == 1.0) { "The outgoing track faded too soon: $duringHold" }
     check(duringHold.second > powerAtHold.second + 0.15) { "The outgoing track faded too soon compared to mix-power" }
     check(knots.first() == Triple(0.0, 1.0, 0.0) && knots.last() == Triple(1.0, 0.0, 1.0))
 }
@@ -322,7 +335,7 @@ private fun swapUsagePivotDecouplingAndPresetMatching() {
     check(!plain.copy(volume = "full-overlap").usesSwap)
     check(!plain.copy(eq = "bass-swap-start").usesSwap)
     check(!plain.copy(eq = "bass-swap-end").usesSwap)
-    check(!plain.copy(eq = "bass-fade-out", filter = "noise-out").usesSwap)
+    check(!plain.copy(eq = "bass-fade-out", filter = "low-out-full").usesSwap)
     check(!plain.copy(filter = "low-out-full").usesSwap)
     check(!plain.copy(eq = "bass-swap", volume = "overlap", filter = "low-out", useHost = true).usesSwap)
     check(!plain.copy(eq = "bass-swap", volume = "off", filter = "low-out").usesSwap)
@@ -440,6 +453,15 @@ private fun allCurvesStayBoundedMonotonicAndFiniteAcrossParameterSweep() {
     val gentleHp = FilterSweep.HighPassGentle
     val gentleMax = gentleHp.cutoff(0.0, 0.5, outgoing = false)
     check(gentleMax in 300.0..350.0 && HostHighPass.encode(gentleMax) > Plan.HOST_LPF_MAX_HZ)
-    check(Plan.filterOptions(liveHighPass = true)["high-in-gentle"] == "温和净低切入")
-    check(Plan.filterOptions(liveHighPass = false)["high-in-gentle"] == "温和净低切入（仅试听）")
+    check(Plan.filterOptions(liveHighPass = true)["high-in-gentle"] == "轻度高通切入")
+    check(Plan.filterOptions(liveHighPass = false)["high-in-gentle"] == "轻度高通切入（仅试听）")
+    check(Plan.eqOptions(liveThreeBand = true)["three-band"] == "三频段淡入淡出")
+    check(Plan.eqOptions(liveThreeBand = false)["three-band"] == "三频段淡入淡出（仅试听）")
+    check(TransitionEffect.options(liveReverb = true)[TransitionEffect.ReverbMidFade] == "混响中段渐强淡出")
+    check(TransitionEffect.options(liveReverb = false)[TransitionEffect.ReverbMidFade] == "混响中段渐强淡出（仅试听）")
+    val liveCombo = Plan(120.0, 2.0, 120.0, 120.0, 4, "smooth", true, 0.5, filter = "high-in-gentle", effect = TransitionEffect.ReverbMidFade, eq = "three-band")
+    check(liveCombo.hasPreviewOnlyEffects(liveHighPass = true, liveThreeBand = false, liveReverb = false))
+    check(!liveCombo.hasPreviewOnlyEffects(liveHighPass = true, liveThreeBand = true, liveReverb = true))
+    val legacyNoise = JsonObject((liveCombo.json() - "filter") + ("filter" to JsonPrimitive("noise-out")))
+    check(Plan.read(legacyNoise).filter == "none")
 }

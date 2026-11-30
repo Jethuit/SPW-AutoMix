@@ -9,14 +9,17 @@ internal enum class EqBand(val cutDb: Double) {
 
 internal enum class TransitionEffect(val id: String, val label: String) {
     None("none", "无效果"),
-    LegacyEcho("echo", "半拍回声"),
-    EchoQuarter("echo-quarter", "1/4 拍紧凑回声"),
-    ReverbMidFade("reverb-mid-fade", "混响中段淡出（仅试听）"),
-    ReverbEndCut("reverb-end-cut", "混响末尾切出（仅试听）"),
-    ReverbEndFade("reverb-end-fade", "混响末尾淡出（仅试听）");
+    LegacyEcho("echo", "半拍同步回声"),
+    EchoQuarter("echo-quarter", "1/4 拍同步回声"),
+    ReverbMidFade("reverb-mid-fade", "混响中段渐强淡出（仅试听）"),
+    ReverbEndCut("reverb-end-cut", "混响后段渐强切出（仅试听）"),
+    ReverbEndFade("reverb-end-fade", "混响后段渐强淡出（仅试听）");
 
     val isEcho get() = this == LegacyEcho || this == EchoQuarter
     val reverb get() = this == ReverbMidFade || this == ReverbEndCut || this == ReverbEndFade
+
+    fun displayLabel(liveReverb: Boolean = false): String =
+        if (liveReverb && reverb) label.substringBefore("（") else label
 
     fun echoDelayMs(bpm: Double): Double = when (this) {
         EchoQuarter -> (15000.0 / bpm).coerceIn(40.0, 1500.0)
@@ -37,6 +40,10 @@ internal enum class TransitionEffect(val id: String, val label: String) {
 
     companion object {
         val options = entries.associateWith { it.label }
+        private val liveReverbOptions = entries.associateWith { it.displayLabel(liveReverb = true) }
+
+        fun options(liveReverb: Boolean): Map<TransitionEffect, String> =
+            if (liveReverb) liveReverbOptions else options
     }
 }
 
@@ -191,7 +198,6 @@ internal data class TransitionWindow(
             else minOf(0.04 / span, 0.25)
         val endEdge = if (plan.volume == "full-overlap") (25.0 / durationMs).coerceIn(1e-4, 0.08) else startEdge
         val endEdgeStart = 1.0 - endEdge
-        val cornerHalfWidth = min(0.08, 0.35 * min(pivot, 1.0 - pivot))
 
         // Dynamic thresholds for fade-fast-out: exact (0.50, 0.75) at pivot = 0.5, smoothly shifting with pivot.
         val earlyFadeEnd = pivot.coerceIn(0.15, 0.80)
@@ -219,18 +225,17 @@ internal data class TransitionWindow(
         }
         when (plan.volume) {
             "mid-cut" -> densify(pivot - cutWidth / 2.0, pivot + cutWidth / 2.0)
-            "smooth", "mix-power", "mix-handoff", "slow-melt" -> knots += pivot
-            "overlap" -> densify(pivot - cornerHalfWidth, pivot + cornerHalfWidth)
+            "smooth", "overlap", "mix-power", "mix-handoff", "slow-melt" -> knots += pivot
             "full-overlap" -> {
                 densify(0.0, startEdge)
                 densify(endEdgeStart, 1.0)
             }
             "fade-cut" -> {
-                densify(pivot - cornerHalfWidth, pivot + cornerHalfWidth)
+                knots += pivot
                 densify(endEdgeStart, 1.0)
             }
             "cut-fade" -> {
-                densify(pivot - cornerHalfWidth, pivot + cornerHalfWidth)
+                knots += pivot
                 densify(0.0, startEdge)
             }
             "fade-fast-out" -> {
@@ -246,22 +251,21 @@ internal data class TransitionWindow(
                 densify(dipCutStart, dipCutEnd)
             }
         }
-        val applyOverlapHeadroom = plan.volume in listOf("full-overlap", "overlap", "fade-cut", "cut-fade", "fade-fast-out")
         val result = mutableListOf(Triple(0.0, 1.0, 0.0))
         for (u in knots) {
             if (u - result.last().first < 1e-5 || u > 1.0 - 1e-5) continue
-            val (rawA, rawB) = when (plan.volume) {
+            val (a, b) = when (plan.volume) {
                 "linear" -> (1.0 - u) to u
                 "mix-power", "mix-handoff" -> {
                     val incoming = incomingMixPower(u, pivot, plan.volume == "mix-handoff")
                     sqrt(1.0 - incoming) to sqrt(incoming)
                 }
                 "full-overlap" -> (1.0 - cosineEase((u - endEdgeStart) / endEdge)) to cosineEase(u / startEdge)
-                "fade-cut" -> (1.0 - cosineEase((u - endEdgeStart) / endEdge)) to smoothRampUp(u, pivot, cornerHalfWidth)
-                "cut-fade" -> smoothRampDown(u, pivot, cornerHalfWidth) to sin(PI / 2.0 * min(1.0, u / startEdge))
+                "fade-cut" -> (1.0 - cosineEase((u - endEdgeStart) / endEdge)) to min(1.0, u / pivot)
+                "cut-fade" -> min(1.0, (1.0 - u) / (1.0 - pivot)) to sin(PI / 2.0 * min(1.0, u / startEdge))
                 "fade-fast-out" -> (1.0 - cosineEase((u - quickReleaseStart) / (1.0 - quickReleaseStart))) to
                     cosineEase(u / earlyFadeEnd)
-                "overlap" -> smoothRampDown(u, pivot, cornerHalfWidth) to smoothRampUp(u, pivot, cornerHalfWidth)
+                "overlap" -> min(1.0, (1.0 - u) / (1.0 - pivot)) to min(1.0, u / pivot)
                 "mid-cut" -> {
                     val b = smoothstep((u - pivot) / cutWidth + 0.5)
                     (1.0 - b) to b
@@ -310,12 +314,6 @@ internal data class TransitionWindow(
                     cos(angle).pow(1.25) to sin(angle).pow(1.25)
                 }
             }
-            val (a, b) = if (applyOverlapHeadroom) {
-                val headroom = 1.0 - 0.12 * (rawA * rawB)
-                (rawA * headroom) to (rawB * headroom)
-            } else {
-                rawA to rawB
-            }
             result += Triple(u, a.coerceIn(0.0, 1.0), b.coerceIn(0.0, 1.0))
         }
         result += Triple(1.0, 0.0, 1.0)
@@ -323,18 +321,6 @@ internal data class TransitionWindow(
     }
 
     private fun cosineEase(u: Double) = 0.5 - 0.5 * cos(PI * u.coerceIn(0.0, 1.0))
-
-    // C1-continuous quadratic fillet smoothing the slope kink of min(1.0, u / corner).
-    private fun smoothRampUp(u: Double, corner: Double, halfWidth: Double): Double {
-        val clamped = u.coerceIn(0.0, 1.0)
-        if (clamped <= corner - halfWidth) return (clamped / corner).coerceIn(0.0, 1.0)
-        if (clamped >= corner + halfWidth) return 1.0
-        val s = (clamped - (corner - halfWidth)) / (2.0 * halfWidth)
-        return (1.0 - (halfWidth / corner) * (1.0 - s) * (1.0 - s)).coerceIn(0.0, 1.0)
-    }
-
-    private fun smoothRampDown(u: Double, corner: Double, halfWidth: Double): Double =
-        smoothRampUp(1.0 - u, 1.0 - corner, halfWidth)
 
     fun json(plan: Plan) = buildJsonObject {
         put("startMs", startMs)
@@ -378,10 +364,15 @@ internal data class Plan(
                 filterSweep(1)?.usesPivot == true
             )
     val previewOnlyEq get() = eq == "three-band"
-    val noiseTail get() = filter == "noise-out"
     val echo get() = effect.isEcho
-    fun hasPreviewOnlyEffects(liveHighPass: Boolean = false): Boolean = effect.reverb || previewOnlyEq || noiseTail ||
-        (!liveHighPass && (filterSweep(0)?.lowPass == false || filterSweep(1)?.lowPass == false))
+    fun hasPreviewOnlyEffects(
+        liveHighPass: Boolean = false,
+        liveThreeBand: Boolean = false,
+        liveReverb: Boolean = false
+    ): Boolean =
+        (!liveReverb && effect.reverb) ||
+            (!liveThreeBand && previewOnlyEq) ||
+            (!liveHighPass && (filterSweep(0)?.lowPass == false || filterSweep(1)?.lowPass == false))
     val eqCenter get() = when (eq) {
         "bass-swap-start" -> 0.02
         "bass-swap-end" -> 0.98
@@ -542,75 +533,71 @@ internal data class Plan(
         fun canAlign(bpmA: Double, bpmB: Double, bars: Int): Boolean =
             bars * 2.0 * abs(bpmB - bpmA) / bpmA <= 0.25
 
-        fun noiseGain(phase: Double): Double {
-            if (phase <= 0.55 || phase >= 1.0) return 0.0
-            return 0.024 * sin(PI * (phase - 0.55) / 0.45).pow(2)
-        }
-
         val filters = linkedMapOf(
-            "none" to "无",
-            "low-out" to "低通切出",
-            "low-out-full" to "全程远景淡出",
-            "low-in" to "低通切入",
-            "both-low" to "双轨低通",
-            "high-out" to "高通切出（仅试听）",
-            "high-in" to "高通切入（仅试听）",
-            "high-in-gentle" to "温和净低切入（仅试听）",
-            "both-high" to "双轨高通（仅试听）",
+            "none" to "无滤波",
+            "low-out" to "低通滤波切出",
+            "low-in" to "低通滤波切入",
+            "both-low" to "双轨低通滤波",
+            "high-out" to "高通滤波切出（仅试听）",
+            "high-in" to "高通滤波切入（仅试听）",
+            "both-high" to "双轨高通滤波（仅试听）",
             "high-out-low-in" to "低通切入、高通切出（高通仅试听）",
             "low-out-high-in" to "高通切入、低通切出（高通仅试听）",
             "high-out-half" to "半幅高通淡出（仅试听）",
-            "noise-out" to "噪音末尾淡出（仅试听）"
+            "high-in-gentle" to "轻度高通切入（仅试听）",
+            "low-out-full" to "全程低通淡出"
         )
-        private val nativeHighPassFilters = filters.mapValues { (id, label) ->
-            if (id == "noise-out") label else label.substringBefore("（")
+        private val nativeHighPassFilters = filters.mapValues { (_, label) ->
+            label.substringBefore("（")
         }
 
         fun filterOptions(liveHighPass: Boolean): Map<String, String> = if (liveHighPass) nativeHighPassFilters else filters
 
         val eqs = linkedMapOf(
-            "none" to "无 EQ",
-            "bass-swap-start" to "开头换低音",
-            "bass-swap" to "中间换低音",
-            "bass-swap-end" to "末尾换低音",
+            "none" to "无均衡器",
+            "bass-swap" to "交接点低音切换",
+            "three-band" to "三频段淡入淡出（仅试听）",
             "bass-blend" to "平滑交叉换低音",
-            "bass-gap" to "低音留白冲击",
-            "fast-bass-cut" to "快速低音交接",
-            "bass-cut-fast" to "快速低音切出",
-            "bass-cut-long" to "长低音切出",
-            "bass-fade-start" to "开始淡出",
-            "bass-fade-out" to "低音淡出",
-            "three-band" to "三频段淡入淡出（仅试听）"
+            "bass-swap-start" to "开头低音切换",
+            "bass-swap-end" to "末尾低音切换",
+            "fast-bass-cut" to "极速低音切换",
+            "bass-cut-fast" to "低音快速切出",
+            "bass-cut-long" to "低音缓慢切出",
+            "bass-gap" to "提前抽低音切入",
+            "bass-fade-start" to "前半段低音淡出",
+            "bass-fade-out" to "全程低音淡出"
         )
+        private val nativeThreeBandEqs = eqs.mapValues { (id, label) ->
+            if (id == "three-band") label.substringBefore("（") else label
+        }
+
+        fun eqOptions(liveThreeBand: Boolean): Map<String, String> = if (liveThreeBand) nativeThreeBandEqs else eqs
         val volumes = linkedMapOf(
-            "smooth" to "流畅",
-            "mix-power" to "等功率淡化",
-            "mix-handoff" to "集中交接",
-            "full-overlap" to "重叠",
-            "overlap" to "淡入淡出",
-            "fade-cut" to "淡入切出",
-            "cut-fade" to "切入淡出",
-            "mid-cut" to "瞬切",
-            "linear" to "线性",
-            "fade-fast-out" to "淡入快出",
-            "duck-bed" to "伴奏铺垫",
-            "dip-cut" to "呼吸蓄力切",
-            "slow-melt" to "慢渗柔交"
+            "smooth" to "流畅淡入淡出",
+            "overlap" to "折线淡入淡出",
+            "full-overlap" to "双轨满音量重叠",
+            "fade-cut" to "渐入后末尾切出",
+            "cut-fade" to "开头切入后渐出",
+            "mid-cut" to "交接点瞬切",
+            "mix-power" to "恒定响度交叉",
+            "mix-handoff" to "中段快速交叉",
+            "fade-fast-out" to "前段渐入末尾快出",
+            "linear" to "线性交叉淡化",
+            "duck-bed" to "先铺底后交接",
+            "dip-cut" to "下潜蓄力后瞬切",
+            "slow-melt" to "缓慢渐入长尾淡出"
         )
         val presets = listOf(
             Preset("fade", "淡化", "smooth", "bass-swap", "none"),
-            Preset("rise", "上升", "cut-fade", "bass-swap-start", "low-in"),
-            Preset("mix", "混音", "full-overlap", "bass-swap", "none"),
+            Preset("rise", "上升", "full-overlap", "bass-swap-end", "high-out-low-in"),
+            Preset("mix", "混音", "full-overlap", "three-band", "none"),
             Preset("swell", "起伏", "full-overlap", "bass-swap", "both-low"),
-            Preset("blend", "融入", "overlap", "bass-swap", "low-out"),
+            Preset("blend", "融入", "overlap", "bass-swap", "both-high"),
             Preset("cut", "瞬切", "mid-cut", "none", "none"),
-            Preset("melt", "渐融", "smooth", "bass-fade-out", "both-low"),
+            Preset("melt", "渐融", "fade-cut", "bass-swap-end", "high-out-half"),
             Preset("surge", "涌升", "fade-fast-out", "bass-cut-fast", "low-out", swap = 0.70),
-            Preset("linger", "余韵", "smooth", "bass-swap", "none", TransitionEffect.LegacyEcho),
-            Preset("vocal", "护航", "duck-bed", "bass-blend", "high-in-gentle", swap = 0.55),
-            Preset("drop", "蓄力", "dip-cut", "bass-gap", "none", swap = 0.50),
-            Preset("distant", "远景", "slow-melt", "bass-blend", "low-out-full", swap = 0.50),
-            Preset("off", "无过渡效果", "off", "none", "none")
+            Preset("linger", "余韵", "smooth", "bass-swap", "none", TransitionEffect.ReverbEndFade),
+            Preset("off", "无过渡", "off", "none", "none")
         )
 
         fun read(o: JsonObject): Plan {
