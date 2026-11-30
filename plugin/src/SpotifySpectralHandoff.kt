@@ -43,6 +43,8 @@ internal object SpotifySpectralHandoff {
     )
 
     fun plan(a: DspProfile, b: DspProfile, x: DspMixFeatures?, y: DspMixFeatures?, reason: String): DspRecommendation {
+        val bpmA = a.outroBpm ?: a.bpm
+        val bpmB = b.introBpm ?: b.bpm
         val out = Timeline(a, x)
         val into = Timeline(b, y)
         val fullSpectrum = x != null && y != null
@@ -50,7 +52,7 @@ internal object SpotifySpectralHandoff {
         var compared = 0
         if (minOf(a.duration, b.duration) * 1000 >= Plan.MIN_OVERLAP_MS) {
             for (bars in 1..2) {
-                val seconds = minOf(bars * 240.0 / a.bpm, a.duration, b.duration)
+                val seconds = minOf(bars * 240.0 / bpmA, a.duration, b.duration)
                 val outgoing = windows(out, seconds, outgoing = true)
                 val incoming = windows(into, seconds, outgoing = false)
                 for (from in outgoing) {
@@ -64,17 +66,17 @@ internal object SpotifySpectralHandoff {
             }
         }
         val choice = best ?: return DspRecommendation(
-            Plan(a.duration, 0.0, a.bpm, b.bpm, 1, "off", false, 0.5),
+            Plan(a.duration, 0.0, bpmA, bpmB, 1, "off", false, 0.5),
             listOf("G算法 · 可用音频不足以重叠，直接衔接")
         )
-        val gentleSlow = maxOf(a.bpm, b.bpm) < 105.0 && !choice.focused
+        val gentleSlow = maxOf(bpmA, bpmB) < 105.0 && !choice.focused
         val eq = when {
             choice.bass <= 0.17 -> "none"
             gentleSlow -> "bass-blend"
             else -> "bass-fade-out"
         }
         val plan = Plan(
-            milliseconds(choice.a.cue), milliseconds(choice.b.cue), a.bpm, b.bpm, choice.bars,
+            milliseconds(choice.a.cue), milliseconds(choice.b.cue), bpmA, bpmB, choice.bars,
             if (choice.focused) "mix-handoff" else "mix-power",
             eq != "none", choice.pivot, eq = eq
         )

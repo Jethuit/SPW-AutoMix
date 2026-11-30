@@ -10,9 +10,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Manages the out-of-process Beat This! ONNX Runtime worker (automix-beat.exe).
@@ -28,11 +31,11 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
         Thread(runnable, "automix-beat-idle").apply { isDaemon = true }
     }
 
-    private var process: Process? = null
+    @Volatile private var process: Process? = null
     private var stdin: BufferedOutputStream? = null
     private var stdout: BufferedInputStream? = null
     private var idleShutdown: ScheduledFuture<*>? = null
-    private var closed = false
+    @Volatile private var closed = false
 
     fun predict(spectrogram: DspLogMel.Spectrogram): Logits? {
         if (spectrogram.frames <= 0) return null
@@ -59,9 +62,12 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
             val proc = try {
                 ensureStartedLocked(exe, model)
             } catch (e: InterruptedException) {
+                killProcessLocked()
                 throw e
             } catch (_: Exception) {
                 killProcessLocked()
+                checkDspInterrupted()
+                if (closed) throw InterruptedException("Beat worker closed during startup")
                 return null
             }
 
@@ -94,10 +100,12 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
     }
 
     fun close() {
+        closed = true
+        // Release any pipe I/O before waiting for the request that owns the lock.
+        process?.let(::killProcess)
         synchronized(lock) {
-            closed = true
             cancelIdleShutdownLocked()
-            stopGracefullyOrKillLocked()
+            killProcessLocked()
         }
         idleTimer.shutdownNow()
     }
@@ -112,23 +120,32 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
         val proc = ProcessBuilder(exe.toString(), model.toString(), threads.toString())
             .directory(exe.parent.toFile())
             .start()
+        process = proc
+        if (closed) throw InterruptedException("Beat worker closed during startup")
+        checkDspInterrupted()
         Thread.ofVirtual().name("automix-beat-stderr").start {
             runCatching { proc.errorStream.use { it.transferTo(OutputStream.nullOutputStream()) } }
         }
         val out = BufferedInputStream(proc.inputStream, 64 * 1024)
-        val inp = BufferedOutputStream(proc.outputStream, 64 * 1024)
-
-        val magic = ByteArray(4)
-        readExact(out, magic)
-        if (magic[0] != 'A'.code.toByte() || magic[1] != 'B'.code.toByte() ||
-            magic[2] != 'T'.code.toByte() || magic[3] != '1'.code.toByte()
-        ) {
-            killProcess(proc)
-            throw IOException("Unexpected beat worker handshake")
-        }
-        process = proc
-        stdin = inp
+        stdin = BufferedOutputStream(proc.outputStream, 64 * 1024)
         stdout = out
+        val handshake = FutureTask {
+            ByteArray(4).also { readExact(out, it) }
+        }
+        Thread.ofVirtual().name("automix-beat-handshake").start(handshake)
+        try {
+            val magic = handshake.get(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            if (!magic.contentEquals("ABT1".encodeToByteArray())) {
+                throw IOException("Unexpected beat worker handshake")
+            }
+        } catch (e: TimeoutException) {
+            throw IOException("Beat worker startup timed out", e)
+        } catch (e: ExecutionException) {
+            throw IOException("Could not read beat worker handshake", e.cause)
+        } finally {
+            handshake.cancel(true)
+        }
+        if (closed) throw InterruptedException("Beat worker closed during startup")
         return proc
     }
 
@@ -226,7 +243,7 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
     }
 
     private fun killProcessLocked() {
-        process?.let(::killProcess)
+        process?.takeIf { it.isAlive }?.let(::killProcess)
         runCatching { stdin?.close() }
         runCatching { stdout?.close() }
         process = null
@@ -246,6 +263,7 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
         const val MODEL_FILE = "beat_this_small0.onnx"
         private const val CHUNK_SIZE = 750 // 15s chunks: 262 MiB peak RAM, 2.6x faster CPU, 93-100% parity with 30s
         private const val BORDER_SIZE = 6
+        private const val START_TIMEOUT_SECONDS = 30L
         private const val IDLE_TIMEOUT_SECONDS = 20L
     }
 }

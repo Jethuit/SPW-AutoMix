@@ -12,7 +12,7 @@ import kotlin.math.sqrt
 
 internal enum class AnalysisAlgorithm(val label: String, val subtitle: String) {
     Legacy("传统算法", "分析更快，开销更低"),
-    Ai("AI 算法", "拍点更准，耗时稍长")
+    Ai("AI 算法", "拍点更准，耗时长，CPU和内存占用高")
 }
 
 internal data class DspProfile(
@@ -161,7 +161,8 @@ internal object DspAnalysis {
         val sectionSize = PROFILE_RATE * 2
         // Retain 100 ms energy buckets instead of a full-track filtered PCM buffer.
         val hopPowers = DoubleArray(samples.size / hop)
-        val sections = DoubleArray(maxOf(1, samples.size / sectionSize))
+        val tailSamples = samples.size % sectionSize
+        val sections = DoubleArray(samples.size / sectionSize + if (tailSamples > 0) 1 else 0)
         val filter = Filter(kWeight)
         var hopSum = 0.0
         var sectionSum = 0.0
@@ -184,7 +185,7 @@ internal object DspAnalysis {
                 }
             }
         }
-        if (nextSection == 0) sections[0] = asLufs(sectionSum / samples.size)
+        if (tailSamples > 0) sections[nextSection] = asLufs(sectionSum / tailSamples)
 
         var absoluteSum = 0.0
         var absoluteCount = 0

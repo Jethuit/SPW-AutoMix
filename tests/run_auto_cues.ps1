@@ -10,10 +10,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$packagePath = (Resolve-Path -LiteralPath $Package).ProviderPath
-$hostPath = (Resolve-Path -LiteralPath $HostJar).ProviderPath
-$kotlinLib = (Resolve-Path -LiteralPath "$Toolchain/kotlin/kotlinc/lib").ProviderPath
-$runtimeJava = Get-ChildItem -LiteralPath "$Toolchain/jdk25" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+$packagePath = (Resolve-Path -Path $Package).ProviderPath
+$hostPath = (Resolve-Path -Path $HostJar).ProviderPath
+$kotlinLib = (Resolve-Path -Path "$Toolchain/kotlin/kotlinc/lib").ProviderPath
+$runtimeJava = Get-ChildItem -Path "$Toolchain/jdk25" -Directory -ErrorAction SilentlyContinue | ForEach-Object {
     Get-Item -LiteralPath "$($_.FullName)/bin/java.exe" -ErrorAction SilentlyContinue
 } | Select-Object -First 1 -ExpandProperty FullName
 if (!$runtimeJava) { $runtimeJava = (Get-Command java -ErrorAction SilentlyContinue).Source }

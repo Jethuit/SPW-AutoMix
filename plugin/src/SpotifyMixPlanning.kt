@@ -163,11 +163,18 @@ internal object SpotifyMixPlanning {
         val searchSeconds = if (grid == Grid.Downbeat) 45.0 else 18.0
         val earliestEnd = last - (audibleLength * 0.25).coerceAtMost(searchSeconds)
         val latestStart = first + (audibleLength * 0.20).coerceAtMost(searchSeconds)
-        val points = if (grid == Grid.Downbeat) deck.profile.downbeats else deck.profile.beats
+        val realBeats = deck.profile.beats
+        val points = if (grid == Grid.Downbeat) deck.profile.downbeats else realBeats
         return points.asIterable().mapNotNull { time ->
             val start = times.binarySearch(time)
             val end = start + beats
             if (start < 0 || end !in times.indices) return@mapNotNull null
+            // Reject windows crossing synthetic 0.5 s gap anchors inserted by DspMixAnalysis.featureGrid.
+            val beatStart = realBeats.binarySearch(time)
+            val beatEnd = beatStart + beats
+            if (beatStart < 0 || beatEnd !in realBeats.indices || abs(realBeats[beatEnd] - times[end]) > 1e-4) {
+                return@mapNotNull null
+            }
             val audible = if (outgoing) times[end] in earliestEnd..(last + 0.15)
                 else time in (first - 0.25)..latestStart
             if (audible && time >= first - 0.25) Span(start, end, time) else null
@@ -326,7 +333,8 @@ internal object SpotifyMixPlanning {
         )
     }
 
-    data class Track(val index: Int, val bpm: Double, val reliable: Boolean, val key: String?, val timbre: DoubleArray?)
+    data class Track(val index: Int, val bpm: Double, val reliable: Boolean, val key: String?, val timbre: DoubleArray?) :
+        PlaylistTrackSummary
 
     fun sequenceTrack(index: Int, profile: DspProfile, features: DspMixFeatures?) =
         Track(index, profile.bpm, profile.bpmConfidence >= 0.35, profile.camelot, features?.timbreMean())

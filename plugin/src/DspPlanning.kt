@@ -36,7 +36,7 @@ internal object DspPlanning {
         val level: DoubleArray,
         val bass: DoubleArray
     )
-    private data class SequenceTrack(
+    data class SequenceTrack(
         val bpm: Double,
         val reliable: Boolean,
         val camelot: String?,
@@ -44,7 +44,7 @@ internal object DspPlanning {
         val outroDb: Double,
         val introBass: Double,
         val outroBass: Double
-    )
+    ) : PlaylistTrackSummary
     private data class Edge(val cost: Double, val from: Int, val to: Int)
     private data class Chain(val indices: List<Int>, val cost: Double)
 
@@ -158,8 +158,10 @@ internal object DspPlanning {
         return DspRecommendation(plan, reasons)
     }
 
-    fun sequence(profiles: List<DspProfile?>, anchorFirst: Boolean = false): PlaylistSequenceResult {
-        val tracks = profiles.map { it?.let(::sequenceTrack) }
+    fun sequence(profiles: List<DspProfile?>, anchorFirst: Boolean = false): PlaylistSequenceResult =
+        sequenceSummaries(profiles.map { it?.let(::sequenceTrack) }, anchorFirst)
+
+    fun sequenceSummaries(tracks: List<SequenceTrack?>, anchorFirst: Boolean): PlaylistSequenceResult {
         val anchor = 0.takeIf { anchorFirst && tracks.isNotEmpty() }
         val tempos = tracks.indices.filter { tracks[it]?.reliable == true }
             .sortedWith(compareBy({ requireNotNull(tracks[it]).bpm }, { it }))
@@ -338,7 +340,7 @@ internal object DspPlanning {
     private fun entry(track: DspProfile): Entry {
         val grid = track.downbeats.takeIf { it.isNotEmpty() } ?: track.beats
         val levels = track.lufs2s
-        val bar = 240.0 / track.bpm
+        val bar = 240.0 / (track.introBpm ?: track.bpm)
         val introEnd = minOf(12.0 * bar, 45.0, track.duration)
         val audible = maxOf(-42.0, track.lufs - 26.0)
         val cue = milliseconds(grid.asSequence().takeWhile { it <= introEnd }.firstOrNull {
@@ -381,7 +383,7 @@ internal object DspPlanning {
         return Outro(body, fade)
     }
 
-    private fun sequenceTrack(track: DspProfile): SequenceTrack {
+    fun sequenceTrack(track: DspProfile): SequenceTrack {
         val entry = entry(track)
         val outro = outro(track)
         val introStart = maxOf(entry.cue, (entry.mainSection ?: entry.cue) - 4.0)
