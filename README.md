@@ -11,7 +11,7 @@
 ![Host](https://img.shields.io/badge/Salt%20Player-1.19.3%2B-0284C7?style=flat-square)
 [![License](https://img.shields.io/badge/License-MIT-0F766E?style=flat-square)](LICENSE)
 
-[**下载安装包（.spmod）**](https://github.com/Jethuit/SPW-AutoMix/releases) · [v0.4.0 更新说明](docs/releases/v0.4.0.md) · [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)
+[**下载安装包（.spmod）**](https://github.com/Jethuit/SPW-AutoMix/releases) · [v0.5.0 更新说明](docs/releases/v0.5.0.md) · [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)
 
 </div>
 
@@ -27,15 +27,16 @@
 
 ## 核心特性
 
-- **双规划算法（J算法 / G算法）**：默认使用原版 **J算法**，可一键切换至 Spotify Mix 风格的 **G算法**（逐拍多特征分析与短时响度评估，支持 1 小节短过渡与不锁拍功率互补淡化）。
-- **双轨波形编辑器**：上下同屏呈现退出曲（A 轨）与进入曲（B 轨）的三频波形、BPM、Camelot 调性（如 `C♯m · 12A`）及小节强拍；拖动波形即可改切点，点击下方三频圆点可按浅色 / 深色主题分别自定义波形配色。
+- **双规划算法 + 可选 AI 节拍引擎**：规划层支持原版 **J算法** 与 Spotify Mix 风格的 **G算法**（逐拍多特征与短时响度评估）；分析层默认使用低开销的 **传统算法**，也可一键切换至离线内置的 **AI 算法（Beat This! `small0`）** 获取更精准的拍点、强拍与局部 Intro/Outro BPM。
+- **全实播过渡预设与实时 BASS_FX**：内置 10 套可实播过渡预设（淡化、上升、混音、起伏、融入、瞬切、渐融、涌升、余韵、无过渡），实播链路支持高通/低通、三频段均衡、节拍同步回声与 Freeverb 混响；过渡长度覆盖 1 至 16 小节。
+- **双轨波形编辑器**：上下同屏呈现退出曲（A 轨）与进入曲（B 轨）的三频波形、四角进出点时间、BPM、Camelot 调性（如 `C♯m · 12A`）及小节强拍；拖动波形即可改切点，点击下方三频圆点可按浅色 / 深色主题分别自定义波形配色。
 - **所听即所得的无缝接管**：试听自动将双轨响度匹配至 −14 LUFS；实际切歌按 **手动保存方案 → 后台自动推荐 → 原速匹配回退** 的优先级无缝接管。
-- **队列智能重排与歌单预分析**：保留已播与当前播放曲目，按 BPM、调性与衔接连贯性自动重排后续播放队列；歌单页签支持一键扫描，提前缓存曲目分析数据。
+- **队列智能重排、插队与歌单预分析**：保留已播与当前播放曲目，按 BPM、调性与衔接连贯性自动重排后续播放队列；支持一键「添加到下一首」与歌单预扫描缓存。
 - **原生 SaltUI 体验**：自动跟随 SPW 的明暗主题及亚克力、云母、壁纸材质；支持跟随播放、拖拽调序与一键定位当前曲目。
 
 ## 安装与启用
 
-> 运行环境：**Windows x64** · **Salt Player for Windows**（已在 **1.19.3** 验证）· 安装包内置 FFmpeg，**开箱即用、完全离线**。
+> 运行环境：**Windows x64** · **Salt Player for Windows**（已在 **1.19.3** 验证）· 安装包内置 FFmpeg 与 `Beat This! small0` 本地推理环境，**开箱即用、完全离线**。
 
 1. 前往 [Releases](https://github.com/Jethuit/SPW-AutoMix/releases) 下载 `SPW-AutoMix-v*.spmod`，在 SPW 的 **创意工坊** 中导入。
 2. 授予两项权限并启用插件：
@@ -55,14 +56,14 @@
 
 ### 微调与保存
 - **调整切点**：拖动上方 A 轨调整退出点，拖动下方 B 轨调整进入点；开启 **拍点磁吸** 会自动对齐小节首拍与拍点。
-- **微调参数**：可调节过渡长度（1 / 2 / 4 / 8 小节）、音量曲线、均衡器（低音交接）、滤波与效果；鼠标悬停在菜单选项上时，波形会实时预览曲线。
+- **微调参数**：可切换 10 套过渡预设，或调节过渡长度（1 / 2 / 4 / 8 / 12 / 16 小节）、音量曲线、均衡器（低音交接 / 三频段）、滤波与效果（混响 / 回声）；鼠标悬停在菜单选项上时，波形会实时预览曲线。
 - **保存与删除**：点击 **保存** 仅作用于当前定向曲对（A → B）；如需删除已保存方案，在右侧 **已保存** 页签中右键删除。
 
 ### 队列、歌单与更新
 - **智能重排**：在 **队列** 页签点击 **智能重排**，按当前所选规划算法（J算法 / G算法）优化后续曲目顺序。
 - **仅扫描**：在 **歌单** 页签选择歌单并点击 **仅扫描**，提前写入本地分析缓存以加快浏览与编辑。
-- **快捷交互**：列表支持双击播放、拖动右侧手柄调序、单击选择相邻转场，以及点击右下角定位按钮滚回当前播放曲目。
-- **版本更新**：点击右上角 **关于** 可查看版本并管理更新检查（默认每日自动检查一次，关闭后仍可手动检查）。
+- **快捷交互**：列表支持双击播放、悬停序号一键「添加到下一首」（已保存页签支持右键添加）、拖动右侧手柄调序、单击选择相邻转场，以及点击右下角定位按钮滚回当前播放曲目。
+- **算法与版本**：右上角工具栏可切换规划算法、音频分析算法（传统 / AI）并打开「关于」管理更新检查（默认每日自动检查一次）。
 
 ## 常见问题
 
@@ -120,5 +121,5 @@ docs/                                     产品需求、技术设计与各版�
 ## 许可证
 
 - AutoMix 自有代码采用 [MIT 许可证](LICENSE)。
-- 第三方组件保留各自许可声明：[SPW Listen Stats](plugin/resources/META-INF/LICENSE-SPW-Listen-Stats) · [SPW-Lyrics](plugin/resources/META-INF/LICENSE-SPW-Lyrics) · [SaltUI](plugin/resources/META-INF/LICENSE-SaltUI) · [Material Symbols](plugin/resources/META-INF/LICENSE-Material-Symbols) · [Compose 索引工具](tools/LICENSE-RestoreComposeIndex)。
+- 第三方组件保留各自许可声明：[Beat This!](plugin/resources/META-INF/LICENSE-Beat-This) · [SPW Listen Stats](plugin/resources/META-INF/LICENSE-SPW-Listen-Stats) · [SPW-Lyrics](plugin/resources/META-INF/LICENSE-SPW-Lyrics) · [SaltUI](plugin/resources/META-INF/LICENSE-SaltUI) · [Material Symbols](plugin/resources/META-INF/LICENSE-Material-Symbols) · [Compose 索引工具](tools/LICENSE-RestoreComposeIndex)。
 - 离线包内置的 FFmpeg 以独立子进程运行，采用 LGPL v2.1 或更高版本许可：[构建配方](tools/build_ffmpeg.sh) · [上游源码](https://github.com/FFmpeg/FFmpeg/tree/946fcce07b)。
