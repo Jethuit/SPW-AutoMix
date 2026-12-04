@@ -10,6 +10,7 @@ import java.lang.reflect.Method
 internal class HostLiveSessionTargets(symbols: HostSymbols) {
     val installEffects: Method
     val updateEffects: Method
+    val updateSessionIndex: Int
     val cleanup: Method
     val bassBridgeField: Field
     val bassSetFx: Method
@@ -26,7 +27,7 @@ internal class HostLiveSessionTargets(symbols: HostSymbols) {
         val planType = symbols.named("com.xuncorp.spc.morvanium.automix.MorvaniumTransitionPlan")
 
         val install = engine.method("实播效果挂载") {
-            it.isPublic && !it.isStatic && it.symbol.returns == "Z" && it.symbol.arguments.size == 1 &&
+            !it.isStatic && it.symbol.returns == "Z" && it.symbol.arguments.size == 1 &&
                 "Failed to create Morvanium processing effect" in it.strings
         }
         val sessionOwner = install.symbol.arguments[0].removePrefix("L").removeSuffix(";")
@@ -41,9 +42,9 @@ internal class HostLiveSessionTargets(symbols: HostSymbols) {
         check(cleanupMethod.symbol.arguments[2] == streamDescriptor) { "宿主清理流参数类型不一致" }
 
         val updateMethod = engine.method("实播效果逐帧更新") {
-            it.isStatic && it.symbol.arguments == listOf(
-                "Ljava/util/List;", sessionType.descriptor, engine.descriptor, "D", "D", "D"
-            )
+            it.isStatic && it.symbol.returns == "Lkotlin/Unit;" &&
+                it.symbol.arguments.take(2).toSet() == setOf("Ljava/util/List;", sessionType.descriptor) &&
+                it.symbol.arguments.drop(2) == listOf(engine.descriptor, "D", "D", "D")
         }
 
         val setFxSymbol = install.calls.filter { it.descriptor == "(III)Ljava/lang/Object;" }
@@ -87,6 +88,7 @@ internal class HostLiveSessionTargets(symbols: HostSymbols) {
         sessionOutgoingStream = symbols.method(streamGetters[0])
         sessionIncomingStream = symbols.method(streamGetters[1])
         channelHandle = symbols.method(handleSymbol)
+        updateSessionIndex = updateMethod.symbol.arguments.indexOf(sessionType.descriptor)
     }
 }
 
@@ -113,14 +115,21 @@ internal class HostLiveFxTargets(symbols: HostSymbols) {
                     if (access and privateStatic != privateStatic || descriptor != "(D)Ljava/lang/Object;") return null
                     return object : MethodVisitor(Opcodes.ASM9) {
                         private val constants = mutableSetOf<Float>()
+                        private var returnsPointer = false
 
                         override fun visitLdcInsn(value: Any) {
                             if (value is Float) constants += value
                         }
 
+                        override fun visitMethodInsn(opcode: Int, owner: String, name: String,
+                                                     descriptor: String, isInterface: Boolean) {
+                            if (owner.startsWith("com/xuncorp/pisces/data/") &&
+                                descriptor.endsWith(")Lcom/sun/jna/Pointer;")) returnsPointer = true
+                        }
+
                         override fun visitEnd() {
-                            // This factory clamps the host's low-pass cutoff and sets its resonance.
-                            if (400f in constants && 18_000f in constants && 0.82f in constants) {
+                            // Newer hosts set the resonance in the parameter builder.
+                            if (400f in constants && 18_000f in constants && returnsPointer) {
                                 candidates += HostSymbol(engine.owner, name, descriptor)
                             }
                         }

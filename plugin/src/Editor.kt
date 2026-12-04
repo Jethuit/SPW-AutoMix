@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MyLocation
@@ -74,6 +73,7 @@ import com.moriafly.salt.ui.ButtonColors
 import com.moriafly.salt.ui.Card as SaltUiCard
 import com.moriafly.salt.ui.ControlSize
 import com.moriafly.salt.ui.ItemDivider
+import com.moriafly.salt.ui.ItemEdit
 import com.moriafly.salt.ui.SaltColors
 import com.moriafly.salt.ui.SaltConfigs
 import com.moriafly.salt.ui.SaltDynamicColors
@@ -90,6 +90,7 @@ import com.moriafly.salt.ui.popup.PopupMenu
 import com.moriafly.salt.ui.popup.PopupMenuBackdrop
 import com.moriafly.salt.ui.popup.PopupMenuDefaults
 import com.moriafly.salt.ui.popup.PopupMenuMaterial
+import com.moriafly.salt.ui.popup.PopupMenuItem
 import com.moriafly.salt.ui.screen.BasicScreenDefaults
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
 import com.xuncorp.spw.workshop.api.WorkshopApi
@@ -175,48 +176,56 @@ internal val LocalSkin = staticCompositionLocalOf<Skin> { error("Missing SPW the
 
 internal class HostSkin(symbols: HostSymbols) {
     private val theme = symbols.named("com.moriafly.salt.ui.SaltTheme")
+    private val nativeTheme = if (theme.owner == "com/moriafly/salt/ui/SaltTheme") {
+        symbols.resolve(theme).getField("INSTANCE").get(null)
+    } else null
     private val configType = symbols.named("com.moriafly.salt.ui.SaltConfigs")
     private val colorType = symbols.named("com.moriafly.salt.ui.SaltColors")
     private val styleType = symbols.named("com.moriafly.salt.ui.SaltTextStyles")
     private val shapeType = symbols.named("com.moriafly.salt.ui.SaltShapes")
 
-    private fun accessor(symbols: HostSymbols, type: HostType) = symbols.method(theme.method("主题 CompositionLocal") {
-        it.isStatic && it.symbol.descriptor == "(Landroidx/compose/runtime/Composer;)${type.descriptor}" &&
-            it.calls.any { call -> call.owner == "androidx/compose/runtime/Composer" && call.name == "consume" }
+    private fun accessor(symbols: HostSymbols, type: HostType, name: String) = symbols.method(theme.method("主题 CompositionLocal") {
+        if (nativeTheme != null) {
+            it.isPublic && !it.isStatic && it.symbol.name == name &&
+                it.symbol.descriptor == "(Landroidx/compose/runtime/Composer;I)${type.descriptor}"
+        } else {
+            it.isStatic && it.symbol.descriptor == "(Landroidx/compose/runtime/Composer;)${type.descriptor}" &&
+                it.calls.any { call -> call.owner == "androidx/compose/runtime/Composer" && call.name == "consume" }
+        }
     }.symbol)
 
-    private fun getter(symbols: HostSymbols, type: HostType, field: HostSymbol, result: String) =
-        symbols.method(type.method("主题属性读取") {
-            it.isPublic && !it.isStatic && it.symbol.descriptor == "()$result" && it.reads == listOf(field)
-        }.symbol)
+    private fun getters(symbols: HostSymbols, type: HostType, result: String, vararg names: String): List<java.lang.reflect.Method> {
+        val fields = if (nativeTheme == null) type.constructorProperties(*names) else emptyMap()
+        return names.map { name ->
+            val getter = "get" + name.replaceFirstChar { it.uppercaseChar() }
+            symbols.method(type.method("主题属性读取 $name") {
+                it.isPublic && !it.isStatic && it.symbol.descriptor == "()$result" &&
+                    if (nativeTheme != null) it.symbol.name == getter || it.symbol.name.startsWith("$getter-")
+                    else it.reads == listOf(fields.getValue(name))
+            }.symbol)
+        }
+    }
 
-    private val configs = accessor(symbols, configType)
-    private val colors = accessor(symbols, colorType)
-    private val styles = accessor(symbols, styleType)
-    private val shapes = accessor(symbols, shapeType)
+    private val configs = accessor(symbols, configType, "getConfigs")
+    private val colors = accessor(symbols, colorType, "getColors")
+    private val styles = accessor(symbols, styleType, "getTextStyles")
+    private val shapes = accessor(symbols, shapeType, "getShapes")
     private val isDarkFlag = symbols.method(configType.method("深色主题") {
         it.isPublic && !it.isStatic && it.symbol.descriptor == "()Z" && "isDarkTheme" in configType.original
     }.symbol)
-    private val palette = colorType.constructorProperties("highlight", "text", "subText", "background", "subBackground",
-        "popup", "stroke", "onHighlight", "success", "warning", "error").let { fields ->
-        listOf("highlight", "text", "subText", "background", "subBackground", "stroke", "onHighlight", "popup",
-            "success", "warning", "error")
-            .map { getter(symbols, colorType, fields.getValue(it), "J") }
-    }
-    private val fonts = styleType.constructorProperties("main", "sub", "paragraph", "largeTitle").let { fields ->
-        listOf("main", "sub", "paragraph", "largeTitle")
-            .map { getter(symbols, styleType, fields.getValue(it), "Landroidx/compose/ui/text/TextStyle;") }
-    }
-    private val shapeGetters = shapeType.constructorProperties("small", "medium", "large").let { fields ->
-        listOf("small", "medium", "large")
-            .map { getter(symbols, shapeType, fields.getValue(it), "Landroidx/compose/ui/graphics/Shape;") }
-    }
+    private val palette = getters(symbols, colorType, "J", "highlight", "text", "subText", "background", "subBackground",
+        "popup", "stroke", "onHighlight", "success", "warning", "error")
+    private val fonts = getters(symbols, styleType, "Landroidx/compose/ui/text/TextStyle;", "main", "sub", "paragraph", "largeTitle")
+    private val shapeGetters = getters(symbols, shapeType, "Landroidx/compose/ui/graphics/Shape;", "small", "medium", "large")
+
+    private fun themeValue(target: java.lang.reflect.Method, composer: Composer): Any =
+        if (nativeTheme == null) target.invoke(null, composer) else target.invoke(nativeTheme, composer, 0)
 
     fun read(composer: Composer): Skin {
-        val cfg = configs.invoke(null, composer)
-        val c = colors.invoke(null, composer)
-        val s = styles.invoke(null, composer)
-        val sh = shapes.invoke(null, composer)
+        val cfg = themeValue(configs, composer)
+        val c = themeValue(colors, composer)
+        val s = themeValue(styles, composer)
+        val sh = themeValue(shapes, composer)
         val p = palette.map { Color((it.invoke(c) as Long).toULong()) }
         val isDark = runCatching { isDarkFlag.invoke(cfg) as Boolean }.getOrElse {
             (p[4].red * 0.299f + p[4].green * 0.587f + p[4].blue * 0.114f) < 0.45f
@@ -243,12 +252,12 @@ internal class HostSkin(symbols: HostSymbols) {
             background = controlBg,
             surface = cardBg,
             line = strokeCol,
-            onAccent = p[6],
+            onAccent = p[7],
             main = mainStyle,
             sub = subStyle,
             cardShape = cardShape,
             pageBackground = pageBg,
-            popup = p[7],
+            popup = p[5],
             success = p[8],
             warning = p[9],
             error = p[10],
@@ -446,7 +455,7 @@ private fun Label(text: String, small: Boolean = false, color: Color? = null) {
 }
 
 @Composable
-private fun Chip(
+internal fun Chip(
     text: String,
     selected: Boolean = false,
     enabled: Boolean = true,
@@ -667,27 +676,14 @@ private fun InlinePicker(
     choose: (MediaItem) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val s = LocalSkin.current
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Label(current?.let { "$label · ${it.title} · ${it.artist}" } ?: "$label · 请选择", small = true)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
-                .background(s.surface)
-                .border(0.5.dp, s.line, RoundedCornerShape(6.dp))
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-        ) {
-            if (query.isBlank()) Label("输入歌名或歌手筛选…", small = true)
-            BasicTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "搜索$label" },
-                singleLine = true,
-                textStyle = s.sub.copy(color = s.text),
-                cursorBrush = SolidColor(s.accent)
-            )
-        }
+        ItemEdit(
+            text = query,
+            onChange = { query = it.filterNot { char -> char == '\n' || char == '\r' } },
+            hint = "输入歌名或歌手筛选…",
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "搜索$label" }
+        )
         val matches = remember(query, tracks) {
             tracks.asSequence()
                 .filter { query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true) }
@@ -721,8 +717,8 @@ private val playlistScrollbarInset = 8.dp
 private val playlistScrollbarWidth = 7.dp
 private val playlistEndPadding = playlistScrollbarInset + playlistScrollbarWidth + 6.dp
 private val playlistRowPadding = 8.dp
-private val playlistHandleWidth = 16.dp
-private val playlistHandleHeight = 24.dp
+private val playlistHandleWidth = 32.dp
+private val playlistHandleHeight = 44.dp
 private val playlistLocateButtonSize = 34.dp
 private val playlistLocateBottomInset = 12.dp
 private val playlistHeaderActionWidth = 74.dp
@@ -730,6 +726,7 @@ private val playlistHeaderActionWidth = 74.dp
 private class PlaylistReorder(
     val tracks: List<MediaItem>,
     val keys: List<String>,
+    val shuffled: Boolean = false,
     val move: (Int, Int, onRejected: () -> Unit) -> Unit
 )
 
@@ -816,11 +813,11 @@ private fun PlaylistScrollArea(
             }
         }
     }
-    Box(modifier.clipToBounds().pointerInput(state, reorder?.keys, layoutDirection, playerBarHeight) {
+    Box(modifier.clipToBounds().pointerInput(state, reorder?.keys, reorder?.shuffled, layoutDirection, playerBarHeight) {
         val stride = (playlistTrackHeight.roundToPx() + playlistTransitionHeight.roundToPx()).toFloat()
         val rowHeight = playlistTrackHeight.roundToPx().toFloat()
-        val handleInset = (playlistEndPadding.roundToPx() + playlistRowPadding.roundToPx()).toFloat()
-        val handleRange = handleInset..(handleInset + playlistHandleWidth.roundToPx())
+        val rowEndInset = playlistEndPadding.roundToPx().toFloat()
+        val handleRange = rowEndInset..(rowEndInset + playlistRowPadding.roundToPx() + playlistHandleWidth.roundToPx())
         val handleHalfHeight = playlistHandleHeight.roundToPx() / 2f
         awaitPointerEventScope {
             while (true) {
@@ -855,7 +852,7 @@ private fun PlaylistScrollArea(
                             val released = drag.position?.takeIf { it.origin === picked }?.copy(y = y) ?: break
                             val target = released.target(stride, source.keys.size)
                             drag.position = null
-                            val latest = currentReorder?.takeIf { it.keys == source.keys }
+                            val latest = currentReorder?.takeIf { it.keys == source.keys && it.shuffled == source.shuffled }
                             if (latest != null && target != index) {
                                 val expected = source.keys.toMutableList().apply { add(target, removeAt(index)) }
                                 val drop = PlaylistDrop(released, source.keys, expected,
@@ -907,6 +904,7 @@ private fun PlaylistScrollArea(
         }
         drag.displayPosition(rowKeys)?.let { position ->
             val shape = RoundedCornerShape(10.dp)
+            val fill = dragRowBackground(position).compositeOver(skin.popupBackground())
             Row(
                 Modifier.fillMaxWidth().offset {
                     val height = playlistDragViewportHeight(state.layoutInfo.viewportSize.height, playerBarHeight)
@@ -916,8 +914,8 @@ private fun PlaylistScrollArea(
                     .graphicsLayer {
                         shadowElevation = 8.dp.toPx()
                         this.shape = shape
-                        clip = false
-                    }.background(dragRowBackground(position), shape).border(1.dp, skin.accent, shape)
+                        clip = true
+                    }.background(fill).border(1.dp, skin.accent, shape)
                     .padding(horizontal = playlistRowPadding, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1035,9 +1033,9 @@ private fun RowScope.PlaylistTrackRowContent(
         Box(
             Modifier.size(playlistHandleWidth, playlistHandleHeight)
                 .semantics { contentDescription = "拖动调整歌曲位置" },
-            contentAlignment = Alignment.Center
+            contentAlignment = Alignment.CenterEnd
         ) {
-            Canvas(Modifier.size(12.dp, 10.dp)) {
+            Canvas(Modifier.padding(end = 2.dp).size(12.dp, 10.dp)) {
                 val color = skin.muted.copy(alpha = when {
                     !handleEnabled -> 0.34f
                     handleEmphasized -> 0.88f
@@ -2058,7 +2056,6 @@ private fun <T> HeaderAlgorithmMenuButton(
     selected: T,
     onSelect: (T) -> Unit
 ) {
-    val skin = LocalSkin.current
     val colors = SaltTheme.colors
     val closing = LocalAutoMixPageClosing.current
     val density = LocalDensity.current
@@ -2106,58 +2103,15 @@ private fun <T> HeaderAlgorithmMenuButton(
                         maxLines = 1
                     )
                     for (option in options) {
-                        val isSelected = option.value == selected
-                        var hovered by remember(option.value) { mutableStateOf(false) }
-                        val itemShape = RoundedCornerShape(7.dp)
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(itemShape)
-                                .onPointerEvent(PointerEventType.Enter) { hovered = true }
-                                .onPointerEvent(PointerEventType.Exit) { hovered = false }
-                                .background(
-                                    when {
-                                        hovered -> skin.hover
-                                        isSelected -> skin.accent.copy(alpha = if (skin.isDark) 0.16f else 0.10f)
-                                        else -> Color.Transparent
-                                    }
-                                )
-                                .clickable(role = Role.RadioButton) {
-                                    expanded = false
-                                    onSelect(option.value)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                BasicText(
-                                    option.title,
-                                    style = SaltTheme.textStyles.sub.copy(
-                                        color = if (isSelected) skin.accent else colors.text,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                                    ),
-                                    maxLines = 1
-                                )
-                                BasicText(
-                                    option.subtitle,
-                                    style = SaltTheme.textStyles.sub.copy(color = colors.subText, fontSize = 11.sp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (isSelected) {
-                                Canvas(Modifier.size(14.dp)) {
-                                    val stroke = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                    val p = Path().apply {
-                                        moveTo(size.width * 0.18f, size.height * 0.52f)
-                                        lineTo(size.width * 0.42f, size.height * 0.76f)
-                                        lineTo(size.width * 0.84f, size.height * 0.26f)
-                                    }
-                                    drawPath(p, skin.accent, style = stroke)
-                                }
-                            }
-                        }
+                        PopupMenuItem(
+                            onClick = {
+                                expanded = false
+                                onSelect(option.value)
+                            },
+                            selected = option.value == selected,
+                            text = option.title,
+                            sub = option.subtitle
+                        )
                     }
                 }
             }
@@ -2525,13 +2479,13 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             }
             val from = queueEntries[fromIdx]
             val to = queueEntries[toIdx]
-            val order = queue.order
+            val snapshot = queue
             movingQueue = true
             queueNote = "正在同步队列顺序…"
             scope.launch {
                 var confirmed = false
                 try {
-                    confirmed = bridge.moveQueueItem(order, from, to)
+                    confirmed = bridge.moveQueueItem(snapshot, from, to)
                     if (confirmed) bridge.rescheduleAutomix()
                     queueNote = if (confirmed) "已同步 SPW 播放队列顺序" else "队列顺序未确认，请刷新后重试"
                 } catch (e: Exception) {
@@ -2681,12 +2635,11 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             }
         }
 
-        fun queueNextTracks(tracks: List<MediaItem>, label: String) {
+        fun queueNextTracks(tracks: List<MediaItem>) {
             val bridge = plugin.bridge ?: return
             if (tracks.isEmpty()) return
             try {
                 bridge.addTracksToPlayNext(tracks)
-                WorkshopApi.ui.toast("已添加到下一首 · $label", WorkshopApi.Ui.ToastType.Success)
             } catch (e: Exception) {
                 val reason = e.cause?.message ?: e.message ?: "宿主队列接口不可用"
                 WorkshopApi.ui.toast("添加到下一首失败 · $reason", WorkshopApi.Ui.ToastType.Error)
@@ -2699,11 +2652,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             movingQueue = true
             scope.launch {
                 try {
-                    val moved = bridge.moveQueueTrackToNext(entry)
-                    if (moved) {
-                        val verb = if (queue.shuffled) "已添加到下一首" else "已置为下一首"
-                        WorkshopApi.ui.toast("$verb · ${entry.item.title}", WorkshopApi.Ui.ToastType.Success)
-                    } else {
+                    if (!bridge.moveQueueTrackToNext(entry)) {
                         WorkshopApi.ui.toast("无法调整下一首，请刷新队列后重试", WorkshopApi.Ui.ToastType.Warning)
                     }
                 } catch (e: Exception) {
@@ -3136,13 +3085,14 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                 val rowDrag = remember(playlistScroll) { PlaylistRowDrag() }
                 val queueKeys = remember(queueEntries) { queueEntries.map { it.queueId.toString() } }
                 val playlistKeys = remember(activePlaylist) { activePlaylist?.tracks?.map { it.rowKey }.orEmpty() }
-                val canMoveQueue = !queue.shuffled && !movingQueue && !refreshing && !scanningQueue
+                val canReorderQueue = if (queue.shuffled) host?.canReorderShuffledQueue == true else host?.canReorderQueue == true
+                val canMoveQueue = canReorderQueue && !movingQueue && !refreshing && !scanningQueue
                 val canReorderPlaylist = activePlaylist?.let {
                     host?.canReorderPlaylists == true && it.tracks.size == it.members.size
                 } == true
                 val canMovePlaylist = !movingPlaylist && !refreshing && scanJob == null
                 val reorder = when {
-                    playlistTab == "queue" && canMoveQueue -> PlaylistReorder(queueTracks, queueKeys, ::handleMoveQueue)
+                    playlistTab == "queue" && canMoveQueue -> PlaylistReorder(queueTracks, queueKeys, queue.shuffled, ::handleMoveQueue)
                     playlistTab == "playlists" && activePlaylist != null && canReorderPlaylist && canMovePlaylist ->
                         PlaylistReorder(activePlaylistItems, playlistKeys) { from, to, onRejected ->
                             handleMovePlaylist(activePlaylist.id, from, to, onRejected)
@@ -3158,7 +3108,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                     when (playlistTab) {
                         "queue" -> {
                             val notes = listOfNotNull(
-                                "随机播放顺序 · 关闭随机播放后可调序".takeIf { queue.shuffled },
+                                "随机播放顺序 · 关闭随机播放后可调序".takeIf { queue.shuffled && !canReorderQueue },
                                 queueNote.takeIf { it.isNotBlank() }
                             )
                             item("queue-header") {
@@ -3174,7 +3124,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                 drag = rowDrag,
                                 rowNumbers = queueEntries.map { it.displayIndex + 1 },
                                 currentTrackIndex = curQueueIdx,
-                                canReorder = !queue.shuffled,
+                                canReorder = canReorderQueue,
                                 moveEnabled = canMoveQueue,
                                 isAdjacent = { i -> queueEntries[i].displayIndex + 1 == queueEntries[i + 1].displayIndex },
                                 wrapAround = hasQueueWrap,
@@ -3209,7 +3159,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                     queueNextLabel = "添加到下一首",
                                     onQueueNext = if (host?.canQueueNext == true) { index ->
                                         val item = activePlaylistItems[index]
-                                        queueNextTracks(listOf(item), item.title)
+                                        queueNextTracks(listOf(item))
                                     } else null
                                 )
                             }
@@ -3233,9 +3183,9 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                                     if (host?.canQueueNext == true) {
                                                         add(ContextMenuItem("添加到下一首") {
                                                             if (currentPlayingId == sA.id) {
-                                                                queueNextTracks(listOf(sB), sB.title)
+                                                                queueNextTracks(listOf(sB))
                                                             } else {
-                                                                queueNextTracks(listOf(sA, sB), "${sA.title} → ${sB.title}")
+                                                                queueNextTracks(listOf(sA, sB))
                                                             }
                                                         })
                                                     }

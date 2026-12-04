@@ -51,6 +51,12 @@ public final class ShadeSaltUi {
         boolean isTrimMem = "dev/chrisbanes/haze/TrimMemoryCallbackKt".equals(originalInternalName);
         ClassWriter writer = new ClassWriter((isHazeNode || isTrimMem) ? ClassWriter.COMPUTE_MAXS : 0);
         ClassVisitor visitor = new ClassRemapper(writer, remapper);
+        if ("com/moriafly/salt/ui/gestures/DefaultFlingBehavior".equals(originalInternalName)) {
+            visitor = patchFlingDurationScale(visitor);
+        }
+        if ("com/moriafly/salt/ui/lazy/layout/LazyLayoutItemReusePolicy".equals(originalInternalName)) {
+            visitor = patchLazySlotRetention(visitor, originalInternalName);
+        }
         if (isHazeNode) {
             visitor = patchHazeEffectNode(visitor);
         } else if (isTrimMem) {
@@ -58,6 +64,61 @@ public final class ShadeSaltUi {
         }
         reader.accept(visitor, 0);
         return writer.toByteArray();
+    }
+
+    /** Compose 1.13 moved the internal default used by SaltUI's fling constructor. */
+    private static ClassVisitor patchFlingDurationScale(ClassVisitor downstream) {
+        return new ClassVisitor(Opcodes.ASM9, downstream) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exceptions) {
+                return new MethodVisitor(Opcodes.ASM9, super.visitMethod(access, name, desc, sig, exceptions)) {
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isIface) {
+                        if (opcode == Opcodes.INVOKESTATIC && owner.equals("androidx/compose/foundation/gestures/ScrollableKt")
+                                && name.equals("getDefaultScrollMotionDurationScale")
+                                && descriptor.equals("()Landroidx/compose/ui/MotionDurationScale;")) {
+                            String scale = "automix/SaltScrollMotionDurationScale";
+                            super.visitFieldInsn(Opcodes.GETSTATIC, scale, "INSTANCE", "L" + scale + ";");
+                        } else {
+                            super.visitMethodInsn(opcode, owner, name, descriptor, isIface);
+                        }
+                    }
+                };
+            }
+        };
+    }
+
+    /** Retain seven slots per type using the host's Collection API across the relocation boundary. */
+    private static ClassVisitor patchLazySlotRetention(ClassVisitor downstream, String owner) {
+        return new ClassVisitor(Opcodes.ASM9, downstream) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String desc, String sig, String[] exceptions) {
+                MethodVisitor method = super.visitMethod(access, name, desc, sig, exceptions);
+                if (!name.equals("getSlotsToRetain") ||
+                        !desc.equals("(Landroidx/compose/ui/layout/SubcomposeSlotReusePolicy$SlotIdsSet;)V")) {
+                    return method;
+                }
+                String factory = "com/moriafly/salt/ui/lazy/layout/LazyLayoutItemContentFactory";
+                String argument = "(Ljava/lang/Object;)Ljava/lang/Object;";
+                Handle metafactory = new Handle(Opcodes.H_INVOKESTATIC, "java/lang/invoke/LambdaMetafactory", "metafactory",
+                    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;" +
+                    "Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)" +
+                    "Ljava/lang/invoke/CallSite;", false);
+                method.visitCode();
+                method.visitVarInsn(Opcodes.ALOAD, 1);
+                method.visitVarInsn(Opcodes.ALOAD, 0);
+                method.visitFieldInsn(Opcodes.GETFIELD, owner, "factory", "L" + factory + ";");
+                method.visitInvokeDynamicInsn("invoke", "(L" + factory + ";)Lkotlin/jvm/functions/Function1;", metafactory,
+                    Type.getMethodType(argument), new Handle(Opcodes.H_INVOKEVIRTUAL, factory, "getContentType", argument, false),
+                    Type.getMethodType(argument));
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "automix/HostComposeCompat", "retainSaltUiSlots",
+                    "(Ljava/util/Collection;Lkotlin/jvm/functions/Function1;)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                method.visitMaxs(2, 2);
+                method.visitEnd();
+                return null;
+            }
+        };
     }
 
     /**

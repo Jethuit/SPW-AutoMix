@@ -33,6 +33,8 @@ public final class RestoreComposeIndex {
             "androidx/compose/material/IconKt.class",
             "androidx/compose/material/icons/outlined/MyLocationKt.class",
             "androidx/compose/ui/platform/CompositionLocalsKt.class",
+            "androidx/compose/ui/text/font/FontFamilyKt.class",
+            "androidx/compose/ui/text/platform/PlatformFont_skikoKt.class",
             "androidx/compose/ui/graphics/GraphicsLayerModifierKt.class",
             "androidx/compose/ui/ZIndexModifierKt.class",
             "androidx/compose/animation/core/AnimatableKt.class",

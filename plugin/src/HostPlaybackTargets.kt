@@ -2,6 +2,11 @@ package automix
 
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 
 private const val MORVANIUM = "com.xuncorp.spc.morvanium.automix.Morvanium"
 private const val STRING = "Ljava/lang/String;"
@@ -37,16 +42,20 @@ internal class HostMixTargets(symbols: HostSymbols) {
     private val relationshipType = symbols.named(MORVANIUM + "TrackRelationship")
 
     private val plannerType = symbols.named(MORVANIUM + "ArrangedTransitionPlanner")
-    val planner = symbols.method(plannerType.method("过渡规划") {
+    private val plannerSymbol = plannerType.method("过渡规划") {
         it.isPublic && !it.isStatic && it.symbol.arguments == listOf(analyzedType.descriptor, analyzedType.descriptor,
             capabilitiesType.descriptor, "J", processingType.descriptor, relationshipType.descriptor) &&
             it.symbol.returns == arrangedType.descriptor
-    }.symbol.also { target ->
-        check(symbols.methods.any { method ->
-            method.symbol.owner.startsWith("com/xuncorp/pisces/") && target in method.calls &&
-                method.calls.any { it.name == "onPeekNext" }
-        }) { "未发现 Pisces 的过渡规划调用点" }
-    })
+    }.symbol
+
+    // The scheduling coroutine itself may be relocated by the host's obfuscator.
+    val schedule = symbols.methods.filter { method ->
+        plannerSymbol in method.calls && method.calls.any {
+            it.owner.startsWith("com/xuncorp/pisces/") && it.name == "onPeekNext" &&
+                it.descriptor == "($CONTINUATION)$OBJECT"
+        }
+    }.uniqueHost("Pisces 的过渡规划调用点")
+    val planner = symbols.method(plannerSymbol)
 
     val profile = symbols.dataField(analyzedType, "trackProfile", profileType.descriptor)
     val trackId = symbols.dataField(profileType, "trackId", STRING)
@@ -114,7 +123,8 @@ internal class HostMixTargets(symbols: HostSymbols) {
 }
 
 internal class HostQueueTargets(symbols: HostSymbols) {
-    private val controllerClass = symbols.resolve(symbols.named(PLAYBACK_CONTROLLER))
+    private val controller = symbols.named(PLAYBACK_CONTROLLER)
+    private val controllerClass = symbols.resolve(controller)
     private val instance = controllerClass.getField("INSTANCE")
     private val observe = controllerClass.getMethod("getPlaybackQueueState").also {
         check(StateFlow::class.java.isAssignableFrom(it.returnType)) { "播放队列不再是 StateFlow" }
@@ -140,10 +150,16 @@ internal class HostQueueTargets(symbols: HostSymbols) {
     val mediaTitle = mediaField(symbols, "title")
     val mediaArtist = mediaField(symbols, "artist")
     val mediaPath = mediaField(symbols, "path")
+    private val shuffledMove = runCatching { HostShuffledQueueMove(symbols, controller, queueItemId) }.getOrNull()
+    val canMoveShuffled: Boolean get() = shuffledMove != null
 
     fun states(): StateFlow<*> = observe.invoke(instance.get(null)) as StateFlow<*>
     fun move(from: Int, to: Int) { move.invoke(instance.get(null), from, to) }
-    fun order(state: Any): List<Int> = (normalQueue.get(state) as List<*>).map(queueItemId::getInt)
+    fun order(state: Any, shuffled: Boolean = false): List<Int> =
+        ((if (shuffled) randomQueue else normalQueue).get(state) as List<*>).map(queueItemId::getInt)
+    fun index(state: Any, shuffled: Boolean): Int = (if (shuffled) randomIndex else normalIndex).getInt(state)
+    suspend fun moveShuffled(state: Any, id: Int, before: Int?): Boolean =
+        shuffledMove?.move(state, id, before) == true
 
     fun isShuffled(state: Any) = (queueMode.get(state) as Enum<*>).name == "Random"
 
@@ -154,6 +170,57 @@ internal class HostQueueTargets(symbols: HostSymbols) {
         val media = items.getOrNull(index)?.let(queueMedia::get) ?: return null
         return index.takeIf { mediaId.get(media) == entry.sourceId && mediaPath.get(media) == entry.sourcePath }
             ?.let { it to shuffled }
+    }
+}
+
+internal class HostShuffledQueueMove(symbols: HostSymbols, controller: HostType, private val itemId: java.lang.reflect.Field) {
+    private val queue = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueue")
+    private val moveBefore = symbols.method(queue.method("随机队列按 ID 调序") { method ->
+        method.isPublic && !method.isStatic &&
+            method.symbol.descriptor == "($OBJECT${OBJECT}Lkotlin/jvm/functions/Function1;$CONTINUATION)$OBJECT" &&
+            method.calls.any { it.owner == "kotlinx/coroutines/sync/Mutex" && it.name == "lock" } &&
+            method.calls.any { it.owner == queue.owner && it.descriptor == "(IIZ)V" }
+    }.symbol)
+    private val queueStates = symbols.method(queue.method("随机队列原生状态") {
+        it.isPublic && !it.isStatic && it.symbol.descriptor == "()Lkotlinx/coroutines/flow/StateFlow;"
+    }.symbol)
+    private val serviceType = symbols.named("com.xuncorp.voxzen.service.PlaybackService")
+    private val service = symbols.field(controller.field("播放服务") { field, _ -> field.descriptor == serviceType.descriptor })
+    private val playbackQueue = symbols.field(serviceType.field("原生播放队列") { field, _ -> field.descriptor == queue.descriptor })
+    private val queueMutex = symbols.field(serviceType.field("播放队列操作锁") { field, _ ->
+        field.name == "playbackQueueMutex" && field.descriptor == "Lkotlinx/coroutines/sync/Mutex;"
+    })
+    private val remoteCompanion = Class.forName("com.xuncorp.voxzen.service.realtime.DesktopLivePlayback", false,
+        moveBefore.declaringClass.classLoader).getField("Companion")
+    private val remoteSession = remoteCompanion.type.getMethod("getCurrent")
+
+    suspend fun move(state: Any, id: Int, before: Int?): Boolean {
+        val playbackService = service.get(null) ?: return false
+        val nativeQueue = playbackQueue.get(playbackService) ?: return false
+        val mutex = queueMutex.get(playbackService) as Mutex
+        mutex.lock()
+        try {
+            return moveBefore(nativeQueue, state, id, before) { remoteSession.invoke(remoteCompanion.get(null)) == null }
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    suspend fun moveBefore(nativeQueue: Any, state: Any, id: Int, before: Int?, localPlayback: () -> Boolean): Boolean {
+        val states = queueStates.invoke(nativeQueue) as StateFlow<*>
+        var matches: Boolean? = null
+        // The native method evaluates the key function under its queue mutex.
+        val keyOf: (Any) -> Int? = { item ->
+            val valid = matches ?: (states.value === state && localPlayback()).also { matches = it }
+            if (valid) itemId.getInt(item) else null
+        }
+        return suspendCoroutineUninterceptedOrReturn { continuation: Continuation<Boolean> ->
+            try {
+                moveBefore.invoke(nativeQueue, id, before, keyOf, continuation)
+            } catch (failure: java.lang.reflect.InvocationTargetException) {
+                throw failure.targetException
+            }
+        }
     }
 }
 
@@ -171,6 +238,7 @@ internal class HostTrackPlayback(symbols: HostSymbols) {
     }
     private val afterCurrent = addToPlayNext?.parameterTypes?.get(0)?.enumConstants
         ?.firstOrNull { (it as? Enum<*>)?.name == "AfterCurrent" }
+    val queueNotifications = runCatching { HostQueueNotifications(symbols, checkNotNull(addToPlayNext)) }.getOrNull()
     val canQueueNext: Boolean get() = addToPlayNext != null && afterCurrent != null
 
     init {
@@ -198,7 +266,13 @@ internal class HostTrackPlayback(symbols: HostSymbols) {
         val items = tracks.map { media.newInstance(it.id, it.title, it.artist, it.album, it.albumArtist, it.path) }
         val array = java.lang.reflect.Array.newInstance(method.parameterTypes[1].componentType, items.size)
         items.forEachIndexed { idx, item -> java.lang.reflect.Array.set(array, idx, item) }
-        method.invoke(instance.get(null), position, array)
+        val tracked = queueNotifications?.track(items.first())
+        try {
+            method.invoke(instance.get(null), position, array)
+        } catch (failure: Throwable) {
+            tracked?.close()
+            throw failure
+        }
     }
 }
 
@@ -235,7 +309,7 @@ internal class HostPlaylistTargets(symbols: HostSymbols) {
     fun repository(): Any? = repositoryGetter?.let { (getter, field) -> getter.invoke(field?.get(null)) }
 }
 
-internal class HostRescheduleTargets(symbols: HostSymbols) {
+internal class HostRescheduleTargets(symbols: HostSymbols, schedule: HostMethod?) {
     private val controller = symbols.named(PLAYBACK_CONTROLLER)
     private val player = symbols.named("com.xuncorp.pisces.PiscesPlayer")
     private val bassPlayer = symbols.named("com.xuncorp.pisces.BassPiscesPlayer")
@@ -249,9 +323,9 @@ internal class HostRescheduleTargets(symbols: HostSymbols) {
     val toggleMethod = symbols.method(toggle.symbol)
     private val controllerInstance = symbols.resolve(controller).getField("INSTANCE")
     private val service = symbols.field(toggle.reads.filter { it.owner == controller.owner }.uniqueHost("播放服务"))
-    private val getPlayer = symbols.method(toggle.calls.filter {
-        it.name == "getPlayer" && it.descriptor == "()${player.descriptor}"
-    }.uniqueHost("播放器引用"))
+    private val getPlayer = service.type.getMethod("getPlayer").also {
+        check(it.returnType.descriptorString() == player.descriptor) { "播放服务的播放器类型已变化" }
+    }
     private val enabled = symbols.method(player.method("智能过渡开关状态") { getter ->
         getter.isPublic && !getter.isStatic && getter.symbol.descriptor == "()Z" && getter.reads.singleOrNull()?.let { field ->
             field.owner == player.owner && field.descriptor == "Z" && player.methods.any {
@@ -264,20 +338,32 @@ internal class HostRescheduleTargets(symbols: HostSymbols) {
             it.reads.singleOrNull()?.descriptor == mediaType.descriptor
     }.symbol)
     private val mediaId = symbols.field(mediaType.constructorProperties("id", "title", "artist", "album", "albumArtist", "path").getValue("id"))
-    private val activeAutomix = symbols.field(bassPlayer.field("活动过渡状态") { field, _ -> field.descriptor == activeType.descriptor })
-    private val preparedAutomix = symbols.field(bassPlayer.field("预备过渡状态") { field, _ -> field.descriptor == preparedType.descriptor })
+    private val automixState = if (bassPlayer.fields.keys.any { it.descriptor == activeType.descriptor }) bassPlayer
+        else symbols.named("com.xuncorp.pisces.automix.AutomixController")
+    private val automixController = if (automixState == bassPlayer) null else symbols.field(
+        bassPlayer.field("智能过渡控制器") { field, _ -> field.descriptor == automixState.descriptor }
+    )
+    private val activeAutomix = symbols.field(automixState.field("活动过渡状态") { field, _ -> field.descriptor == activeType.descriptor })
+    private val preparedAutomix = symbols.field(automixState.field("预备过渡状态") { field, _ -> field.descriptor == preparedType.descriptor })
     private val preparedOutgoing = symbols.field(preparedType.fields.keys.filter { it.descriptor == mediaType.descriptor }
         .also { check(it.size == 2) { "预备过渡曲目字段已变化" } }[0])
     private val preparedIncoming = symbols.field(preparedType.fields.keys.filter { it.descriptor == mediaType.descriptor }[1])
-    private val preparedFlags = preparedType.fields.keys.filter {
-        it.descriptor == "Ljava/util/concurrent/atomic/AtomicBoolean;"
-    }.also { check(it.size >= 2) { "预备过渡提交状态字段已变化" } }.take(2).map(symbols::field)
+    private val nativeStart = if ("nativeStartState" in preparedType.original) {
+        val atomicInteger = "java/util/concurrent/atomic/AtomicInteger"
+        val state = preparedType.methods.filter { method ->
+            method.symbol.descriptor == "()Z" &&
+                method.calls.any { it.owner == atomicInteger && it.name == "compareAndSet" }
+        }.flatMap { method ->
+            method.reads.filter { it.owner == preparedType.owner && it.descriptor == "L$atomicInteger;" }
+        }.distinct().uniqueHost("预备过渡原生启动状态")
+        symbols.field(state)
+    } else null
+    private val preparedFlags = if (nativeStart == null) {
+        preparedType.fields.keys.filter { it.descriptor == "Ljava/util/concurrent/atomic/AtomicBoolean;" }
+            .also { check(it.size >= 2) { "预备过渡提交状态字段已变化" } }.take(2).map(symbols::field)
+    } else emptyList()
     private val positionMethod = runCatching {
-        val scheduleMethod = symbols.methods.filter { method ->
-            method.symbol.owner.startsWith("com/xuncorp/pisces/") &&
-                method.calls.any { it.name == "onPeekNext" }
-        }.uniqueHost("过渡调度协程")
-        val posCall = scheduleMethod.calls.filter {
+        val posCall = checkNotNull(schedule).calls.filter {
             it.owner == player.owner && it.descriptor == "()J"
         }.distinct().uniqueHost("实时播放位置")
         symbols.method(posCall)
@@ -299,11 +385,14 @@ internal class HostRescheduleTargets(symbols: HostSymbols) {
         val actualPlayer = currentPlayer() ?: return false
         if (enabled.invoke(actualPlayer) != true) return false
         if (bassPlayerClass.isInstance(actualPlayer)) {
+            val state = if (automixController == null) actualPlayer else automixController.get(actualPlayer) ?: return false
             // Never tear down an already-audible overlap or a transition currently committing at its mixer sync.
-            if (activeAutomix.get(actualPlayer) != null) return false
-            val prepared = preparedAutomix.get(actualPlayer)
+            if (activeAutomix.get(state) != null) return false
+            val prepared = preparedAutomix.get(state)
             if (prepared != null) {
-                val started = preparedFlags.any { (it.get(prepared) as? java.util.concurrent.atomic.AtomicBoolean)?.get() == true }
+                // In the newer engine, a buffered activation can hold the state before native start.
+                val started = if (nativeStart != null) (nativeStart.get(prepared) as AtomicInteger).get() != 0
+                else preparedFlags.any { (it.get(prepared) as AtomicBoolean).get() }
                 if (started) return false
                 if (affectedKey != null) {
                     val outId = (preparedOutgoing.get(prepared)?.let(mediaId::get) as? String).orEmpty()

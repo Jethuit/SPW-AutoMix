@@ -305,16 +305,16 @@ internal data class TransitionWindow(
                     val s = skewPhase(u, pivot)
                     val b = smoothstep(s).pow(1.65)
                     val a = smoothstep(1.0 - s).pow(0.78)
-                    val energy = hypot(a, b)
-                    val scale = if (energy > 1.04) 1.04 / energy else 1.0
-                    (a * scale) to (b * scale)
+                    a to b
                 }
                 else -> {
                     val angle = smoothstep(skewPhase(u, pivot)) * PI / 2.0
                     cos(angle).pow(1.25) to sin(angle).pow(1.25)
                 }
             }
-            result += Triple(u, a.coerceIn(0.0, 1.0), b.coerceIn(0.0, 1.0))
+            // Full overlap preserves each deck's solo gain. Other fades share a unit power budget.
+            val divisor = if (plan.volume == "full-overlap") 1.0 else maxOf(1.0, hypot(a, b))
+            result += Triple(u, a / divisor, b / divisor)
         }
         result += Triple(1.0, 0.0, 1.0)
         return result

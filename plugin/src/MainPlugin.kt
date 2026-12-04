@@ -278,20 +278,26 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     }
 
     private fun preAnalyzeFollowing(state: Activation, host: HostPlayback) {
+        data class Lookahead(
+            val tracks: List<PlaybackTrack>, val mode: MixAlgorithm, val analysis: AnalysisAlgorithm,
+            val immediatePair: UpcomingTransition?
+        )
         state.scope.launch {
             combine(host.queueStates(), algorithm, analysisAlgorithm, state.morvaniumEnabled) { queue, mode, analysis, enabled ->
-                val tracks = if (mode == MixAlgorithm.Spotify && enabled != false) {
-                    host.followingTracks(queue, 3).drop(1)
-                } else emptyList()
-                tracks to analysis
-            }.distinctUntilChanged().collectLatest { (tracks, _) ->
-                // Yield the first I/O slot to the imminent pair and avoid decoding an entire queue.
-                if (tracks.isEmpty()) return@collectLatest
-                kotlinx.coroutines.delay(1500)
-                for (track in tracks) {
+                if (enabled == false) return@combine null
+                val count = if (mode == MixAlgorithm.Original) 2 else 3
+                val tracks = host.followingTracks(queue, count).drop(1)
+                if (tracks.isEmpty()) return@combine null
+                // Restart J's wait when A or B changes, even if C stays in place.
+                val immediatePair = if (mode == MixAlgorithm.Original) host.upcomingTransition(queue) else null
+                Lookahead(tracks, mode, analysis, immediatePair)
+            }.distinctUntilChanged().collectLatest { pending ->
+                if (pending == null) return@collectLatest
+                kotlinx.coroutines.delay(if (pending.mode == MixAlgorithm.Original) 5_000L else 1_500L)
+                for (track in pending.tracks) {
                     if (state.morvaniumEnabled.value == false) break
                     try {
-                        state.worker.preAnalyze(track.path, MixAlgorithm.Spotify)
+                        state.worker.preAnalyze(track.path, pending.mode)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -315,6 +321,10 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             updateStatus(state, "接入未启用 · ${failure.detail()}")
             return
         }
+
+        runCatching {
+            host.queueNotifications?.install(WorkshopApi.hookRegistrar::hookMethod)?.let(state.handles::add)
+        }.onFailure { System.err.println("AutoMix 队列提示接入失败 · ${it.detail()}") }
 
         val transition = runCatching {
             val target = host.planner
@@ -386,7 +396,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                                     if (activation !== state || call.throwable != null) return
                                     if (!host.liveThreeBand.value && !host.liveReverb.value) return
                                     val progress = (call.args.getOrNull(3) as? Double) ?: return
-                                    controller.onUpdateEffects(call.args.getOrNull(1), progress)
+                                    controller.onUpdateEffects(call.args.getOrNull(sessionTargets.updateSessionIndex), progress)
                                 }
                             }
                         )

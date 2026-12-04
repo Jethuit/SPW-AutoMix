@@ -5,7 +5,6 @@ package automix
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,10 +40,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -52,7 +47,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.moriafly.salt.ui.BasicButton
 import com.moriafly.salt.ui.ButtonColors
 import com.moriafly.salt.ui.ControlSize
-import com.moriafly.salt.ui.Switcher
+import com.moriafly.salt.ui.ItemSwitcher
 import java.awt.Desktop
 import java.net.URI
 import java.time.Instant
@@ -157,20 +152,13 @@ private fun AutoMixAboutDialog(
                 }
             }
 
-            Row(
-                Modifier.fillMaxWidth().clip(skin.smallShape).background(skin.background)
-                    .border(1.dp, skin.line, skin.smallShape)
-                    .clickable(enabled = notice.ready, role = Role.Switch) { onToggle(!notice.enabled) }
-                    .semantics { toggleableState = if (notice.enabled) ToggleableState.On else ToggleableState.Off }
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    BasicText("自动检查更新", style = skin.main.copy(color = skin.text))
-                    BasicText("每天检查一次，检查失败时不打扰", style = skin.sub.copy(color = skin.muted))
-                }
-                Switcher(state = notice.enabled)
-            }
+            ItemSwitcher(
+                state = notice.enabled,
+                onChange = onToggle,
+                text = "自动检查更新",
+                sub = "每天检查一次，检查失败时不打扰",
+                enabled = notice.ready
+            )
 
             val available = notice.available
             val status = when {

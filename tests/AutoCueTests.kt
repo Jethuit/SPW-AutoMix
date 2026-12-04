@@ -290,8 +290,10 @@ private fun fastOutKeepsTheOutgoingTrackUpLonger() {
     val powerKnots = window.gains(powerPlan)
     val duringHold = knots.single { it.first == 0.625 }
     val powerAtHold = powerKnots.minBy { abs(it.first - 0.625) }
-    check(duringHold.second == 1.0 && duringHold.third == 1.0) { "The outgoing track faded too soon: $duringHold" }
-    check(duringHold.second > powerAtHold.second + 0.15) { "The outgoing track faded too soon compared to mix-power" }
+    check(abs(duringHold.second * duringHold.second - 0.5) < 1e-9 && duringHold.third == duringHold.second) {
+        "Both decks should share the available power during the hold: $duringHold"
+    }
+    check(duringHold.second > powerAtHold.second) { "The outgoing track faded too soon compared to mix-power" }
     check(knots.first() == Triple(0.0, 1.0, 0.0) && knots.last() == Triple(1.0, 0.0, 1.0))
 }
 
@@ -392,6 +394,13 @@ private fun allCurvesStayBoundedMonotonicAndFiniteAcrossParameterSweep() {
                     val (u, a, b) = gains[i]
                     check(u.isFinite() && a.isFinite() && b.isFinite() && u in 0.0..1.0 && a in 0.0..1.0 && b in 0.0..1.0) {
                         "Out-of-bounds gain for volume=$volume bars=$bars swap=$swap: ${gains[i]}"
+                    }
+                    if (volume == "full-overlap") {
+                        if (u in 0.08..0.92) check(a == 1.0 && b == 1.0) {
+                            "Full overlap attenuated a deck: ${gains[i]}"
+                        }
+                    } else check(a * a + b * b <= 1.0 + 1e-9) {
+                        "Excess overlap power for volume=$volume bars=$bars swap=$swap: ${gains[i]}"
                     }
                     if (i > 0) check(u > gains[i - 1].first) {
                         "Non-monotonic u for volume=$volume bars=$bars swap=$swap at index $i"

@@ -57,10 +57,10 @@ class HostProbe {
         );
     }
     static Object queue(String mode, List<?> normal, int current, List<?> random, int randomCurrent) throws Exception {
-        var modeClass = Class.forName("com.xuncorp.spc.core.queue.PlaybackQueue$Mode");
+        var modeClass = symbols.resolve(symbols.named("com.xuncorp.spc.core.queue.PlaybackQueue$Mode"));
         var modeValue = Arrays.stream(modeClass.getEnumConstants())
             .filter(value -> ((Enum<?>) value).name().equals(mode)).findFirst().orElseThrow();
-        return Class.forName("com.xuncorp.spc.core.queue.PlaybackQueueState").getConstructors()[0]
+        return symbols.resolve(symbols.named("com.xuncorp.spc.core.queue.PlaybackQueueState")).getConstructors()[0]
             .newInstance(modeValue, normal, current, random, randomCurrent, false);
     }
     static MediaItem libraryItem(String id) {

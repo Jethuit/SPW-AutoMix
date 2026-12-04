@@ -372,21 +372,10 @@ private fun WaveformColorPickerPopup(
                     maxLines = 1
                 )
                 if (hasCustom) {
-                    var resetHovered by remember { mutableStateOf(false) }
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .onPointerEvent(PointerEventType.Enter) { resetHovered = true }
-                            .onPointerEvent(PointerEventType.Exit) { resetHovered = false }
-                            .background(if (resetHovered) skin.hover else Color.Transparent)
-                            .clickable(role = Role.Button) {
-                                pendingRgb = null
-                                commitCb(null)
-                                onDismiss()
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        BasicText("恢复默认", style = subStyle.copy(color = colors.highlight, fontSize = 11.sp))
+                    Chip("恢复默认", compact = true, quiet = true) {
+                        pendingRgb = null
+                        commitCb(null)
+                        onDismiss()
                     }
                 }
             }

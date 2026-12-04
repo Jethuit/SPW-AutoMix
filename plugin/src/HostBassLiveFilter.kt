@@ -10,6 +10,7 @@ internal object HostBassLiveFilter {
     const val BQF_SIZE = 28L
     const val FREEVERB_SIZE = 28L
 
+    private const val LOW_PASS = 0
     private const val HIGH_PASS = 1
     private const val PEAKING_EQ = 6
     private const val HIGH_SHELF = 8
@@ -45,6 +46,7 @@ internal object HostBassLiveFilter {
     fun writeHighPass(result: Any?, cutoffHz: Double): Boolean {
         val pointer = result as? Pointer ?: return false
         if (pointer is Memory && pointer.size() < BQF_SIZE) return false
+        if (pointer.getInt(FILTER_OFFSET) != LOW_PASS) return false
         pointer.setInt(FILTER_OFFSET, HIGH_PASS)
         pointer.setFloat(CENTER_OFFSET, cutoffHz.toFloat())
         pointer.setFloat(GAIN_OFFSET, 0f)

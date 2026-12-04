@@ -367,16 +367,26 @@ internal class SidebarBridge(symbols: HostSymbols) {
     private val sidebar = runCatching { HostSidebarTargets(symbols) }
     private val styleMasker = runCatching { SidebarStyleMasker(sidebar.getOrThrow().control) }.getOrNull()
     private val theme = runCatching { HostSkin(symbols) }.getOrNull()
+    private val font = runCatching { HostFont(symbols) }.getOrNull()
     var sidebarWarning = sidebar.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
         private set
 
     val localNavigator get() = navigation.localNavigator
 
-    fun skin(composer: Composer): Skin {
+    @Composable
+    fun skin(): Skin {
+        val composer = currentComposer
         val base = runCatching { theme?.read(composer) }.getOrNull() ?: fallbackSkin(
             UIManager.getColor("Panel.background")?.let { it.red + it.green + it.blue < 384 } ?: false
         )
-        return materialSkin(base, backdrop?.activeBackdrop ?: WindowBackdrop.Solid)
+        val family = font?.family(base.main.fontFamily) ?: base.main.fontFamily
+        val styled = if (family == null) base else base.copy(
+            main = base.main.copy(fontFamily = family),
+            sub = base.sub.copy(fontFamily = family),
+            paragraph = base.paragraph.copy(fontFamily = family),
+            largeTitle = base.largeTitle.copy(fontFamily = family)
+        )
+        return materialSkin(styled, backdrop?.activeBackdrop ?: WindowBackdrop.Solid)
     }
 
     fun currentRoute(nav: Any): Any? = (navigation.stack.get(nav) as? List<*>)?.lastOrNull()
@@ -454,7 +464,7 @@ internal class SidebarBridge(symbols: HostSymbols) {
                                     requireNotNull(call.getArgument(1)),
                                     isActive
                                 ) {
-                                    AutoMixPage(plugin, this@SidebarBridge.skin(currentComposer))
+                                    AutoMixPage(plugin, this@SidebarBridge.skin())
                                 }
                             }
                         })
@@ -578,7 +588,7 @@ private fun AutoMixOverlay(plugin: MainPlugin, bridge: SidebarBridge) {
     }
     if (!AutoMixNav.visible || bridge.backdrop?.isMounted == true) return
     AutoMixPageMotion {
-        AutoMixPage(plugin, bridge.skin(composer))
+        AutoMixPage(plugin, bridge.skin())
     }
 }
 

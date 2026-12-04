@@ -50,7 +50,7 @@ internal class HostPlayback(symbols: HostSymbols) {
     private val trackPlayback = runCatching { HostTrackPlayback(symbols) }
     private val playlist = runCatching { HostPlaylistTargets(symbols) }
     private val playlistReader = runCatching { HostPlaylistReader(symbols) }
-    private val reschedule = runCatching { HostRescheduleTargets(symbols) }
+    private val reschedule = runCatching { HostRescheduleTargets(symbols, mix.getOrNull()?.schedule) }
     val liveHighPass = MutableStateFlow(false)
     val liveThreeBand = MutableStateFlow(false)
     val liveReverb = MutableStateFlow(false)
@@ -59,8 +59,10 @@ internal class HostPlayback(symbols: HostSymbols) {
     val automixToggle get() = reschedule.getOrThrow().toggleMethod
     val canPlayTracks get() = trackPlayback.isSuccess
     val canQueueNext get() = trackPlayback.getOrNull()?.canQueueNext == true
+    val queueNotifications get() = trackPlayback.getOrNull()?.queueNotifications
     val canReorderPlaylists get() = playlist.isSuccess
     val canReorderQueue get() = queue.isSuccess
+    val canReorderShuffledQueue get() = queue.getOrNull()?.canMoveShuffled == true
     val warnings = listOf("过渡" to mix, "队列" to queue, "歌单读取" to playlistReader,
         "歌单排序" to playlist, "立即重排过渡" to reschedule)
         .mapNotNull { (role, result) -> result.exceptionOrNull()?.let { "$role · ${it.message ?: it.javaClass.simpleName}" } }
@@ -228,17 +230,26 @@ internal class HostPlayback(symbols: HostSymbols) {
         }
     }
 
-    suspend fun moveQueueItem(order: List<Int>, from: QueueTrackEntry, to: QueueTrackEntry): Boolean = withQueueEdit {
+    suspend fun moveQueueItem(snapshot: QueueView, from: QueueTrackEntry, to: QueueTrackEntry): Boolean = withQueueEdit {
         val targets = queue.getOrNull() ?: return@withQueueEdit false
         val states = targets.states()
         val current = states.value ?: return@withQueueEdit false
-        if (targets.isShuffled(current) || targets.order(current) != order ||
+        val order = snapshot.order
+        val shuffled = snapshot.shuffled
+        if (targets.isShuffled(current) != shuffled || targets.order(current, shuffled) != order ||
+            targets.index(current, shuffled) != snapshot.currentIndex ||
             order.getOrNull(from.displayIndex) != from.queueId || order.getOrNull(to.displayIndex) != to.queueId) return@withQueueEdit false
         val expected = order.toMutableList().apply { add(to.displayIndex, removeAt(from.displayIndex)) }
-        targets.move(from.displayIndex, to.displayIndex)
         withTimeoutOrNull(2000L) {
-            val updated = states.first { it != null && targets.order(it) != order }
-            updated != null && targets.order(updated) == expected
+            if (shuffled) {
+                val before = expected.getOrNull(to.displayIndex + 1)
+                if (!targets.moveShuffled(current, from.queueId, before)) return@withTimeoutOrNull false
+            } else {
+                targets.move(from.displayIndex, to.displayIndex)
+            }
+            val updated = states.first { it == null || targets.isShuffled(it) != shuffled ||
+                targets.order(it, shuffled) != order }
+            updated != null && targets.isShuffled(updated) == shuffled && targets.order(updated, shuffled) == expected
         } == true
     }
 
