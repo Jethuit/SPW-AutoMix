@@ -1,17 +1,16 @@
-// Persistent Windows x64 Beat This! ONNX Runtime worker for SPW AutoMix.
-// Loads onnxruntime.dll dynamically from its own directory (no MSVC/MinGW .lib ABI friction)
-// and serves multiple tracks over a simple binary stdin/stdout protocol.
-
+// Persistent Windows x64 worker using the ONNX Runtime and WebGPU EP shipped by SPW.
 #define NOMINMAX
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -19,297 +18,202 @@
 
 namespace {
 
-constexpr uint32_t kBins = 128;
-constexpr uint32_t kMaxFrames = 50 * 15 * 60 + 2048; // > 15 minutes at 50 fps
+constexpr int kBins = 128;
+constexpr int kMaxFrames = 50 * 15 * 60 + 2048;
+constexpr int kChunk = 750;
+constexpr int kBorder = 100;
+constexpr int kOverlap = 2 * kBorder;
+constexpr int kStep = kChunk - kOverlap;
+constexpr uint32_t kOrtApi = 28;
 
-struct RequestHeader {
-    uint32_t frames;
-    uint32_t chunk_size;
-    uint32_t border_size;
-};
+struct RequestHeader { uint32_t frames, chunk_size, border_size; };
+struct ResponseHeader { uint32_t status, frames; };
 
-struct ResponseHeader {
-    uint32_t status;
-    uint32_t frames;
-};
-
-bool read_exact(void* dst, size_t bytes) {
-    auto* ptr = static_cast<uint8_t*>(dst);
-    size_t done = 0;
-    while (done < bytes) {
-        size_t got = std::fread(ptr + done, 1, bytes - done, stdin);
-        if (got == 0) return false;
-        done += got;
-    }
-    return true;
+bool read_exact(void* data, size_t size) {
+    return std::fread(data, 1, size, stdin) == size;
 }
 
-bool write_exact(const void* src, size_t bytes) {
-    const auto* ptr = static_cast<const uint8_t*>(src);
-    size_t done = 0;
-    while (done < bytes) {
-        size_t put = std::fwrite(ptr + done, 1, bytes - done, stdout);
-        if (put == 0) return false;
-        done += put;
-    }
-    return true;
-}
-
-std::wstring exe_directory() {
-    std::wstring buf(32768, L'\0');
-    DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
-    buf.resize(len);
-    size_t sep = buf.find_last_of(L"\\/");
-    return sep == std::wstring::npos ? L"." : buf.substr(0, sep);
+bool write_exact(const void* data, size_t size) {
+    return std::fwrite(data, 1, size, stdout) == size;
 }
 
 bool check_ort(const OrtApi* ort, OrtStatus* status, const char* context) {
     if (!status) return true;
-    const char* msg = ort->GetErrorMessage(status);
-    std::fprintf(stderr, "automix-beat: %s: %s\n", context, msg ? msg : "unknown error");
-    std::fflush(stderr);
+    std::fprintf(stderr, "automix-beat: %s: %s\n", context, ort->GetErrorMessage(status));
     ort->ReleaseStatus(status);
     return false;
 }
 
-bool run_chunk(
-    const OrtApi* ort,
-    OrtSession* session,
-    OrtMemoryInfo* mem_info,
-    const std::vector<float>& chunk_data,
-    int64_t chunk_frames,
-    std::vector<float>& out_beat,
-    std::vector<float>& out_downbeat
-) {
-    const int64_t shape[3] = {1, chunk_frames, static_cast<int64_t>(kBins)};
-    OrtValue* input_tensor = nullptr;
-    if (!check_ort(ort, ort->CreateTensorWithDataAsOrtValue(
-            mem_info,
-            const_cast<float*>(chunk_data.data()),
-            chunk_data.size() * sizeof(float),
-            shape, 3,
-            ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-            &input_tensor), "CreateTensorWithDataAsOrtValue")) {
-        return false;
-    }
-
-    const char* input_names[1] = {"spect"};
-    const char* output_names[2] = {"beat", "downbeat"};
-    OrtValue* outputs[2] = {nullptr, nullptr};
-
-    bool ok = check_ort(ort, ort->Run(
-        session, nullptr,
-        input_names, &input_tensor, 1,
-        output_names, 2, outputs), "Run");
-
-    ort->ReleaseValue(input_tensor);
-    if (!ok) {
-        if (outputs[0]) ort->ReleaseValue(outputs[0]);
-        if (outputs[1]) ort->ReleaseValue(outputs[1]);
-        return false;
-    }
-
-    float* beat_ptr = nullptr;
-    float* downbeat_ptr = nullptr;
-    ok = check_ort(ort, ort->GetTensorMutableData(outputs[0], reinterpret_cast<void**>(&beat_ptr)), "GetTensorData(beat)") &&
-         check_ort(ort, ort->GetTensorMutableData(outputs[1], reinterpret_cast<void**>(&downbeat_ptr)), "GetTensorData(downbeat)");
-
-    if (ok) {
-        out_beat.assign(beat_ptr, beat_ptr + chunk_frames);
-        out_downbeat.assign(downbeat_ptr, downbeat_ptr + chunk_frames);
-    }
-    ort->ReleaseValue(outputs[0]);
-    ort->ReleaseValue(outputs[1]);
-    return ok;
-}
-
-bool infer_track(
-    const OrtApi* ort,
-    OrtSession* session,
-    OrtMemoryInfo* mem_info,
-    const std::vector<float>& spect,
-    int frames,
-    int chunk_size,
-    int border_size,
-    std::vector<float>& full_beat,
-    std::vector<float>& full_downbeat
-) {
-    const int step = std::max(1, chunk_size - 2 * border_size);
-    std::vector<int> starts;
-    for (int s = -border_size; s < frames - border_size; s += step) {
-        starts.push_back(s);
-    }
-    if (starts.empty()) {
-        starts.push_back(-border_size);
-    }
-    if (frames > step) {
-        starts.back() = frames - (chunk_size - border_size);
-    }
-
-    std::vector<std::vector<float>> chunk_beats(starts.size());
-    std::vector<std::vector<float>> chunk_downbeats(starts.size());
-    std::vector<float> seg;
-
-    for (size_t idx = 0; idx < starts.size(); ++idx) {
-        int start = starts[idx];
-        int copy_lo = std::max(0, start);
-        int copy_hi = std::min(start + chunk_size, frames);
-        int left_pad = std::max(0, -start);
-        int right_pad = std::max(0, std::min(border_size, start + chunk_size - frames));
-        int body_len = std::max(0, copy_hi - copy_lo);
-        int seg_len = left_pad + body_len + right_pad;
-
-        seg.assign(static_cast<size_t>(seg_len) * kBins, 0.0f);
-        if (body_len > 0) {
-            std::memcpy(
-                seg.data() + static_cast<size_t>(left_pad) * kBins,
-                spect.data() + static_cast<size_t>(copy_lo) * kBins,
-                static_cast<size_t>(body_len) * kBins * sizeof(float)
-            );
+class Inference {
+public:
+    explicit Inference(const OrtApi* api) : ort(api), input(kChunk * kBins), beat(kChunk), downbeat(kChunk) {
+        for (int i = 0; i < kOverlap; ++i) {
+            constexpr double pi = 3.14159265358979323846;
+            ramp[i] = static_cast<float>(0.5 - 0.5 * std::cos(pi * (i + 0.5) / kOverlap));
         }
+    }
 
-        if (!run_chunk(ort, session, mem_info, seg, seg_len, chunk_beats[idx], chunk_downbeats[idx])) {
+    ~Inference() {
+        for (auto* tensor : tensors) if (tensor) ort->ReleaseValue(tensor);
+        if (memory) ort->ReleaseMemoryInfo(memory);
+        if (session) ort->ReleaseSession(session);
+        if (env) ort->ReleaseEnv(env);
+        // ORT owns the registered provider until env teardown. The process owns the core DLL.
+    }
+
+    bool initialize() {
+        if (!check_ort(ort, ort->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "automix-beat", &env), "CreateEnv") ||
+            !check_ort(ort, ort->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memory), "CreateCpuMemoryInfo")) {
             return false;
         }
+        const int64_t in_shape[] = {1, kChunk, kBins};
+        const int64_t out_shape[] = {1, kChunk};
+        return tensor(input, in_shape, 3, &tensors[0]) &&
+            tensor(beat, out_shape, 2, &tensors[1]) && tensor(downbeat, out_shape, 2, &tensors[2]);
     }
 
-    full_beat.assign(static_cast<size_t>(frames), -1000.0f);
-    full_downbeat.assign(static_cast<size_t>(frames), -1000.0f);
-
-    // overlap_mode == "keep_first": write chunks in reverse so earlier chunks win overlaps.
-    for (size_t rev = starts.size(); rev > 0; --rev) {
-        size_t idx = rev - 1;
-        int start = starts[idx];
-        const auto& cb = chunk_beats[idx];
-        const auto& cd = chunk_downbeats[idx];
-        int src_begin = border_size;
-        int src_end = static_cast<int>(cb.size()) - border_size;
-        if (src_end <= src_begin) continue;
-        int dst_begin = start + border_size;
-        for (int i = src_begin; i < src_end; ++i) {
-            int dst = dst_begin + (i - src_begin);
-            if (dst >= 0 && dst < frames) {
-                full_beat[static_cast<size_t>(dst)] = cb[static_cast<size_t>(i)];
-                full_downbeat[static_cast<size_t>(dst)] = cd[static_cast<size_t>(i)];
-            }
+    const OrtEpDevice* webgpu(const std::wstring& path) {
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
+        if (!check_ort(ort, ort->RegisterExecutionProviderLibrary(env, "automix-webgpu", path.c_str()), "register WebGPU")) {
+            return nullptr;
         }
+        const OrtEpDevice* const* devices = nullptr;
+        size_t count = 0;
+        if (!check_ort(ort, ort->GetEpDevices(env, &devices, &count), "GetEpDevices")) return nullptr;
+        for (size_t i = 0; i < count; ++i) {
+            const char* name = ort->EpDevice_EpName(devices[i]);
+            if (name && std::strcmp(name, "WebGpuExecutionProvider") == 0) return devices[i];
+        }
+        return nullptr;
     }
-    return true;
-}
+
+    bool open(const std::wstring& model, int threads, const OrtEpDevice* device) {
+        if (session) {
+            ort->ReleaseSession(session);
+            session = nullptr;
+        }
+        OrtSessionOptions* options = nullptr;
+        if (!check_ort(ort, ort->CreateSessionOptions(&options), "CreateSessionOptions")) return false;
+        bool ok = check_ort(ort, ort->SetIntraOpNumThreads(options, threads), "SetIntraOpNumThreads") &&
+            check_ort(ort, ort->SetInterOpNumThreads(options, 1), "SetInterOpNumThreads") &&
+            check_ort(ort, ort->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_ALL), "SetGraphOptimization") &&
+            check_ort(ort, ort->AddFreeDimensionOverrideByName(options, "time", kChunk), "set fixed time dimension");
+        if (ok && device) {
+            ok = check_ort(ort, ort->SessionOptionsAppendExecutionProvider_V2(
+                options, env, &device, 1, nullptr, nullptr, 0), "attach WebGPU");
+        }
+        if (ok) ok = check_ort(ort, ort->CreateSession(env, model.c_str(), options, &session), "CreateSession");
+        ort->ReleaseSessionOptions(options);
+        return ok;
+    }
+
+    bool run(const std::vector<float>& spect, int frames, std::vector<float>& out_beat, std::vector<float>& out_downbeat) {
+        out_beat.assign(frames, 0.0f);
+        out_downbeat.assign(frames, 0.0f);
+        weights.assign(frames, 0.0f);
+        for (int start = -kBorder; ; start += kStep) {
+            const int first = std::max(0, start);
+            const int end = std::min(start + kChunk, frames);
+            const int offset = first - start;
+            if (offset > 0 || end - start < kChunk) std::fill(input.begin(), input.end(), 0.0f);
+            std::memcpy(input.data() + offset * kBins, spect.data() + first * kBins,
+                static_cast<size_t>(end - first) * kBins * sizeof(float));
+
+            const char* input_names[] = {"spect"};
+            const char* output_names[] = {"beat", "downbeat"};
+            if (!check_ort(ort, ort->Run(session, nullptr, input_names, tensors, 1, output_names, 2, tensors + 1), "Run")) {
+                return false;
+            }
+            for (int frame = first; frame < end; ++frame) {
+                const int index = frame - start;
+                const int distance = std::min(index, kChunk - 1 - index);
+                const float weight = distance < kOverlap ? ramp[distance] : 1.0f;
+                out_beat[frame] += weight * beat[index];
+                out_downbeat[frame] += weight * downbeat[index];
+                weights[frame] += weight;
+            }
+            if (start + kChunk - kBorder >= frames) break;
+        }
+        for (int i = 0; i < frames; ++i) {
+            out_beat[i] /= weights[i];
+            out_downbeat[i] /= weights[i];
+        }
+        return true;
+    }
+
+private:
+    bool tensor(std::vector<float>& data, const int64_t* shape, size_t dimensions, OrtValue** value) {
+        return check_ort(ort, ort->CreateTensorWithDataAsOrtValue(memory, data.data(),
+            data.size() * sizeof(float), shape, dimensions, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, value), "reuse tensor");
+    }
+
+    const OrtApi* ort;
+    OrtEnv* env = nullptr;
+    OrtSession* session = nullptr;
+    OrtMemoryInfo* memory = nullptr;
+    OrtValue* tensors[3]{};
+    std::vector<float> input, beat, downbeat, weights;
+    float ramp[kOverlap]{};
+};
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 2) {
-        std::fprintf(stderr, "Usage: automix-beat.exe <model.onnx> [threads]\n");
+    if (argc < 3) {
+        std::fprintf(stderr, "Usage: automix-beat.exe <model.onnx> <SPW resources> [threads] [--cpu]\n");
         return 2;
     }
-
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
+    const std::wstring model = argv[1];
+    const std::wstring resources = argv[2];
+    const int threads = argc > 3 ? std::clamp(static_cast<int>(std::wcstol(argv[3], nullptr, 10)), 1, 8) : 4;
+    const bool cpu_only = argc > 4 && std::wcscmp(argv[4], L"--cpu") == 0;
 
-    std::wstring model_path = argv[1];
-    int threads = 4;
-    if (argc >= 3) {
-        threads = std::clamp(static_cast<int>(std::wcstol(argv[2], nullptr, 10)), 1, 8);
-    }
-
-    std::wstring dll_path = exe_directory() + L"\\onnxruntime.dll";
-    HMODULE ort_module = LoadLibraryW(dll_path.c_str());
-    if (!ort_module) {
-        std::fprintf(stderr, "automix-beat: failed to load onnxruntime.dll (err=%lu)\n", GetLastError());
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    AddDllDirectory(resources.c_str());
+    const auto ort_path = resources + L"\\onnxruntime.dll";
+    HMODULE module = LoadLibraryExW(ort_path.c_str(), nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    if (!module) {
+        std::fprintf(stderr, "automix-beat: failed to load host ONNX Runtime (err=%lu)\n", GetLastError());
         return 3;
     }
+    using GetApiBase = const OrtApiBase* (ORT_API_CALL*)();
+    auto get_base = reinterpret_cast<GetApiBase>(GetProcAddress(module, "OrtGetApiBase"));
+    if (!get_base) return 4;
+    const OrtApi* ort = get_base()->GetApi(kOrtApi);
+    if (!ort) return 5;
 
-    using GetApiBaseFn = const OrtApiBase* (ORT_API_CALL*)();
-    auto get_api_base = reinterpret_cast<GetApiBaseFn>(GetProcAddress(ort_module, "OrtGetApiBase"));
-    if (!get_api_base) {
-        std::fprintf(stderr, "automix-beat: OrtGetApiBase symbol missing\n");
-        return 4;
-    }
-
-    const OrtApi* ort = get_api_base()->GetApi(ORT_API_VERSION);
-    if (!ort) {
-        std::fprintf(stderr, "automix-beat: failed to initialize OrtApi version %d\n", ORT_API_VERSION);
-        return 5;
-    }
-
-    OrtEnv* env = nullptr;
-    OrtSessionOptions* opts = nullptr;
-    OrtSession* session = nullptr;
-    OrtMemoryInfo* mem_info = nullptr;
-
-    if (!check_ort(ort, ort->CreateEnv(ORT_LOGGING_LEVEL_ERROR, "automix-beat", &env), "CreateEnv") ||
-        !check_ort(ort, ort->CreateSessionOptions(&opts), "CreateSessionOptions") ||
-        !check_ort(ort, ort->SetIntraOpNumThreads(opts, threads), "SetIntraOpNumThreads") ||
-        !check_ort(ort, ort->SetInterOpNumThreads(opts, 1), "SetInterOpNumThreads") ||
-        !check_ort(ort, ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL), "SetGraphOpt") ||
-        !check_ort(ort, ort->DisableCpuMemArena(opts), "DisableCpuMemArena") ||
-        !check_ort(ort, ort->CreateSession(env, model_path.c_str(), opts, &session), "CreateSession") ||
-        !check_ort(ort, ort->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &mem_info), "CreateCpuMemoryInfo")) {
-        return 6;
-    }
-
-    // Signal ready to parent process.
-    const char magic[4] = {'A', 'B', 'T', '1'};
-    if (!write_exact(magic, 4)) return 7;
+    Inference inference(ort);
+    if (!inference.initialize()) return 6;
+    const auto* device = cpu_only ? nullptr : inference.webgpu(resources + L"\\onnxruntime_providers_webgpu.dll");
+    bool gpu = device && inference.open(model, threads, device);
+    if (!gpu && !inference.open(model, threads, nullptr)) return 6;
+    std::fprintf(stderr, "automix-beat: host ORT %s, %s\n", get_base()->GetVersionString(), gpu ? "WebGPU" : "CPU");
+    const char magic[5] = {'A', 'B', 'T', '2', gpu ? 'G' : 'C'};
+    if (!write_exact(magic, sizeof(magic))) return 7;
     std::fflush(stdout);
 
-    std::vector<float> spect;
-    std::vector<float> full_beat;
-    std::vector<float> full_downbeat;
-
+    std::vector<float> spect, beat, downbeat;
     while (true) {
         RequestHeader req{};
-        if (!read_exact(&req, sizeof(req))) {
-            break; // Clean EOF
-        }
-        if (req.frames == 0) {
-            break; // Graceful shutdown
-        }
-        if (req.frames > kMaxFrames || req.chunk_size < 64 || req.chunk_size > 3000 || req.border_size > 32) {
-            ResponseHeader err{1, 0};
-            write_exact(&err, sizeof(err));
-            std::fflush(stdout);
-            continue;
-        }
-
+        if (!read_exact(&req, sizeof(req)) || req.frames == 0) break;
+        if (req.frames > kMaxFrames || req.chunk_size != kChunk || req.border_size != kBorder) return 8;
         spect.resize(static_cast<size_t>(req.frames) * kBins);
-        if (!read_exact(spect.data(), spect.size() * sizeof(float))) {
-            break;
+        if (!read_exact(spect.data(), spect.size() * sizeof(float))) break;
+        bool ok = inference.run(spect, req.frames, beat, downbeat);
+        if (!ok && gpu) {
+            gpu = false;
+            std::fprintf(stderr, "automix-beat: retrying on CPU\n");
+            if (!inference.open(model, threads, nullptr)) return 6;
+            ok = inference.run(spect, req.frames, beat, downbeat);
         }
-
-        bool ok = infer_track(
-            ort, session, mem_info, spect,
-            static_cast<int>(req.frames),
-            static_cast<int>(req.chunk_size),
-            static_cast<int>(req.border_size),
-            full_beat, full_downbeat
-        );
-
-        if (!ok) {
-            ResponseHeader err{2, 0};
-            if (!write_exact(&err, sizeof(err))) break;
-            std::fflush(stdout);
-            continue;
-        }
-
-        ResponseHeader resp{0, req.frames};
-        if (!write_exact(&resp, sizeof(resp)) ||
-            !write_exact(full_beat.data(), full_beat.size() * sizeof(float)) ||
-            !write_exact(full_downbeat.data(), full_downbeat.size() * sizeof(float))) {
-            break;
-        }
+        ResponseHeader response{ok ? 0u : 2u, ok ? req.frames : 0u};
+        if (!write_exact(&response, sizeof(response))) break;
+        if (ok && (!write_exact(beat.data(), beat.size() * sizeof(float)) ||
+            !write_exact(downbeat.data(), downbeat.size() * sizeof(float)))) break;
         std::fflush(stdout);
     }
-
-    ort->ReleaseMemoryInfo(mem_info);
-    ort->ReleaseSession(session);
-    ort->ReleaseSessionOptions(opts);
-    ort->ReleaseEnv(env);
-    // Do not call FreeLibrary(onnxruntime.dll) right before process exit:
-    // ORT worker threads can deadlock under the Windows loader lock.
-    std::fflush(stdout);
-    std::fflush(stderr);
     return 0;
 }

@@ -363,11 +363,12 @@ private class SidebarStyleMasker(control: Method) {
 /** Keep the overlay and sidebar scoped to the discovered host call sites. */
 internal class SidebarBridge(symbols: HostSymbols) {
     private val navigation = HostNavigationTargets(symbols)
-    val backdrop = runCatching { HostBackdrop(symbols, navigation.contentLayout(symbols)) }.getOrNull()
+    private val appearance = runCatching { HostAppearanceSettings(symbols) }.getOrNull()
+    val backdrop = appearance?.let { runCatching { HostBackdrop(symbols, navigation.contentLayout(symbols), it) }.getOrNull() }
     private val sidebar = runCatching { HostSidebarTargets(symbols) }
     private val styleMasker = runCatching { SidebarStyleMasker(sidebar.getOrThrow().control) }.getOrNull()
     private val theme = runCatching { HostSkin(symbols) }.getOrNull()
-    private val font = runCatching { HostFont(symbols) }.getOrNull()
+    private val font = appearance?.let(::HostFont)
     var sidebarWarning = sidebar.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
         private set
 
@@ -420,6 +421,7 @@ internal class SidebarBridge(symbols: HostSymbols) {
         val added = mutableListOf<AutoCloseable>()
         try {
             val registrar = WorkshopApi.hookRegistrar
+            appearance?.register(registrar::hookMethod, isActive)?.let(added::addAll)
             for ((method, action) in listOf(
                 navigation.navigateMethod to AutoMixNavigationAction.Navigate,
                 navigation.replaceMethod to AutoMixNavigationAction.Replace,

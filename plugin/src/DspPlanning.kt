@@ -145,15 +145,6 @@ internal object DspPlanning {
                 "频段与半窗滤波：A 退出低频占比 %.0f%% / B 进入低频占比 %.0f%%，采用 %s + %s + %s%s",
                 lowA * 100.0, lowB * 100.0, style.volume, style.eq, style.filter, filterDescription
             ))
-            val auditionLoudness = if (DspPreview.canMatchLoudness(a.lufs, b.lufs)) {
-                "试听以 ${DspPreview.AUDITION_TARGET_LUFS} LUFS 为目标并预留峰值余量"
-            } else {
-                "曲目响度过低，试听使用原音量"
-            }
-            add(format(
-                "全曲门控响度：A %.1f LUFS / B %.1f LUFS（差值 %+.1f dB）。%s",
-                a.lufs, b.lufs, a.lufs - b.lufs, auditionLoudness
-            ))
         }
         return DspRecommendation(plan, reasons)
     }

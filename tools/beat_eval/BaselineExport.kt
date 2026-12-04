@@ -9,23 +9,25 @@ import java.util.Locale
 
 /**
  * Standalone CLI runner executing AutoMix's exact production DspAnalysis / DspTempo code
- * on a 22,050 Hz mono f32le PCM file (or decoding via the pinned ffmpeg binary).
+ * on a 22,050 Hz mono f32le PCM file or on audio decoded by the SPW BASS libraries.
  *
  * Usage:
  *   BaselineExportKt --pcm <path.f32le> [--out <result.json>]
- *   BaselineExportKt --audio <path> --ffmpeg <ffmpeg.exe> [--out <result.json>]
+ *   BaselineExportKt --audio <path> [--out <result.json> | --emit-pcm | --decode-only]
  */
 fun main(args: Array<String>) {
     var pcmPath: String? = null
     var audioPath: String? = null
-    var ffmpegPath: String? = null
+    var emitPcm = false
+    var decodeOnly = false
     var outPath: String? = null
     var i = 0
     while (i < args.size) {
         when (args[i]) {
             "--pcm" -> pcmPath = args[++i]
             "--audio" -> audioPath = args[++i]
-            "--ffmpeg" -> ffmpegPath = args[++i]
+            "--emit-pcm" -> emitPcm = true
+            "--decode-only" -> decodeOnly = true
             "--out" -> outPath = args[++i]
             else -> error("Unknown argument: ${args[i]}")
         }
@@ -42,12 +44,24 @@ fun main(args: Array<String>) {
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(out)
             out
         }
-        audioPath != null && ffmpegPath != null -> {
-            DspPcm.read(ffmpegPath, audioPath, 22_050, 1)
-        }
-        else -> error("Provide --pcm <file> or --audio <file> --ffmpeg <exe>")
+        audioPath != null -> DspPcm.read(audioPath, DspLogMel.SAMPLE_RATE, 1)
+        else -> error("Provide --pcm <file> or --audio <file>")
     }
     val decodeMs = (System.nanoTime() - decodeStart) / 1_000_000.0
+
+    if (emitPcm || decodeOnly) {
+        val buffer = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
+        for (sample in samples) {
+            if (!buffer.hasRemaining()) {
+                System.out.write(buffer.array(), 0, buffer.position())
+                buffer.clear()
+            }
+            buffer.putFloat(sample)
+        }
+        System.out.write(buffer.array(), 0, buffer.position())
+        System.out.flush()
+        if (decodeOnly) return
+    }
 
     val analyzeStart = System.nanoTime()
     val profile = DspAnalysis.profile(samples)
@@ -69,7 +83,9 @@ fun main(args: Array<String>) {
         append("}\n")
     }
 
-    if (outPath != null) {
+    if (emitPcm) {
+        System.err.print("AUTOMIX_BASELINE $json")
+    } else if (outPath != null) {
         val target = File(outPath)
         target.parentFile?.mkdirs()
         target.writeText(json, Charsets.UTF_8)

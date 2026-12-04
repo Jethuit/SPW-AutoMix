@@ -22,8 +22,6 @@ internal object DspPreview {
     private const val EFFECT_RAMP = 25 * FRAMES_PER_MS
     private const val FIR_HALF = 40
     private const val OVERSAMPLING = 4
-    const val AUDITION_TARGET_LUFS = -14
-    private val sourcePeakCeiling = 10.0.pow(-2.5 / 20.0)
     private val truePeakCeiling = 10.0.pow(-1.0 / 20.0)
     private val releaseFactor = exp(-0.001 / 0.120)
     private val crossoverLow = butterworth(200.0, lowPass = true)
@@ -33,18 +31,13 @@ internal object DspPreview {
     private val echoLow = butterworth(4200.0, lowPass = true)
     private val truePeakPhases = oversamplingPhases()
 
-    fun canMatchLoudness(lufsA: Double, lufsB: Double): Boolean =
-        lufsA.isFinite() && lufsB.isFinite() && lufsA > -60.0 && lufsB > -60.0
-
     fun render(
         pathA: String,
         pathB: String,
         durationB: Double,
         plan: Plan,
         window: TransitionWindow,
-        ffmpeg: String,
-        lufsA: Double = Double.NaN,
-        lufsB: Double = Double.NaN
+        gains: PreviewGains = PreviewGains()
     ): ByteArray {
         val before = (window.previewBeforeMs * FRAMES_PER_MS).toInt()
         val overlap = (window.durationMs * FRAMES_PER_MS).toInt()
@@ -62,12 +55,11 @@ internal object DspPreview {
         val mixB = prefixB
         val framesA = mixA + overlap
         val framesB = mixB + overlap + after
-        val samplesA = DspPcm.read(ffmpeg, pathA, RATE, CHANNELS, startA - prefixA, framesA)
-        val samplesB = DspPcm.read(ffmpeg, pathB, RATE, CHANNELS, startB - prefixB, framesB)
-        val (trackGainA, trackGainB) = matchingGains(samplesA, samplesB, prefixA, prefixB, lufsA, lufsB)
-        val outgoing = splitAndShape(samplesA, framesA, mixA, overlap, window, plan, trackGainA,
+        val samplesA = DspPcm.read(pathA, RATE, CHANNELS, startA - prefixA, framesA)
+        val samplesB = DspPcm.read(pathB, RATE, CHANNELS, startB - prefixB, framesB)
+        val outgoing = splitAndShape(samplesA, framesA, mixA, overlap, window, plan, amplitude(gains.aDb),
             outgoing = true, adjoiningContext = before > 0)
-        val incoming = splitAndShape(samplesB, framesB, mixB, overlap, window, plan, trackGainB,
+        val incoming = splitAndShape(samplesB, framesB, mixB, overlap, window, plan, amplitude(gains.bDb),
             outgoing = false, adjoiningContext = after > 0)
         plan.filterSweep(0)?.let { sweep ->
             sweepFilter(outgoing, mixA, overlap, window, plan.pivot, sweep, outgoing = true, adjoiningContext = before > 0)
@@ -109,26 +101,8 @@ internal object DspPreview {
         return wav(mixed)
     }
 
-    private fun matchingGains(
-        a: FloatArray, b: FloatArray, prefixA: Int, prefixB: Int, lufsA: Double, lufsB: Double
-    ): Pair<Double, Double> {
-        if (!canMatchLoudness(lufsA, lufsB)) return 1.0 to 1.0
-        fun gain(lufs: Double) = 10.0.pow((AUDITION_TARGET_LUFS - lufs).coerceIn(-12.0, 6.0) / 20.0)
-        fun peak(audio: FloatArray, prefix: Int): Double {
-            var maximum = 0.0
-            for (index in prefix * CHANNELS until audio.size) {
-                checkInterrupted(index)
-                maximum = maxOf(maximum, abs(audio[index].toDouble()))
-            }
-            return maximum
-        }
-        val gainA = gain(lufsA)
-        val gainB = gain(lufsB)
-        val peakAfterGain = maxOf(peak(a, prefixA) * gainA, peak(b, prefixB) * gainB)
-        // Reduce both gains together to preserve the loudness match and keep pre-mix peak headroom.
-        val protection = if (peakAfterGain > sourcePeakCeiling) sourcePeakCeiling / peakAfterGain else 1.0
-        return gainA * protection to gainB * protection
-    }
+    private fun amplitude(db: Float): Double =
+        10.0.pow((db / 20f).toDouble()).toFloat().takeIf(Float::isFinite)?.toDouble() ?: 1.0
 
     private data class Coefficients(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val a2: Double)
 

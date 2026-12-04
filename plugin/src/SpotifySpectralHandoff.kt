@@ -9,6 +9,7 @@ import kotlin.math.sqrt
 /** Time-based cue search for track pairs that cannot maintain an audible beat match. */
 internal object SpotifySpectralHandoff {
     private const val SAMPLES = 10
+    private const val LOUDNESS_REFERENCE_LUFS = -14
 
     private class Timeline(val profile: DspProfile, private val features: DspMixFeatures?) {
         val loudness = MixLoudness(profile, features)
@@ -100,7 +101,7 @@ internal object SpotifySpectralHandoff {
         val last = if (outgoing || !track.loudness.detailed) anchor else (anchor + entranceRange).coerceAtMost(latest)
         val steps = ceil((last - first) / 0.40).toInt().coerceAtLeast(1)
         val normalization = if (track.profile.lufs > -60.0)
-            MixLoudness.power((DspPreview.AUDITION_TARGET_LUFS - track.profile.lufs).coerceIn(-12.0, 6.0)) else 1.0
+            MixLoudness.power((LOUDNESS_REFERENCE_LUFS - track.profile.lufs).coerceIn(-12.0, 6.0)) else 1.0
         return (0..steps).map { first + (last - first) * it / steps }.distinct().map { cue ->
             val samples = Array(SAMPLES) { i -> track.sample(cue + seconds * (i + 0.5) / SAMPLES) }
             val power = DoubleArray(SAMPLES) { i ->

@@ -351,7 +351,7 @@ class HostProbe {
             .filter(m -> m.getName().equals("popupBackground") || m.getName().startsWith("popupBackground-"))
             .findFirst().orElseThrow();
         for (boolean dark : new boolean[]{false, true}) {
-            var base = EditorKt.fallbackSkin(dark);
+            var base = HostSkinKt.fallbackSkin(dark);
             if (HostBackdropKt.materialSkin(base, WindowBackdrop.Solid) != base)
                 throw new AssertionError("Classic theme palette changed");
             for (var type : List.of(WindowBackdrop.Acrylic, WindowBackdrop.Mica, WindowBackdrop.Wallpaper)) {
@@ -477,7 +477,23 @@ class HostProbe {
         }
         ClassLoader loader = HostProbe.class.getClassLoader();
         Path artifact = HostSymbols.Companion.source(loader);
-        symbols = HostSymbols.Companion.read(artifact, loader);
+        int cacheFlag = Arrays.asList(args).indexOf("--symbol-cache");
+        if (cacheFlag >= 0) {
+            Path cache = Path.of(args[cacheFlag + 1]);
+            long started = System.nanoTime();
+            var cold = HostSymbols.Companion.readCached(artifact, loader, "probe", cache);
+            long coldMillis = (System.nanoTime() - started) / 1_000_000;
+            if (!Files.isRegularFile(cache)) throw new AssertionError("Host symbol index was not persisted");
+            var modified = Files.getLastModifiedTime(cache);
+            started = System.nanoTime();
+            symbols = HostSymbols.Companion.readCached(artifact, loader, "probe", cache);
+            long warmMillis = (System.nanoTime() - started) / 1_000_000;
+            if (!modified.equals(Files.getLastModifiedTime(cache)) || !cold.getTypes().keySet().equals(symbols.getTypes().keySet()))
+                throw new AssertionError("Host symbol index was not reused");
+            System.out.println("PASS host symbol index cold " + coldMillis + " ms, warm " + warmMillis + " ms");
+        } else {
+            symbols = HostSymbols.Companion.read(artifact, loader);
+        }
         targets = new HostMixTargets(symbols);
         var bridge = new HostPlayback(symbols);
         boolean readOnlyPlaylist = Arrays.asList(args).contains("--legacy-playlist-read-only");
@@ -499,6 +515,11 @@ class HostProbe {
         Object singleton = Arrays.stream(resolver.getDeclaredFields())
             .filter(f -> Modifier.isStatic(f.getModifiers()) && f.getType() == resolver)
             .findFirst().orElseThrow().get(null);
+        if (Arrays.asList(args).contains("--symbol-cache")) {
+            var refresh = new HostRescheduleTargets(symbols, targets.getSchedule());
+            if (!refresh.canRefresh()) throw new AssertionError("Native prepared-transition refresh targets are unavailable");
+            System.out.println("PASS Pisces output-queue, prepared-transition invalidation and scheduling targets");
+        }
         var toggle = bridge.getAutomixToggle();
         Method resolveMethodHook = Arrays.stream(resolver.getDeclaredMethods())
             .filter(m -> Modifier.isPublic(m.getModifiers()) && Arrays.equals(m.getParameterTypes(),
@@ -509,6 +530,38 @@ class HostProbe {
         if (toggleHook == null || !toggleHook.toString().contains("supported=true"))
             throw new AssertionError("Workshop did not resolve the Morvanium toggle as a supported method hook");
         System.out.println("PASS Morvanium toggle supports observing changes through Workshop");
+        if (Arrays.asList(args).contains("--symbol-cache")) {
+            var replayGain = bridge.getReplayGain();
+            if (replayGain == null || !replayGain.getCanReadTrackGains())
+                throw new AssertionError("Host ReplayGain lookup could not be resolved");
+            var balance = replayGain.getSetter();
+            var balanceHook = resolveMethodHook.invoke(singleton, balance.getDeclaringClass().getName(),
+                balance.getName(), List.of("boolean"));
+            if (balanceHook == null || !balanceHook.toString().contains("supported=true"))
+                throw new AssertionError("Workshop cannot observe the volume balance switch");
+            var metadata = symbols.resolve(symbols.named("com.xuncorp.voxzen.data.entity.ReplayGain"));
+            var gain = metadata.getMethod("getPlaybackGain");
+            var tag = metadata.getConstructor(float.class, float.class, float.class, float.class);
+            if (!gain.invoke(tag.newInstance(-6f, .5f, -2f, .5f)).equals(-6f) ||
+                !gain.invoke(tag.newInstance(0f, 1f, -2f, .5f)).equals(-2f) ||
+                Math.abs((float) gain.invoke(tag.newInstance(6f, .8f, 0f, 1f)) - 1.9382f) > 0.001f)
+                throw new AssertionError("Unexpected host track, album or peak-limited ReplayGain");
+            System.out.println("PASS volume balance hook and native track, album and peak-limited ReplayGain rules");
+
+            var appearance = new HostAppearanceSettings(symbols);
+            var names = new HashSet<String>();
+            for (var setter : appearance.getSetters()) {
+                var parameters = Arrays.stream(setter.getParameterTypes()).map(Class::getName).toList();
+                var hook = resolveMethodHook.invoke(singleton, setter.getDeclaringClass().getName(),
+                    setter.getName(), parameters);
+                if (hook == null || !hook.toString().contains("supported=true"))
+                    throw new AssertionError("Workshop cannot observe " + setter);
+                names.add(setter.getName());
+            }
+            if (!names.equals(Set.of("setSpwWindowStyle", "setWallpaperFilePath", "setFontStrategy", "setCustomFontFilePath")))
+                throw new AssertionError("Missing AppConfig appearance setters: " + names);
+            System.out.println("PASS AppConfig appearance setters support Workshop change hooks");
+        }
         Method resolve = Arrays.stream(resolver.getDeclaredMethods())
             .filter(m -> Modifier.isPublic(m.getModifiers()) && Arrays.equals(m.getParameterTypes(),
                 new Class<?>[]{String.class, String.class, String.class, List.class}))

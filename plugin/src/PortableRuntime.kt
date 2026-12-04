@@ -17,7 +17,6 @@ import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.ZipInputStream
 
 internal object PortableRuntime {
-    private const val executable = "ffmpeg.exe"
     private val prepareLock = ReentrantLock()
     private val bundleId by lazy {
         val id = resource("automix-runtime.sha256").bufferedReader().use { it.readText().trim() }
@@ -41,7 +40,7 @@ internal object PortableRuntime {
                     try {
                         unpack(staging)
                         checkDspInterrupted()
-                        check(Files.isRegularFile(staging.resolve(executable))) { "内置 FFmpeg 文件不完整" }
+                        check(hasBeatRuntime(staging)) { "内置节拍分析运行环境不完整" }
                         Files.createFile(staging.resolve(".ready"))
                         deleteDirectory(runtime)
                         try {
@@ -56,7 +55,7 @@ internal object PortableRuntime {
             }
             return runtime
         } catch (e: FileLockInterruptionException) {
-            throw InterruptedException("FFmpeg 安装已取消").apply { initCause(e) }
+            throw InterruptedException("节拍分析运行环境安装已取消").apply { initCause(e) }
         } finally {
             prepareLock.unlock()
         }
@@ -64,9 +63,10 @@ internal object PortableRuntime {
 
     private fun ready(directory: Path): Boolean =
         Files.isDirectory(directory, NOFOLLOW_LINKS) && Files.isRegularFile(directory.resolve(".ready")) &&
-            Files.isRegularFile(directory.resolve(executable)) &&
-            Files.isRegularFile(directory.resolve(BeatModelWorker.EXECUTABLE)) &&
-            Files.isRegularFile(directory.resolve(BeatModelWorker.ORT_DLL)) &&
+            hasBeatRuntime(directory)
+
+    private fun hasBeatRuntime(directory: Path): Boolean =
+        Files.isRegularFile(directory.resolve(BeatModelWorker.EXECUTABLE)) &&
             Files.isRegularFile(directory.resolve(BeatModelWorker.MODEL_FILE))
 
     private fun resource(name: String) = checkNotNull(PortableRuntime::class.java.getResourceAsStream("/$name")) {

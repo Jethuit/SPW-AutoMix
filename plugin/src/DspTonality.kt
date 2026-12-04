@@ -41,16 +41,31 @@ internal object DspTonality {
     private data class Peak(val frame: Int, val pitch: Double, val weight: Double)
     private data class SpectralPeaks(val levels: DoubleArray, val peaks: List<Peak>)
 
-    fun estimate(samples: FloatArray, sampleRate: Int): Key? {
-        if (samples.size < 2 * sampleRate) return null
+    data class Sections(val global: Key?, val intro: Key?, val outro: Key?)
+
+    fun estimateSections(samples: FloatArray, sampleRate: Int): Sections {
+        if (samples.size < 2 * sampleRate) return Sections(null, null, null)
         val (levels, peaks) = samplePeaks(samples, sampleRate)
+        val seconds = samples.size.toDouble() / sampleRate
+        val edge = (levels.size * (seconds * 0.25).coerceIn(8.0, 45.0) / seconds)
+            .toInt().coerceIn(1, levels.size)
+        return Sections(
+            estimate(levels, peaks, 0, levels.size),
+            estimate(levels, peaks, 0, edge),
+            estimate(levels, peaks, levels.size - edge, levels.size)
+        )
+    }
+
+    private fun estimate(allLevels: DoubleArray, peaks: List<Peak>, from: Int, to: Int): Key? {
+        val levels = allLevels.copyOfRange(from, to)
+        if (levels.size < 8) return null
         val threshold = maxOf(1e-6, samplePercentile(levels, 0.8) * 0.035)
 
         var tuningReal = 0.0
         var tuningImaginary = 0.0
         var totalWeight = 0.0
         for (peak in peaks) {
-            if (levels[peak.frame] < threshold) continue
+            if (peak.frame !in from until to || allLevels[peak.frame] < threshold) continue
             val angle = 2.0 * PI * peak.pitch
             tuningReal += cos(angle) * peak.weight
             tuningImaginary += sin(angle) * peak.weight
@@ -64,13 +79,13 @@ internal object DspTonality {
         val chroma = Array(levels.size) { DoubleArray(NOTES) }
         val bass = Array(levels.size) { DoubleArray(NOTES) }
         for (peak in peaks) {
-            if (levels[peak.frame] < threshold) continue
+            if (peak.frame !in from until to || allLevels[peak.frame] < threshold) continue
             val tuned = peak.pitch - tuning
             val pitch = round(tuned).toInt()
             if (abs(tuned - pitch) > 0.38) continue
             val note = Math.floorMod(pitch, NOTES)
-            chroma[peak.frame][note] += peak.weight
-            if (pitch in 40..62) bass[peak.frame][note] += peak.weight
+            chroma[peak.frame - from][note] += peak.weight
+            if (pitch in 40..62) bass[peak.frame - from][note] += peak.weight
         }
         if (normalizeFrames(chroma) < 8) return null
         normalizeFrames(bass)

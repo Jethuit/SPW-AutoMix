@@ -1,0 +1,555 @@
+@file:OptIn(
+    androidx.compose.runtime.InternalComposeApi::class,
+    androidx.compose.ui.ExperimentalComposeUiApi::class,
+    com.moriafly.salt.ui.UnstableSaltUiApi::class,
+    com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi::class
+)
+package automix
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.*
+import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
+import com.xuncorp.spw.workshop.api.WorkshopApi
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
+import kotlin.math.*
+
+internal data class TrackWaves(
+    val peaks: IntArray,
+    val low: IntArray,
+    val mid: IntArray,
+    val high: IntArray,
+    val beats: DoubleArray,
+    val downbeats: DoubleArray,
+    val duration: Double,
+    val lufs: Double,
+    val keyLabel: String?
+)
+
+internal data class PairAnalysisSnapshot(
+    val waveA: TrackWaves,
+    val waveB: TrackWaves,
+    val autoPlan: Plan,
+    val reasons: List<String>
+)
+
+internal data class PairSnapshotKey(
+    val pair: String,
+    val pathA: String,
+    val pathB: String,
+    val mode: MixAlgorithm,
+    val analysis: AnalysisAlgorithm = AnalysisAlgorithm.Legacy
+)
+
+internal data class EditorPair(
+    val outgoing: MediaItem?,
+    val incoming: MediaItem?,
+    val rowKeys: Pair<String, String>? = null
+) {
+    fun isSameSelection(other: EditorPair): Boolean =
+        outgoing?.id == other.outgoing?.id && incoming?.id == other.incoming?.id &&
+            (rowKeys == null || other.rowKeys == null || rowKeys == other.rowKeys)
+
+    companion object {
+        fun displayed(queue: QueueView, pinned: EditorPair?) =
+            pinned ?: EditorPair(
+                queue.nextPair?.first,
+                queue.nextPair?.second,
+                queue.nextPairQueueIds?.let { (a, b) -> a.toString() to b.toString() }
+            )
+    }
+}
+
+internal class AutoMixUiCache {
+    var library: List<MediaItem> = emptyList()
+    var queue: QueueView = QueueView()
+    var playlists: List<SpwPlaylist> = emptyList()
+    var selectedPlaylistId: String? = null
+    var pinnedPair: EditorPair? = null
+    var playlistTab: String = "queue"
+    var initialized: Boolean = false
+    val covers = PlaylistCoverStore()
+    val trackMetadata = mutableStateMapOf<String, TrackAnalysisMetadata>()
+    val pairCache = object : LinkedHashMap<PairSnapshotKey, PairAnalysisSnapshot>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PairSnapshotKey, PairAnalysisSnapshot>) = size > 12
+    }
+    val editHistories = mutableMapOf<String, TransitionEditHistory>()
+}
+
+private fun normPathStr(p: String): String = p.trim().replace('/', '\\').lowercase()
+
+
+internal enum class PlanWrite { Save, Delete }
+
+internal data class SpwPlaylistTrack(
+    val item: MediaItem,
+    val syncTrackId: String,
+    val memberIndex: Int = 0,
+    val rowKey: String = syncTrackId
+)
+internal data class PlaylistMember(val syncTrackId: String, val path: String?)
+
+internal data class SpwPlaylist(
+    val id: String,
+    val title: String,
+    val tracks: List<SpwPlaylistTrack>,
+    val members: List<PlaylistMember>,
+    val trackSort: Int = 0,
+    val descending: Boolean = false
+)
+
+internal class EditorLibraryState(
+    private val plugin: MainPlugin,
+    private val cache: AutoMixUiCache,
+    private val scope: CoroutineScope,
+    private val canCommitState: State<Boolean>
+) {
+    var library by mutableStateOf(cache.library)
+        private set
+    var queue by mutableStateOf(cache.queue)
+        private set
+    var playlists by mutableStateOf(cache.playlists)
+        private set
+    var selectedPlaylistId by mutableStateOf(cache.selectedPlaylistId)
+        private set
+    var playlistNote by mutableStateOf("")
+        private set
+    var scanJob by mutableStateOf<Job?>(null)
+        private set
+    var scanProgress by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
+    var scanningQueue by mutableStateOf(false)
+        private set
+    var applyingQueueOrder by mutableStateOf(false)
+        private set
+    var scanNote by mutableStateOf("")
+        private set
+    private var pinnedPair by mutableStateOf(cache.pinnedPair)
+    val writingPlans = mutableStateMapOf<String, PlanWrite>()
+    val following get() = pinnedPair == null
+    val displayedPair get() = EditorPair.displayed(queue, pinnedPair)
+    var playlistTab by mutableStateOf(cache.playlistTab)
+        private set
+    val trackMetadata get() = cache.trackMetadata
+    val covers get() = cache.covers
+    private var metadataRevision by mutableStateOf(0)
+    var message by mutableStateOf(if (cache.initialized) "" else "正在读取队列与曲库…")
+        private set
+    var queueNote by mutableStateOf("")
+        private set
+    var refreshing by mutableStateOf(!cache.initialized)
+        private set
+    var movingQueue by mutableStateOf(false)
+        private set
+    var movingPlaylist by mutableStateOf(false)
+        private set
+    val activePlaylist get() = playlists.firstOrNull { it.id == selectedPlaylistId }
+
+    fun hasUnsavedDraft(key: String, savedPlan: Plan?): Boolean =
+        plugin.drafts[key]?.let { it != savedPlan } == true
+
+    private val queueEntries get() = queue.entries
+
+    fun showPair(selection: EditorPair?) {
+        pinnedPair = selection
+        cache.pinnedPair = selection
+    }
+
+    fun selectPair(selection: EditorPair) {
+        if (pinnedPair == null && selection.isSameSelection(displayedPair)) return
+        showPair(selection)
+    }
+
+    fun selectPair(pair: Pair<MediaItem, MediaItem>, keys: Pair<String, String>? = null) =
+        selectPair(EditorPair(pair.first, pair.second, keys))
+
+    fun selectTab(tab: String) {
+        playlistTab = tab
+        cache.playlistTab = tab
+    }
+
+    private suspend fun awaitMotionSettled() {
+        if (!canCommitState.value) snapshotFlow { canCommitState.value }.first { it }
+    }
+
+    private suspend fun buildSpwPlaylists(bridge: HostPlayback, tracks: List<MediaItem>): List<SpwPlaylist> =
+        withContext(Dispatchers.IO) {
+            val sources = bridge.loadPlaylists()
+            val byId = tracks.associateBy { it.id }
+            val byPath = tracks.associateBy { normPathStr(it.path) }
+            sources.map { source ->
+                val entries = source.tracks.map { track ->
+                    val item = (track.id?.let(byId::get)) ?: track.path?.let { byPath[normPathStr(it)] }
+                    PlaylistMember(track.syncTrackId, item?.path ?: track.path?.takeIf { it.isNotBlank() }) to item
+                }
+                val seenSyncIds = mutableMapOf<String, Int>()
+                val mapped = entries.mapIndexedNotNull { memberIndex, (entry, item) ->
+                    item?.let {
+                        val occurrence = seenSyncIds[entry.syncTrackId] ?: 0
+                        seenSyncIds[entry.syncTrackId] = occurrence + 1
+                        SpwPlaylistTrack(it, entry.syncTrackId, memberIndex, "${entry.syncTrackId}#$occurrence")
+                    }
+                }
+                SpwPlaylist(source.id, source.title, mapped, entries.map { it.first }, source.sort, source.descending)
+            }
+        }
+
+    private suspend fun loadSpwPlaylists(tracks: List<MediaItem>) {
+        if (tracks.isEmpty()) {
+            val cleared = playlists.map { playlist ->
+                playlist.copy(tracks = emptyList(), members = playlist.members.map { it.copy(path = null) })
+            }
+            playlists = cleared
+            cache.playlists = cleared
+        }
+        val bridge = plugin.bridge ?: return
+        try {
+            val parsed = buildSpwPlaylists(bridge, tracks)
+            awaitMotionSettled()
+            playlists = parsed
+            cache.playlists = parsed
+            if (selectedPlaylistId == null || parsed.none { it.id == selectedPlaylistId }) {
+                val nextId = (parsed.firstOrNull { it.tracks.size >= 2 } ?: parsed.firstOrNull())?.id
+                selectedPlaylistId = nextId
+                cache.selectedPlaylistId = nextId
+            }
+            playlistNote = ""
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            playlistNote = e.message ?: "读取歌单失败"
+        }
+    }
+
+    private suspend fun refreshLists(deferCommit: Boolean = false) {
+        if (!cache.initialized || !deferCommit) refreshing = true
+        try {
+            val tracks = withContext(Dispatchers.IO) {
+                WorkshopApi.library.getAllTracks().toCompletableFuture().get()
+                    .filter { it.path.isNotBlank() && it.id.isNotBlank() }
+            }
+            if (deferCommit) awaitMotionSettled()
+            library = tracks
+            cache.library = tracks
+            cache.initialized = true
+            message = if (tracks.size < 2) "曲库不足两首歌曲" else ""
+            loadSpwPlaylists(tracks)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            message = "读取曲库失败，请检查曲库读取权限"
+        } finally {
+            refreshing = false
+        }
+    }
+
+    fun removeSavedPair(from: MediaItem, to: MediaItem) {
+        val key = pairKey(from.id, to.id)
+        val saved = plugin.plans.value[key] ?: return
+        if (key in writingPlans) return
+        writingPlans[key] = PlanWrite.Delete
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { plugin.remove(from.id, to.id) }
+                if (plugin.drafts[key] == saved) plugin.drafts.remove(key)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                val reason = failure.message ?: failure.javaClass.simpleName
+                WorkshopApi.ui.toast("删除失败 · $reason", WorkshopApi.Ui.ToastType.Error)
+            } finally {
+                writingPlans.remove(key)
+            }
+        }
+    }
+
+    fun handleMoveQueue(fromIdx: Int, toIdx: Int, onRejected: () -> Unit) {
+        val bridge = plugin.bridge
+        if (bridge == null || movingQueue || scanningQueue || fromIdx !in queueEntries.indices ||
+            toIdx !in queueEntries.indices || fromIdx == toIdx) {
+            onRejected()
+            return
+        }
+        val from = queueEntries[fromIdx]
+        val to = queueEntries[toIdx]
+        val snapshot = queue
+        movingQueue = true
+        queueNote = "正在同步队列顺序…"
+        scope.launch {
+            var confirmed = false
+            try {
+                confirmed = bridge.moveQueueItem(snapshot, from, to)
+                if (confirmed) bridge.rescheduleAutomix()
+                queueNote = if (confirmed) "已同步 SPW 播放队列顺序" else "队列顺序未确认，请刷新后重试"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                queueNote = "播放队列调整失败 · ${e.cause?.message ?: e.message ?: e.javaClass.simpleName}"
+            } finally {
+                if (!confirmed) onRejected()
+                movingQueue = false
+            }
+        }
+    }
+
+    fun handleMovePlaylist(playlistId: String, fromIdx: Int, toIdx: Int, onRejected: () -> Unit) {
+        if (movingPlaylist || plugin.bridge?.canReorderPlaylists != true) {
+            onRejected()
+            return
+        }
+        val pl = playlists.firstOrNull { it.id == playlistId }
+        if (pl == null || scanJob != null || pl.tracks.size != pl.members.size ||
+            fromIdx !in pl.tracks.indices || toIdx !in pl.tracks.indices || fromIdx == toIdx) {
+            onRejected()
+            return
+        }
+        val nextTracks = pl.tracks.toMutableList()
+            .apply { add(toIdx, removeAt(fromIdx)) }
+            .mapIndexed { idx, track -> track.copy(memberIndex = idx) }
+        val switchedSort = pl.trackSort != 0 || pl.descending
+        movingPlaylist = true
+        playlistNote = "正在同步歌单顺序…"
+        playlists = playlists.map {
+            if (it.id == playlistId) it.copy(
+                tracks = nextTracks,
+                members = nextTracks.map { track -> PlaylistMember(track.syncTrackId, track.item.path) },
+                trackSort = 0,
+                descending = false
+            ) else it
+        }
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    plugin.bridge?.reorderPlaylist(playlistId, nextTracks.map { it.syncTrackId })
+                        ?: Result.failure(IllegalStateException("宿主桥接未就绪"))
+                }
+                result.onSuccess {
+                    playlistNote = if (switchedSort) {
+                        "已同步 SPW 歌单顺序（已切换为自定义正序）"
+                    } else {
+                        "已同步 SPW 歌单顺序"
+                    }
+                }.onFailure { err ->
+                    playlistNote = "歌单排序写回失败：${err.message ?: err.javaClass.simpleName}"
+                    loadSpwPlaylists(library)
+                }
+            } finally {
+                movingPlaylist = false
+            }
+        }
+    }
+
+    fun scanTracks(paths: List<String?>, queueOrder: QueueOrder? = null) {
+        if (scanJob != null) return
+        val bridge = plugin.bridge
+        val scanAlgorithm = plugin.algorithm.value
+        val total = paths.size
+        scanningQueue = queueOrder != null
+        if (scanningQueue) queueNote = "" else scanNote = ""
+        scanProgress = 0 to total
+        fun report(text: String) {
+            if (queueOrder == null) scanNote = text else queueNote = text
+        }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val scan = plugin.worker.scanPlaylist(paths, scanAlgorithm, forSequence = queueOrder != null) { done ->
+                    scanProgress = done to total
+                }
+                metadataRevision++
+                if (scan.analyzed == 0) {
+                    report(listOfNotNull("没有可分析的歌曲", scan.firstTrackError).joinToString(" · "))
+                    return@launch
+                }
+                if (queueOrder == null) {
+                    report("扫描完成 · 已分析 ${scan.analyzed}/$total 首" +
+                        if (scan.analyzed < total) " · ${total - scan.analyzed} 首无法分析" else "")
+                    return@launch
+                }
+
+                val anchored = queueOrder.fixedPrefix > 0
+                val result = plugin.worker.sequenceTracks(
+                    paths,
+                    scanAlgorithm,
+                    anchorFirst = anchored,
+                    scanned = scan.summaries
+                )
+                if (result.analyzed < 2) {
+                    report("可分析的歌曲不足两首")
+                    return@launch
+                }
+                val fixed = queueOrder.fixedPrefix
+                val offset = (fixed - 1).coerceAtLeast(0)
+                val target = queueOrder.ids.take(fixed) + result.all.map { it + offset }
+                    .filter { it >= fixed }.map { queueOrder.ids[it] }
+                ensureActive()
+                applyingQueueOrder = true
+                val outcome = withContext(NonCancellable + Dispatchers.IO) {
+                    checkNotNull(bridge).reorderUpcoming(queueOrder, target)
+                }
+                report(when {
+                    !outcome.complete && outcome.moves > 0 -> "宿主队列已变化，已停止重排 · 已确认 ${outcome.moves} 次移动"
+                    !outcome.complete -> "宿主队列已变化，请重新重排"
+                    outcome.moves == 0 -> "当前队列已是推荐顺序"
+                    else -> "已重排接下来 ${target.size - fixed} 首歌曲"
+                })
+            } catch (e: CancellationException) {
+                if (!applyingQueueOrder) report("扫描已取消")
+                throw e
+            } catch (e: Exception) {
+                val error = if (queueOrder == null) "扫描失败" else "队列重排失败"
+                report("$error · ${e.cause?.message ?: e.message ?: e.javaClass.simpleName}")
+            } finally {
+                applyingQueueOrder = false
+                scanningQueue = false
+                scanProgress = null
+                scanJob = null
+            }
+        }
+        scanJob = job
+        job.start()
+    }
+
+    fun reorderUpcomingQueue() {
+        if (movingQueue || refreshing || plugin.bridge?.canReorderQueue != true) return
+        val snapshot = QueueOrder(queue.order, queue.currentIndex, queue.shuffled)
+        if (snapshot.shuffled || snapshot.ids.size - snapshot.fixedPrefix < 2) return
+        val pathsById = queue.entries.associate { it.queueId to it.item.path }
+        val keys = snapshot.ids.drop((snapshot.fixedPrefix - 1).coerceAtLeast(0))
+        scanTracks(keys.map(pathsById::get), snapshot)
+    }
+
+    fun playFromList(action: (HostPlayback) -> Unit) {
+        val bridge = plugin.bridge ?: return
+        try {
+            plugin.worker.stopPreview()
+            action(bridge)
+        } catch (e: Exception) {
+            val reason = e.cause?.message ?: e.message ?: "宿主播放接口不可用"
+            WorkshopApi.ui.toast("播放歌曲失败 · $reason", WorkshopApi.Ui.ToastType.Error)
+        }
+    }
+
+    fun queueNextTracks(tracks: List<MediaItem>) {
+        val bridge = plugin.bridge ?: return
+        if (tracks.isEmpty()) return
+        try {
+            bridge.addTracksToPlayNext(tracks)
+        } catch (e: Exception) {
+            val reason = e.cause?.message ?: e.message ?: "宿主队列接口不可用"
+            WorkshopApi.ui.toast("添加到下一首失败 · $reason", WorkshopApi.Ui.ToastType.Error)
+        }
+    }
+
+    fun queueNextFromQueue(entry: QueueTrackEntry) {
+        val bridge = plugin.bridge ?: return
+        if (movingQueue || scanningQueue) return
+        movingQueue = true
+        scope.launch {
+            try {
+                if (!bridge.moveQueueTrackToNext(entry)) {
+                    WorkshopApi.ui.toast("无法调整下一首，请刷新队列后重试", WorkshopApi.Ui.ToastType.Warning)
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val reason = e.cause?.message ?: e.message ?: "宿主队列接口不可用"
+                WorkshopApi.ui.toast("设置下一首失败 · $reason", WorkshopApi.Ui.ToastType.Error)
+            } finally {
+                movingQueue = false
+            }
+        }
+    }
+
+
+    fun choosePlaylist(id: String) {
+        selectedPlaylistId = id
+        cache.selectedPlaylistId = id
+        scanNote = ""
+        playlistNote = ""
+    }
+
+    fun refreshFromPanel() {
+        refreshing = true
+        queueNote = ""
+        scope.launch {
+            refreshLists()
+            metadataRevision++
+        }
+    }
+
+    @Composable
+    fun Observe(host: HostPlayback?, analysisAlgorithm: AnalysisAlgorithm, playlistScroll: LazyListState) {
+        var lastAnalysisMode by remember(cache) { mutableStateOf(analysisAlgorithm) }
+        LaunchedEffect(analysisAlgorithm) {
+            if (analysisAlgorithm != lastAnalysisMode) {
+                lastAnalysisMode = analysisAlgorithm
+                trackMetadata.clear()
+                metadataRevision++
+            }
+        }
+        val activePlaylist = activePlaylist
+        LaunchedEffect(plugin, host) { refreshLists(deferCommit = true) }
+
+        LaunchedEffect(host, library) {
+            val bridge = host ?: return@LaunchedEffect
+            val states = bridge.queueStates()
+            states.collect { state ->
+                val next = withContext(Dispatchers.Default) { bridge.queueView(state, library) }
+                awaitMotionSettled()
+                // The state can advance while mapping the library or waiting for the page animation.
+                if (states.value == state) {
+                    queue = next
+                    cache.queue = next
+                }
+            }
+        }
+
+        val metadataPathsByKey = remember(playlistTab, queueEntries, activePlaylist) {
+            when (playlistTab) {
+                "queue" -> queueEntries.associate { playlistRowKey(it.queueId.toString()) to it.item.path }
+                "playlists" -> activePlaylist?.tracks.orEmpty().associate { playlistRowKey(it.rowKey) to it.item.path }
+                else -> emptyMap()
+            }
+        }
+        val metadataRequest by rememberUpdatedState(Triple(metadataRevision, playlistScroll, metadataPathsByKey))
+        val selectedMetadataPaths by rememberUpdatedState(listOfNotNull(displayedPair.outgoing?.path, displayedPair.incoming?.path))
+        LaunchedEffect(plugin) {
+            snapshotFlow<Pair<Int, Set<String>>?> {
+                if (!canCommitState.value) return@snapshotFlow null
+                val (revision, scroll, pathsByKey) = metadataRequest
+                revision to buildSet<String> {
+                    addAll(selectedMetadataPaths)
+                    scroll.layoutInfo.visibleItemsInfo.forEach { item ->
+                        (item.key as? String)?.let(pathsByKey::get)?.let(::add)
+                    }
+                }
+            }.collect { request ->
+                val (_, paths) = request ?: return@collect
+                for (batch in paths.chunked(30)) {
+                    val before = batch.associateWith { trackMetadata[it] }
+                    val cached = try {
+                        plugin.worker.cachedTrackMetadata(batch)
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (_: Exception) {
+                        break
+                    }
+                    awaitMotionSettled()
+                    val toPut = mutableMapOf<String, TrackAnalysisMetadata>()
+                    val toRemove = mutableListOf<String>()
+                    for (path in batch) {
+                        // A pair can finish analysis while the cache lookup is in progress.
+                        if (trackMetadata[path] === before[path]) {
+                            val value = cached[path]
+                            if (value == null) {
+                                if (path in trackMetadata) toRemove += path
+                            } else if (trackMetadata[path] != value) {
+                                toPut[path] = value
+                            }
+                        }
+                    }
+                    if (toPut.isNotEmpty()) trackMetadata.putAll(toPut)
+                    for (path in toRemove) trackMetadata.remove(path)
+                }
+            }
+        }
+
+    }
+}

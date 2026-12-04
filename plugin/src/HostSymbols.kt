@@ -1,11 +1,18 @@
 package automix
 
 import net.bytebuddy.jar.asm.*
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
 import java.lang.invoke.MethodType
 import java.net.JarURLConnection
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.jar.JarFile
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 internal const val PLAYBACK_CONTROLLER = "com.xuncorp.voxzen.service.PlaybackController"
 
@@ -123,6 +130,115 @@ internal class HostSymbols private constructor(
             error("无法读取宿主字节码 · ${resource.protocol}")
         }
 
+        fun readCached(source: Path, loader: ClassLoader, spwVersion: String, cache: Path): HostSymbols {
+            if (!Files.isRegularFile(source)) return read(source, loader)
+            val attrs = Files.readAttributes(source, BasicFileAttributes::class.java)
+            val key = "$spwVersion/${attrs.size()}/${attrs.lastModifiedTime()}"
+            val types = readIndex(cache, key)
+            if (types != null) return HostSymbols(loader, types)
+
+            val scanned = read(source, loader)
+            val after = Files.readAttributes(source, BasicFileAttributes::class.java)
+            if (attrs.size() == after.size() && attrs.lastModifiedTime() == after.lastModifiedTime()) {
+                try {
+                    writeIndex(cache, key, scanned.types.values)
+                } catch (_: IOException) {
+                    // Host integration can start even if its optional index cannot be saved.
+                }
+            }
+            return scanned
+        }
+
+        private fun readIndex(cache: Path, key: String): Map<String, HostType>? = try {
+            DataInputStream(GZIPInputStream(Files.newInputStream(cache)).buffered()).use { input ->
+                if (input.readInt() != INDEX_VERSION || input.readUTF() != key) return null
+
+                fun count(): Int = input.readInt().also { require(it in 0..50_000) }
+                fun texts() = List(count()) { input.readUTF() }
+                fun optional() = if (input.readBoolean()) input.readUTF() else null
+                fun symbol() = HostSymbol(input.readUTF(), input.readUTF(), input.readUTF())
+                fun member(owner: String) = HostSymbol(owner, input.readUTF(), input.readUTF())
+                fun symbols() = List(count()) { symbol() }
+                val types = buildMap {
+                    repeat(count()) {
+                        check(!Thread.currentThread().isInterrupted) { "宿主适配已取消" }
+                        val owner = input.readUTF()
+                        val type = HostType(owner)
+                        type.original += texts()
+                        repeat(count()) { type.fields[member(owner)] = optional() }
+                        repeat(count()) {
+                            val method = HostMethod(member(owner), input.readInt(), optional())
+                            method.calls += symbols()
+                            method.reads += symbols()
+                            method.writes += symbols()
+                            method.strings += texts()
+                            type.methods += method
+                        }
+                        put(owner, type)
+                    }
+                }
+                types.takeIf { types.isNotEmpty() && input.read() == -1 }
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+
+        private fun writeIndex(cache: Path, key: String, types: Collection<HostType>) {
+            Files.createDirectories(cache.parent)
+            val temporary = Files.createTempFile(cache.parent, "host-symbols-", ".tmp")
+            try {
+                DataOutputStream(GZIPOutputStream(Files.newOutputStream(temporary)).buffered()).use { output ->
+                    fun optional(value: String?) {
+                        output.writeBoolean(value != null)
+                        if (value != null) output.writeUTF(value)
+                    }
+                    fun member(symbol: HostSymbol) {
+                        output.writeUTF(symbol.name)
+                        output.writeUTF(symbol.descriptor)
+                    }
+                    fun symbols(symbols: Collection<HostSymbol>) {
+                        output.writeInt(symbols.size)
+                        for (symbol in symbols) {
+                            output.writeUTF(symbol.owner)
+                            member(symbol)
+                        }
+                    }
+                    fun texts(values: Collection<String>) {
+                        output.writeInt(values.size)
+                        values.forEach(output::writeUTF)
+                    }
+                    output.writeInt(INDEX_VERSION)
+                    output.writeUTF(key)
+                    output.writeInt(types.size)
+                    for (type in types) {
+                        check(!Thread.currentThread().isInterrupted) { "宿主适配已取消" }
+                        output.writeUTF(type.owner)
+                        texts(type.original)
+                        output.writeInt(type.fields.size)
+                        for ((field, signature) in type.fields) {
+                            member(field)
+                            optional(signature)
+                        }
+                        output.writeInt(type.methods.size)
+                        for (method in type.methods) {
+                            member(method.symbol)
+                            output.writeInt(method.access)
+                            optional(method.signature)
+                            symbols(method.calls)
+                            symbols(method.reads)
+                            symbols(method.writes)
+                            texts(method.strings)
+                        }
+                    }
+                }
+                Files.move(temporary, cache, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } finally {
+                Files.deleteIfExists(temporary)
+            }
+        }
+
         fun read(source: Path, loader: ClassLoader): HostSymbols {
             val types = mutableMapOf<String, HostType>()
             fun relevant(name: String) = name.endsWith(".class") &&
@@ -201,9 +317,11 @@ internal class HostSymbols private constructor(
             return HostSymbols(loader, types)
         }
 
+        // Increment whenever the indexed bytecode or the serialized layout changes.
+        private const val INDEX_VERSION = 1
         private val MARKERS = listOf(
             "androidx/compose/runtime/", "androidx/navigation3/runtime/", "com/xuncorp/spc/morvanium/automix/",
-            "com/xuncorp/spc/core/queue/", "PiscesPlayer;", "PiscesMediaItem;", "PlaylistRepo;",
+            "com/xuncorp/spc/core/queue/", "com/xuncorp/pisces/automix/", "PiscesPlayer;", "PiscesMediaItem;", "PlaylistRepo;",
             "PlaylistRepo\$Companion;", "PlaylistTrackOrderUpdate;", "TrackSort;", "com/moriafly/salt/ui/Salt",
             "com/xuncorp/voxzen/data/entity/Playlist;", "com/xuncorp/voxzen/data/AppDatabase;"
         )

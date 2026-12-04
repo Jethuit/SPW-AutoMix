@@ -14,7 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 
 internal enum class WindowBackdrop { Solid, Acrylic, Mica, Wallpaper }
@@ -27,14 +27,12 @@ internal fun hostBackdrop(windowStyle: String?, hasWallpaper: Boolean): WindowBa
 }
 
 /** Keeps the native viewport composed during the transition to and from AutoMix. */
-internal class HostBackdrop(symbols: HostSymbols, val site: HostUiSite) {
+internal class HostBackdrop @JvmOverloads constructor(
+    symbols: HostSymbols, val site: HostUiSite, private val appearance: HostAppearanceSettings = HostAppearanceSettings(symbols)
+) {
     private val layout = symbols.method(site.target)
     private val invokeContent = Class.forName("kotlin.jvm.functions.Function3")
         .getMethod("invoke", Any::class.java, Any::class.java, Any::class.java)
-    private val config = symbols.resolve(symbols.named("com.xuncorp.voxzen.util.AppConfig"))
-    private val configInstance = config.getField("INSTANCE")
-    private val windowStyle = config.getMethod("getSpwWindowStyle").also { check(it.returnType.isEnum) }
-    private val wallpaperPath = runCatching { config.getMethod("getWallpaperFilePath") }.getOrNull()
     private var mounted by mutableStateOf(false)
     private var backdrop by mutableStateOf(WindowBackdrop.Solid)
 
@@ -45,17 +43,11 @@ internal class HostBackdrop(symbols: HostSymbols, val site: HostUiSite) {
     fun Observe() {
         if (!mounted) return
         LaunchedEffect(this) {
-            while (true) {
+            appearance.backdropRevision.collectLatest {
                 val next = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val instance = configInstance.get(null)
-                        val style = (windowStyle.invoke(instance) as? Enum<*>)?.name
-                        val hasWallpaper = (wallpaperPath?.invoke(instance) as? String)?.isNotBlank() == true
-                        hostBackdrop(style, hasWallpaper)
-                    }.getOrDefault(WindowBackdrop.Solid)
+                    runCatching(appearance::backdrop).getOrDefault(WindowBackdrop.Solid)
                 }
-                if (next != backdrop) backdrop = next
-                delay(1_000L)
+                backdrop = next
             }
         }
     }

@@ -33,29 +33,38 @@ internal object DspLogMel {
 
     private val filterbank: Array<MelBand> = buildSlaneyFilterbank()
 
-    data class Spectrogram(val frames: Int, val data: FloatArray)
+    data class Spectrogram(val frames: Int, val data: FloatArray, val lowRatio: DoubleArray)
 
-    fun extract(samples: FloatArray): Spectrogram {
+    fun frameCount(samples: FloatArray): Int = if (samples.isEmpty()) 0 else 1 + samples.size / HOP
+
+    fun extract(samples: FloatArray, firstFrame: Int = 0, lastFrame: Int = frameCount(samples)): Spectrogram {
         checkDspInterrupted()
-        if (samples.isEmpty()) return Spectrogram(0, FloatArray(0))
-        val paddedLength = samples.size + 2 * PAD
-        val frameCount = 1 + (paddedLength - N_FFT) / HOP
+        require(firstFrame in 0..lastFrame && lastFrame <= frameCount(samples))
+        val frameCount = lastFrame - firstFrame
+        if (frameCount == 0) return Spectrogram(0, FloatArray(0), DoubleArray(0))
         val out = FloatArray(frameCount * N_MELS)
+        val lowRatio = DoubleArray(frameCount)
         val fft = DspFft(N_FFT)
         val mag = DoubleArray(N_FREQS)
 
         for (frame in 0 until frameCount) {
             if ((frame and 63) == 0) checkDspInterrupted()
-            val frameStart = frame * HOP - PAD
+            val frameStart = (firstFrame + frame) * HOP - PAD
             fillWindowedFrame(samples, frameStart, fft.real)
             fft.imaginary.fill(0.0)
             fft.transform()
 
+            var lowPower = 0.0
+            var totalPower = 0.0
             for (bin in 0 until N_FREQS) {
                 val re = fft.real[bin]
                 val im = fft.imaginary[bin]
-                mag[bin] = sqrt(re * re + im * im) * INV_SQRT_NFFT
+                val power = re * re + im * im
+                mag[bin] = sqrt(power) * INV_SQRT_NFFT
+                if (bin in 2..371) totalPower += power
+                if (bin in 2..9) lowPower += power
             }
+            lowRatio[frame] = lowPower / (totalPower + 512.0 * 512.0 * 1e-12)
 
             val rowOffset = frame * N_MELS
             for (mel in 0 until N_MELS) {
@@ -69,7 +78,7 @@ internal object DspLogMel {
                 out[rowOffset + mel] = ln1p(LOG_MULTIPLIER * sum).toFloat()
             }
         }
-        return Spectrogram(frameCount, out)
+        return Spectrogram(frameCount, out, lowRatio)
     }
 
     private fun fillWindowedFrame(samples: FloatArray, frameStart: Int, dest: DoubleArray) {

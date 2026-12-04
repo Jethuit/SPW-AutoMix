@@ -30,13 +30,13 @@
 - **双规划算法 + 可选 AI 节拍引擎**：规划层支持原版 **J算法** 与 Spotify Mix 风格的 **G算法**（逐拍多特征与短时响度评估）；分析层默认使用低开销的 **传统算法**，也可一键切换至离线内置的 **AI 算法（Beat This! `small0`）** 获取更精准的拍点、强拍与局部 Intro/Outro BPM。
 - **全实播过渡预设与实时 BASS_FX**：内置 10 套可实播过渡预设（淡化、上升、混音、起伏、融入、瞬切、渐融、涌升、余韵、无过渡），实播链路支持高通/低通、三频段均衡、节拍同步回声与 Freeverb 混响；过渡长度覆盖 1 至 16 小节。
 - **双轨波形编辑器**：上下同屏呈现退出曲（A 轨）与进入曲（B 轨）的三频波形、四角进出点时间、BPM、Camelot 调性（如 `C♯m · 12A`）及小节强拍；拖动波形即可改切点，点击下方三频圆点可按浅色 / 深色主题分别自定义波形配色。
-- **所听即所得的无缝接管**：试听自动将双轨响度匹配至 −14 LUFS；实际切歌按 **手动保存方案 → 后台自动推荐 → 原速匹配回退** 的优先级无缝接管。
+- **试听与实播**：试听跟随 SPW 的音量平衡设置。实际切歌依次采用 **手动保存方案 → 后台自动推荐 → 原速匹配回退**。
 - **队列智能重排、插队与歌单预分析**：保留已播与当前播放曲目，按 BPM、调性与衔接连贯性自动重排后续播放队列；支持一键「添加到下一首」与歌单预扫描缓存。
 - **原生 SaltUI 体验**：自动跟随 SPW 的明暗主题及亚克力、云母、壁纸材质；支持跟随播放、拖拽调序与一键定位当前曲目。
 
 ## 安装与启用
 
-> 运行环境：**Windows x64** · **Salt Player for Windows**（已在 **1.19.3** 验证）· 安装包内置 FFmpeg 与 `Beat This! small0` 本地推理环境，**开箱即用、完全离线**。
+> 运行环境：**Windows x64** · **Salt Player for Windows**· 通过宿主 BASS 解码，离线版包含 `Beat This! small0` 模型和 Worker，由 SPW 的 ONNX Runtime 执行。
 
 1. 前往 [Releases](https://github.com/Jethuit/SPW-AutoMix/releases) 下载 `SPW-AutoMix-v*.spmod`，在 SPW 的 **创意工坊** 中导入。
 2. 授予两项权限并启用插件：
@@ -74,28 +74,27 @@
 - **部分歌曲在扫描时被跳过？**
   单曲首次音频分析上限为 15 分钟，超长音频会自动跳过；已有的有效分析缓存仍会正常复用。
 - **分析缓存保存在哪里？**
-  位于插件配置目录下的 `analysis/` 文件夹，删除后会在下次使用时自动重新分析。
+  位于插件配置目录下的 `analysis/tracks.sqlite3`。首次打开的曲目会自动分析并写入缓存。
 
 ## 从源码构建
 
 ### 环境要求
-- **基础依赖**：Python 3.12+，本机已安装 Salt Player for Windows（用于读取宿主编译接口）。
-- **离线完整版额外依赖**：MSYS2（含 GNU Make、NASM）与 LLVM-MinGW 20261117（UCRT、x86_64），可通过 `AUTOMIX_FFMPEG_BASH` 和 `AUTOMIX_FFMPEG_LLVM_BIN` 指定对应路径。
+- **基础依赖**为 Python 3.12+、完整 JDK 25、Kotlin 编译器及本机安装的 Salt Player for Windows。构建会使用 ProGuard 裁剪随包的 UI 依赖。
+- **离线版额外依赖**为 LLVM-MinGW 20261117（UCRT、x86_64）。可用 `AUTOMIX_BEAT_LLVM_BIN` 指向它的 `bin/` 目录。
 
 ### 构建命令
 
 ```powershell
-# 正式离线版：内置校验后的 FFmpeg，可完全离线使用
+# 离线版，包含 AI 节拍模型和推理 Worker
 py -3 tools/build_plugin.py
 
-# 开发轻量版：调用本机 FFmpeg，适合日常调试
+# 开发轻量版，可用 AUTOMIX_BEAT_DIR 指向本机的 AI 推理运行时
 py -3 tools/build_plugin.py --system-runtime
 ```
 
-### 产物说明
-- 默认输出到 `build/libs/`，可通过 `--output-dir` 指定输出目录。
-- 仅在内置 FFmpeg 源码或构建配方变更时，才需附加 `--ffmpeg-source` 生成新的 `-FFmpeg-source.zip`（包含上游源码压缩包与构建配方）。
-- 轻量版文件名带 `.lite` 后缀，运行时从 SPW 进程的 `PATH` 查找 FFmpeg，也可通过环境变量 `AUTOMIX_FFMPEG` 指定路径（修改后需重启 SPW）。
+默认输出到 `build/libs/`，可用 `--output-dir` 指定目录。轻量版文件名带 `.lite` 后缀。
+
+离线构建使用经过验证的 `beat_this_small0_fp16_weights.onnx`。模型位于 `build/beat-eval/models/`，也可放在 `build/runtime-downloads/`。可用 `tools/beat_eval/pack_small0_fp16.py` 从原始 FP32 ONNX 生成并核对拍点峰值。
 
 ## 项目结构
 
@@ -106,7 +105,7 @@ plugin/src/
   Editor.kt, WaveformColorPicker.kt       双轨波形编辑器、三频调色与右侧播放列表
   QueueReordering.kt, Plan.kt             队列智能重排与曲对方案持久化
 plugin/resources/                         插件配置页与第三方许可文件
-tools/                                    插件打包与 FFmpeg 离线运行时构建脚本
+tools/                                    插件打包、依赖裁剪与 AI 节拍运行时构建脚本
 tests/                                    自动选点与规划回归测试
 docs/                                     产品需求、技术设计与各版本发布说明
 ```
@@ -122,4 +121,4 @@ docs/                                     产品需求、技术设计与各版�
 
 - AutoMix 自有代码采用 [MIT 许可证](LICENSE)。
 - 第三方组件保留各自许可声明：[Beat This!](plugin/resources/META-INF/LICENSE-Beat-This) · [SPW Listen Stats](plugin/resources/META-INF/LICENSE-SPW-Listen-Stats) · [SPW-Lyrics](plugin/resources/META-INF/LICENSE-SPW-Lyrics) · [SaltUI](plugin/resources/META-INF/LICENSE-SaltUI) · [Material Symbols](plugin/resources/META-INF/LICENSE-Material-Symbols) · [Compose 索引工具](tools/LICENSE-RestoreComposeIndex)。
-- 离线包内置的 FFmpeg 以独立子进程运行，采用 LGPL v2.1 或更高版本许可：[构建配方](tools/build_ffmpeg.sh) · [上游源码](https://github.com/FFmpeg/FFmpeg/tree/946fcce07b) · [已发布源码归档包（v0.4.0）](https://github.com/Jethuit/SPW-AutoMix/releases/download/v0.4.0/SPW-AutoMix-v0.4.0-FFmpeg-source.zip)。
+- v0.4.0 发布包采用 LGPL v2.1 或更高版本许可的 FFmpeg。[已发布源码归档包（v0.4.0）](https://github.com/Jethuit/SPW-AutoMix/releases/download/v0.4.0/SPW-AutoMix-v0.4.0-FFmpeg-source.zip)。

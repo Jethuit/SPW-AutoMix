@@ -30,16 +30,31 @@ internal data class DspProfile(
     val lowRatioTail: Double,
     val introBpm: Double? = null,
     val outroBpm: Double? = null,
-    val analyzer: String = "dsp"
+    val analyzer: String = "dsp",
+    val introKey: DspTonality.Key? = null,
+    val outroKey: DspTonality.Key? = null,
+    val beatCoverage: BeatCoverage = BeatCoverage.Full
 )
 
 internal data class DspWaveform(val peaks: IntArray, val low: IntArray, val mid: IntArray, val high: IntArray)
+
+internal data class DspTrackAnalysis(val profile: DspProfile, val waveform: DspWaveform, val mix: DspMixFeatures)
+
+internal enum class BeatCoverage {
+    Full, Intro, Outro;
+
+    fun frames(total: Int): IntRange = when (this) {
+        Full -> 0 until total
+        Intro -> 0 until minOf(total, 3000)
+        Outro -> maxOf(0, total - 3000) until total
+    }
+}
 
 internal object DspAnalysis {
     private const val PROFILE_RATE = 22050
     private const val STFT_SIZE = 1024
     private const val STFT_HOP = 128
-    private const val WAVEFORM_BUCKET = 320 // 20 ms at 16 kHz.
+    private const val WAVEFORM_BUCKET = PROFILE_RATE / 50
     private val stftWindow = DoubleArray(STFT_SIZE) { 0.5 - 0.5 * cos(2.0 * PI * it / STFT_SIZE) }
 
     private data class Section(val b0: Double, val b1: Double, val b2: Double, val a1: Double, val a2: Double)
@@ -61,135 +76,223 @@ internal object DspAnalysis {
         }
     }
 
-    // Same 22,050 Hz K-weighting and 16,000 Hz Butterworth sections as the reference analysis.
+    // The waveform filters are the original bands mapped to 22,050 Hz by a bilinear transform.
     private val kWeight = arrayOf(
         Section(1.4684290427937805, -2.064047116194825, 0.801125598720123, -1.2644297434834626, 0.4699372688025411),
         Section(0.9923454805508523, -1.9846909611017045, 0.9923454805508523, -1.9846323685754361, 0.9847495536279729)
     )
     private val waveLow = arrayOf(
-        Section(0.0017575756077033268, 0.0035151512154066537, 0.0017575756077033268, -1.8779595410500867, 0.8849898434808999)
+        Section(0.000941046521828593, 0.0018820930436571862, 0.000941046521828593, -1.9113721295351689, 0.9151363156224835)
     )
     private val waveMid = arrayOf(
-        Section(0.12074553442913315, 0.2414910688582663, 0.12074553442913315, -0.7988723979864111, 0.32508886970021156),
-        Section(1.0, -2.0, 1.0, -1.8802111560582568, 0.8883303816357775)
+        Section(0.07522701825788411, 0.15045403651576825, 0.07522701825788411, -1.092676663903082, 0.4205206401823599),
+        Section(1.0165502597833618, -2.0331005195667236, 1.0165502597833618, -1.9132830570578703, 0.9176288220893901)
     )
     private val waveHigh = arrayOf(
-        Section(0.4898083010035343, -0.9796166020070686, 0.4898083010035343, -0.6997380282733656, 0.25949517574077186)
+        Section(0.5886026993739986, -1.177205398747997, 0.5886026993739986, -1.0001176413286863, 0.3542931561673079)
     )
 
-    fun profile(samples: FloatArray, beatModel: BeatModelWorker? = null): DspProfile {
-        checkDspInterrupted()
+    class Prepared(val samples: FloatArray) {
         val duration = samples.size.toDouble() / PROFILE_RATE
+        private val measured by lazy { measure(samples) }
+        val waveform get() = measured.second
+        val keys by lazy { DspTonality.estimateSections(samples, PROFILE_RATE) }
+        val transitionLoudness get() = measured.first.transition
+        val lufs get() = measured.first.integrated
+        val lufs2s get() = measured.first.twoSecond
+        val spectrum by lazy { DspMixAnalysis.describe(samples) }
+    }
+
+    fun analyze(
+        input: Prepared, beatModel: BeatModelWorker?, coverage: BeatCoverage = BeatCoverage.Full,
+        cachedEdges: Map<BeatCoverage, DspProfile> = emptyMap()
+    ): DspTrackAnalysis {
+        require(input.samples.isNotEmpty()) { "未解码出可分析的音频" }
+        val profile = buildProfile(input, beatModel, coverage, cachedEdges)
+        require(profile.duration > 0.0) { "未解码出可分析的音频" }
+        return DspTrackAnalysis(profile, input.waveform, DspMixAnalysis.extract(input.spectrum, profile, input.transitionLoudness))
+    }
+
+    fun profile(samples: FloatArray, beatModel: BeatModelWorker? = null): DspProfile =
+        buildProfile(Prepared(samples), beatModel, BeatCoverage.Full, emptyMap())
+
+    private data class SectionBeats(
+        val frames: IntRange, val beats: DoubleArray, val downbeats: DoubleArray, val confidence: Double
+    )
+
+    private data class ModelAnalysis(val timing: DspBeatPostprocessor.Result, val lowRatio: DoubleArray)
+
+    private fun modelAnalysis(
+        input: Prepared, worker: BeatModelWorker, coverage: BeatCoverage, cachedEdges: Map<BeatCoverage, DspProfile>
+    ): ModelAnalysis? {
+        val samples = input.samples
+        val total = DspLogMel.frameCount(samples)
+        val requested = coverage.frames(total)
+        val sections = ArrayList<SectionBeats>()
+        val lowRatio = DoubleArray(maxOf(1, kotlin.math.ceil(input.duration).toInt()))
+        val energyCounts = IntArray(lowRatio.size)
+
+        fun estimate(frames: IntRange, context: Int): Boolean {
+            if (frames.isEmpty()) return true
+            val from = (frames.first - context).coerceAtLeast(0)
+            val to = (frames.last + 1 + context).coerceAtMost(total)
+            val spectrogram = DspLogMel.extract(samples, from, to)
+            val logits = worker.predict(spectrogram) ?: return false
+            val flux = DspBeatPostprocessor.KickFlux(samples, PROFILE_RATE,
+                frames.first * DspLogMel.HOP, minOf(samples.size, (frames.last + 1) * DspLogMel.HOP))
+            val result = DspBeatPostprocessor.decode(logits.beat, logits.downbeat, input.duration,
+                firstFrame = from, kickFlux = flux)
+            val start = frames.first / DspLogMel.FPS
+            val end = (frames.last + 1) / DspLogMel.FPS
+            sections += SectionBeats(frames, result.beats.filter { it >= start && it < end }.toDoubleArray(),
+                result.downbeats.filter { it >= start && it < end }.toDoubleArray(), result.confidence)
+            for (frame in frames) {
+                val second = (frame / DspLogMel.FPS).toInt().coerceAtMost(lowRatio.lastIndex)
+                lowRatio[second] += spectrogram.lowRatio[frame - from]
+                energyCounts[second]++
+            }
+            return true
+        }
+
+        var next = requested.first
+        if (coverage == BeatCoverage.Full) {
+            for ((side, profile) in cachedEdges.entries.sortedBy { it.key.ordinal }) {
+                val edge = side.frames(total)
+                if (edge.last < next) continue
+                if (!estimate(next until edge.first, context = 100)) return null
+                val start = maxOf(next, edge.first) / DspLogMel.FPS
+                sections += SectionBeats(maxOf(next, edge.first)..edge.last,
+                    profile.beats.filter { it >= start }.toDoubleArray(),
+                    profile.downbeats.filter { it >= start }.toDoubleArray(), profile.bpmConfidence)
+                for (second in kotlin.math.ceil(start).toInt()..(edge.last / DspLogMel.FPS).toInt().coerceAtMost(lowRatio.lastIndex)) {
+                    lowRatio[second] = profile.lowRatio1s.getOrElse(second) { 0.0 }
+                    energyCounts[second] = 1
+                }
+                next = edge.last + 1
+            }
+        }
+        if (!estimate(next..requested.last, context = if (sections.isEmpty()) 0 else 100)) return null
+        val beats = ArrayList<Double>()
+        for (point in sections.flatMap { it.beats.asIterable() }.sorted()) {
+            if (beats.isEmpty() || point - beats.last() > 0.08) beats += point
+        }
+        val beatTimes = beats.toDoubleArray()
+        val downbeats = sections.flatMap { it.downbeats.asIterable() }.distinct().sorted()
+            .filter { beatTimes.binarySearch(it) >= 0 }.toDoubleArray()
+        val reliability = sections.sumOf { it.confidence * (it.frames.last - it.frames.first + 1) } /
+            (requested.last - requested.first + 1)
+        for (second in lowRatio.indices) {
+            if (energyCounts[second] > 0) lowRatio[second] = roundToScale(lowRatio[second] / energyCounts[second], 1000.0)
+        }
+        return ModelAnalysis(DspBeatPostprocessor.summarize(beatTimes, downbeats, reliability, input.duration), lowRatio)
+    }
+
+    private fun buildProfile(
+        input: Prepared, beatModel: BeatModelWorker?, coverage: BeatCoverage, cachedEdges: Map<BeatCoverage, DspProfile>
+    ): DspProfile {
+        checkDspInterrupted()
+        val duration = input.duration
+        val samples = input.samples
         if (samples.size < PROFILE_RATE) {
             return DspProfile(roundToScale(duration, 1000.0), 120.0, 0.0, DoubleArray(0), DoubleArray(0),
                 null, null, -60.0, DoubleArray(0), DoubleArray(0), 0.0, 0.0)
         }
 
-        val loudness = measureLoudness(samples)
-        val features = spectralFeatures(samples)
-        val modelBeats = beatModel?.let { worker ->
-            val spect = DspLogMel.extract(samples)
-            worker.predict(spect)?.let { logits ->
-                DspBeatPostprocessor.decode(logits.beat, logits.downbeat, duration)
+        val ai = beatModel?.let { modelAnalysis(input, it, coverage, cachedEdges) }
+        val spectral = if (ai == null) spectralFeatures(samples) else null
+        val keys = input.keys
+        val ratioBlocks = ai?.lowRatio ?: checkNotNull(spectral).lowRatio.let { ratio ->
+            val framesPerSecond = (PROFILE_RATE.toDouble() / STFT_HOP).roundToInt()
+            DoubleArray(maxOf(1, ratio.size / framesPerSecond)) { block ->
+                val start = block * framesPerSecond
+                roundToScale(mean(ratio, start, minOf(start + framesPerSecond, ratio.size)), 1000.0)
             }
-        }
-        val key = DspTonality.estimate(samples, PROFILE_RATE)
-        val ratio = features.lowRatio
-        val framesPerSecond = (PROFILE_RATE.toDouble() / STFT_HOP).roundToInt()
-        val ratioBlocks = DoubleArray(maxOf(1, ratio.size / framesPerSecond)) { block ->
-            val start = block * framesPerSecond
-            val end = minOf(start + framesPerSecond, ratio.size)
-            roundToScale(mean(ratio, start, end), 1000.0)
         }
         val headRatio = roundToScale(mean(ratioBlocks, 0, minOf(20, ratioBlocks.size)), 1000.0)
         val tailRatio = roundToScale(mean(ratioBlocks, maxOf(0, ratioBlocks.size - 25), ratioBlocks.size), 1000.0)
-
-        if (modelBeats != null) {
-            return DspProfile(
-                roundToScale(duration, 1000.0), modelBeats.bpm, modelBeats.confidence,
-                modelBeats.beats, modelBeats.downbeats,
-                key?.name, key?.camelot, loudness.integrated, loudness.twoSecond, ratioBlocks,
-                headRatio, tailRatio,
-                introBpm = modelBeats.introBpm, outroBpm = modelBeats.outroBpm,
-                analyzer = "beat-this-small0"
-            )
+        val timing = ai?.timing
+        val legacy = spectral?.let { DspTempo.estimate(it.kick, it.snare, duration) }
+        val local = timing ?: checkNotNull(legacy).let {
+            DspBeatPostprocessor.summarize(it.beats, it.downbeats, it.confidence, duration)
         }
-        val tempo = DspTempo.estimate(features.kick, features.snare, duration)
+        val scope = if (timing == null || DspLogMel.frameCount(samples) <= 3000) BeatCoverage.Full else coverage
         return DspProfile(
-            roundToScale(duration, 1000.0), tempo.bpm, tempo.confidence, tempo.beats, tempo.downbeats,
-            key?.name, key?.camelot, loudness.integrated, loudness.twoSecond, ratioBlocks,
-            headRatio, tailRatio,
-            analyzer = "dsp"
+            roundToScale(duration, 1000.0), timing?.bpm ?: checkNotNull(legacy).bpm,
+            timing?.confidence ?: checkNotNull(legacy).confidence,
+            timing?.beats ?: checkNotNull(legacy).beats, timing?.downbeats ?: checkNotNull(legacy).downbeats,
+            keys.global?.name, keys.global?.camelot, input.lufs, input.lufs2s, ratioBlocks, headRatio, tailRatio,
+            introBpm = local.introBpm, outroBpm = local.outroBpm,
+            analyzer = if (timing != null) "beat-this-small0" else "dsp",
+            introKey = keys.intro, outroKey = keys.outro, beatCoverage = scope
         )
     }
 
-    fun waveform(samples: FloatArray): DspWaveform {
+    private fun amplitudeByte(value: Double) = minOf(255, (sqrt(value) * 255.0).toInt())
+
+    private data class Loudness(val integrated: Double, val twoSecond: DoubleArray, val transition: FloatArray)
+
+    private fun measure(samples: FloatArray): Pair<Loudness, DspWaveform> {
         checkDspInterrupted()
-        val count = (samples.size.toLong() + WAVEFORM_BUCKET - 1L).div(WAVEFORM_BUCKET).toInt()
-        val wave = DspWaveform(IntArray(count), IntArray(count), IntArray(count), IntArray(count))
+        val hop = PROFILE_RATE / 10
+        val sectionSize = PROFILE_RATE * 2
+        val hopPowers = DoubleArray(samples.size / hop)
+        val transition = FloatArray((samples.size + hop - 1) / hop)
+        val tailSamples = samples.size % sectionSize
+        val sections = DoubleArray((samples.size + sectionSize - 1) / sectionSize)
+        val filter = Filter(kWeight)
         val low = Filter(waveLow)
         val mid = Filter(waveMid)
         val high = Filter(waveHigh)
-        for (bucket in 0 until count) {
-            if ((bucket and 255) == 0) checkDspInterrupted()
+        val buckets = (samples.size + WAVEFORM_BUCKET - 1) / WAVEFORM_BUCKET
+        val wave = DspWaveform(IntArray(buckets), IntArray(buckets), IntArray(buckets), IntArray(buckets))
+        var hopSum = 0.0
+        var sectionSum = 0.0
+        var nextHop = 0
+        var nextSection = 0
+        var inHop = 0
+        for (bucket in 0 until buckets) {
+            if ((bucket and 127) == 0) checkDspInterrupted()
             val start = bucket * WAVEFORM_BUCKET
             var peak = 0.0
             var lowPeak = 0.0
             var midPeak = 0.0
             var highPeak = 0.0
-            for (i in start until start + minOf(WAVEFORM_BUCKET, samples.size - start)) {
+            for (i in start until minOf(start + WAVEFORM_BUCKET, samples.size)) {
                 val sample = samples[i].toDouble()
                 peak = maxOf(peak, abs(sample))
                 lowPeak = maxOf(lowPeak, abs(low.next(sample)))
                 midPeak = maxOf(midPeak, abs(mid.next(sample)))
                 highPeak = maxOf(highPeak, abs(high.next(sample)))
+                val weighted = filter.next(sample)
+                val energy = 2.0 * (weighted * weighted)
+                hopSum += energy
+                sectionSum += energy
+                if (++inHop == hop) {
+                    val power = hopSum / hop
+                    transition[nextHop] = transitionLevel(power)
+                    hopPowers[nextHop++] = power
+                    inHop = 0
+                    hopSum = 0.0
+                    if (nextHop % 20 == 0) {
+                        sections[nextSection++] = asLufs(sectionSum / sectionSize)
+                        sectionSum = 0.0
+                    }
+                }
             }
             wave.peaks[bucket] = amplitudeByte(peak)
             wave.low[bucket] = amplitudeByte(lowPeak)
             wave.mid[bucket] = amplitudeByte(midPeak)
             wave.high[bucket] = amplitudeByte(highPeak)
         }
-        return wave
+        if (tailSamples > 0) sections[nextSection] = asLufs(sectionSum / tailSamples)
+        if (inHop > 0) transition[nextHop] = transitionLevel(hopSum / inHop)
+        return Loudness(integratedLoudness(hopPowers), sections, transition) to wave
     }
 
-    private fun amplitudeByte(value: Double) = minOf(255, (sqrt(value) * 255.0).toInt())
-
-    private data class Loudness(val integrated: Double, val twoSecond: DoubleArray)
-
-    private fun measureLoudness(samples: FloatArray): Loudness {
-        val hop = PROFILE_RATE / 10
-        val sectionSize = PROFILE_RATE * 2
-        // Retain 100 ms energy buckets instead of a full-track filtered PCM buffer.
-        val hopPowers = DoubleArray(samples.size / hop)
-        val tailSamples = samples.size % sectionSize
-        val sections = DoubleArray(samples.size / sectionSize + if (tailSamples > 0) 1 else 0)
-        val filter = Filter(kWeight)
-        var hopSum = 0.0
-        var sectionSum = 0.0
-        var nextHop = 0
-        var nextSection = 0
-        var inHop = 0
-        for (i in samples.indices) {
-            if ((i and 65535) == 0) checkDspInterrupted()
-            val value = filter.next(samples[i].toDouble())
-            val energy = 2.0 * (value * value)
-            hopSum += energy
-            sectionSum += energy
-            if (++inHop == hop) {
-                hopPowers[nextHop++] = hopSum / hop
-                inHop = 0
-                hopSum = 0.0
-                if (nextHop % 20 == 0) {
-                    sections[nextSection++] = asLufs(sectionSum / sectionSize)
-                    sectionSum = 0.0
-                }
-            }
-        }
-        if (tailSamples > 0) sections[nextSection] = asLufs(sectionSum / tailSamples)
-
+    private fun integratedLoudness(hopPowers: DoubleArray): Double {
         var absoluteSum = 0.0
         var absoluteCount = 0
-        val powers = DoubleArray(hopPowers.size - 3) { index ->
+        val powers = DoubleArray((hopPowers.size - 3).coerceAtLeast(0)) { index ->
             (hopPowers[index] + hopPowers[index + 1] + hopPowers[index + 2] + hopPowers[index + 3]) / 4.0
         }
         val absoluteGate = 10.0.pow((-70.0 + 0.691) / 10.0) - 1e-12
@@ -197,7 +300,7 @@ internal object DspAnalysis {
             absoluteSum += power
             absoluteCount++
         }
-        if (absoluteCount == 0) return Loudness(-120.0, sections)
+        if (absoluteCount == 0) return -120.0
         val absoluteMean = absoluteSum / absoluteCount
         val gate = maxOf(absoluteGate, (absoluteMean + 1e-12) * 0.1 - 1e-12)
         var relativeSum = 0.0
@@ -206,25 +309,10 @@ internal object DspAnalysis {
             relativeSum += power
             relativeCount++
         }
-        return Loudness(asLufs(if (relativeCount == 0) absoluteMean else relativeSum / relativeCount), sections)
+        return asLufs(if (relativeCount == 0) absoluteMean else relativeSum / relativeCount)
     }
 
-    // 100 ms K-weighted blocks keep quiet intros and reverb tails visible to the planner.
-    fun transitionLoudness(samples: FloatArray): FloatArray {
-        val block = PROFILE_RATE / 10
-        val filtered = Filter(kWeight)
-        return FloatArray((samples.size + block - 1) / block) { index ->
-            checkDspInterrupted()
-            val start = index * block
-            val end = minOf(start + block, samples.size)
-            var power = 0.0
-            for (i in start until end) {
-                val value = filtered.next(samples[i].toDouble())
-                power += 2.0 * value * value
-            }
-            asLufs(power / (end - start)).coerceIn(-125.0, 48.0).toFloat()
-        }
-    }
+    private fun transitionLevel(power: Double) = asLufs(power).coerceIn(-125.0, 48.0).toFloat()
 
     private fun asLufs(energy: Double) = roundToScale(-0.691 + 10.0 * log10(energy + 1e-12), 100.0)
 

@@ -6,16 +6,20 @@ internal data class QueueOrder(val ids: List<Int>, val currentIndex: Int, val sh
 
 internal data class QueueReorderOutcome(val complete: Boolean, val moves: Int)
 
-/** Move upcoming items through the host so the playing item and its native queue identity survive. */
+internal fun QueueOrder.requireUpcomingPermutation(target: List<Int>) {
+    require(target.size == ids.size && target.toSet().size == target.size &&
+        target.toSet() == ids.toSet() && target.take(fixedPrefix) == ids.take(fixedPrefix))
+}
+
+/** Compatibility path for hosts or playback sessions without a native batch update. */
 internal suspend fun applyUpcomingQueueOrder(
     initial: QueueOrder,
     target: List<Int>,
     current: () -> QueueOrder?,
     move: suspend (QueueOrder, Int, Int) -> QueueOrder?
 ): QueueReorderOutcome {
+    initial.requireUpcomingPermutation(target)
     val fixed = initial.fixedPrefix
-    require(target.size == initial.ids.size && target.toSet().size == target.size &&
-        target.toSet() == initial.ids.toSet() && target.take(fixed) == initial.ids.take(fixed))
     if (initial.shuffled || current() != initial) return QueueReorderOutcome(false, 0)
 
     var state = initial

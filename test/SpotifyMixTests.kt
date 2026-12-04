@@ -1,5 +1,9 @@
 package automix
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
@@ -7,14 +11,20 @@ import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.sound.sampled.AudioFileFormat
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioInputStream
 import javax.sound.sampled.AudioSystem
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 fun main(args: Array<String>) {
@@ -49,16 +59,152 @@ fun main(args: Array<String>) {
     check(SpotifyMixPlanning.sequence(emptyList()).weakLinks == 0)
     val anchored = SpotifyMixPlanning.sequence(input, anchorFirst = true)
     check(anchored.all.first() == 0 && anchored.all.sorted() == input.indices.toList())
+    checkDirectedEdges()
     checkOriginalQueueAnchor()
     checkQueueReordering()
     println("PASS harmonic sequencing, duplicate tracks, and unavailable entries")
 
     if (args.isNotEmpty()) {
-        check(args.size == 2) { "Expected FFmpeg and a scratch directory" }
-        val root = Files.createTempDirectory(Path.of(args[1]), "spotify-mix-")
+        check(args.size == 1) { "Expected a scratch directory" }
+        checkNativeQueueBatch()
+        val root = Files.createTempDirectory(Path.of(args.single()), "spotify-mix-")
+        checkAuditionLoudness(root)
         val a = synthesize(root.resolve("outgoing.wav"), 120.0, doubleArrayOf(196.0, 247.0, 294.0))
         val b = synthesize(root.resolve("incoming.wav"), 125.0, doubleArrayOf(294.0, 370.0, 440.0))
-        validateCache(args[0], root.resolve("cache"), a.toString(), b.toString())
+        validateCache(root.resolve("cache"), a.toString(), b.toString())
+        if (Worker::class.java.getResource("/automix-runtime.zip") != null) {
+            verifyProgressiveBeats(root.resolve("ai"), a.toString(), b.toString())
+        }
+    }
+}
+
+private fun checkAuditionLoudness(root: Path) {
+    fun tone(name: String, amplitude: Double): String {
+        val frames = 48_000 * 7
+        val pcm = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(frames) { i ->
+            val level = sin(2.0 * PI * 440.0 * i / 48_000) * amplitude
+            pcm.putShort((level * Short.MAX_VALUE).toInt().toShort())
+        }
+        val path = root.resolve(name)
+        val format = AudioFormat(48_000f, 16, 1, true, false)
+        AudioInputStream(ByteArrayInputStream(pcm.array()), format, frames.toLong()).use {
+            AudioSystem.write(it, AudioFileFormat.Type.WAVE, path.toFile())
+        }
+        return path.toString()
+    }
+    fun rms(wav: ByteArray, startMs: Long): Double {
+        val pcm = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN)
+        pcm.position(44 + startMs.toInt() * 48 * 4)
+        val count = 24_000 * 2
+        var sum = 0.0
+        repeat(count) {
+            val sample = pcm.short.toDouble()
+            sum += sample * sample
+        }
+        return sqrt(sum / count)
+    }
+    val a = tone("loud.wav", 0.4)
+    val b = tone("quiet.wav", 0.1)
+    val plan = Plan(3.0, 0.0, 120.0, 120.0, 1, "smooth", false, 0.5, eq = "none")
+    val window = checkNotNull(plan.window(7_000, 7_000))
+    val natural = AuditionLoudness(balanceEnabled = false)
+    val balanced = AuditionLoudness(balanceEnabled = true, gainA = -6.0206f, gainB = 6.0206f)
+    val before = 1_000L
+    val after = window.previewBeforeMs + window.durationMs + 1_000
+    val raw = DspPreview.render(a, b, 7.0, plan, window, natural.gains)
+    val adjusted = DspPreview.render(a, b, 7.0, plan, window, balanced.gains)
+    check(abs(rms(raw, before) / rms(raw, after) - 4.0) < 0.01)
+    check(abs(rms(adjusted, before) / rms(raw, before) - 0.5) < 0.01)
+    check(abs(rms(adjusted, after) / rms(raw, after) - 2.0) < 0.01)
+    check(AuditionLoudness(balanceEnabled = true, gainA = -3f).gains == PreviewGains(-3f, 0f))
+    check(natural.explanation(-12.0, -24.0).contains("− A -12.0 dB"))
+    val protected = DspPreview.render(a, b, 7.0, plan, window, PreviewGains(16f))
+    val pcm = ByteBuffer.wrap(protected).order(ByteOrder.LITTLE_ENDIAN).apply { position(44) }
+    var peak = 0
+    while (pcm.hasRemaining()) peak = maxOf(peak, abs(pcm.short.toInt()))
+    check(peak <= 29_210) { "Audition limiter exceeded -1 dBTP: $peak" }
+    println("PASS audition preserves source loudness with balance off, applies ReplayGain with balance on, and limits peaks")
+}
+
+private fun checkNativeQueueBatch() = runBlocking {
+    val loader = HostPlayback::class.java.classLoader
+    val symbols = HostSymbols.read(HostSymbols.source(loader), loader)
+    val queue = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueue")
+    val item = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueueItem")
+    val state = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueueState")
+    val nativeQueue = symbols.resolve(queue).getConstructor().newInstance()
+    val queueStates = symbols.method(queue.method("test native queue state") {
+        it.isPublic && it.symbol.descriptor == "()Lkotlinx/coroutines/flow/StateFlow;"
+    }.symbol)
+    val setQueue = symbols.method(queue.method("test initialize native queue") {
+        it.isPublic && it.symbol.descriptor == "(Ljava/util/List;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;"
+    }.symbol)
+    val itemId = symbols.field(item.dataField("id", "I"))
+    val normalQueue = symbols.field(state.dataField("normalQueue", "Ljava/util/List;"))
+    val normalIndex = symbols.field(state.dataField("normalIndex", "I"))
+    val tracks = listOf("played", "current", "next", "later", "last")
+    suspendCoroutineUninterceptedOrReturn<Any?> { setQueue.invoke(nativeQueue, tracks, 1, it) }
+
+    val states = queueStates.invoke(nativeQueue) as StateFlow<*>
+    val original = normalQueue.get(states.value) as List<*>
+    val ids = original.map(itemId::getInt)
+    val initial = QueueOrder(ids, 1, false)
+    val indices = listOf(0, 1, 4, 3, 2)
+    val target = indices.map(ids::get)
+    val batch = HostQueueBatch(symbols, queue, itemId, queueStates)
+    val publications = mutableListOf<Any?>()
+    val collector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+        states.collect { publications.add(it) }
+    }
+    try {
+        check(batch.reorder(nativeQueue, initial, target) { false } == null)
+        check(batch.reorder(nativeQueue, initial, target) { true } == QueueReorderOutcome(true, 1))
+        val after = states.value
+        val ordered = normalQueue.get(after) as List<*>
+        check(normalIndex.getInt(after) == 1)
+        check(indices.indices.all { ordered[it] === original[indices[it]] })
+        check(batch.reorder(nativeQueue, initial, target) { true } == QueueReorderOutcome(false, 0))
+        check(publications.size == 2 && publications.last() === after) { "Native queue published more than once" }
+    } finally {
+        collector.cancel()
+    }
+    println("PASS native upcoming reorder preserves the current entry and publishes once")
+}
+
+private fun checkDirectedEdges() {
+    val (legacy, _) = fixture(120.0, "8B")
+    fun key(camelot: String) = DspTonality.Key(camelot, camelot)
+    val outgoing = legacy.copy(outroBpm = 124.0, outroKey = key("2B"))
+    val third = legacy.copy(introBpm = 80.0, introKey = key("10B"))
+    val second = legacy.copy(introBpm = 124.0, introKey = key("2B"), outroBpm = 80.0, outroKey = key("10B"))
+    val summaries = listOf(outgoing, third, second).mapIndexed { index, profile ->
+        SpotifyMixPlanning.sequenceTrack(index, profile, null)
+    }
+    val ordered = SpotifyMixPlanning.sequence(summaries, anchorFirst = true)
+    check(ordered.all == listOf(0, 2, 1) && ordered.weakLinks == 0) { ordered }
+    println("PASS directed G sequencing uses each outgoing tail and incoming intro")
+}
+
+private fun verifyProgressiveBeats(root: Path, a: String, b: String) = runBlocking {
+    val worker = Worker(root, analysisMode = { AnalysisAlgorithm.Ai })
+    try {
+        val start = System.nanoTime()
+        val initial = worker.analyzePair(a, b, MixAlgorithm.Spotify)
+        val initialMs = (System.nanoTime() - start) / 1_000_000
+        check(initial.recommendation.plan.valid() && initial.hasPendingBeats)
+        check(initial.a.profile.beatCoverage == BeatCoverage.Outro && initial.b.profile.beatCoverage == BeatCoverage.Intro) {
+            "AI scope: ${initial.a.profile.analyzer}/${initial.a.profile.beatCoverage}, ${initial.b.profile.analyzer}/${initial.b.profile.beatCoverage}"
+        }
+        check(initial.a.profile.beats.all { it >= 12.0 } && initial.b.profile.beats.all { it <= 60.0 })
+        val (fullA, fullB) = initial.completedTracks()
+        check(fullA.profile.beatCoverage == BeatCoverage.Full && fullB.profile.beatCoverage == BeatCoverage.Full)
+        check(fullA.profile.beats.any { it < 12.0 } && fullB.profile.beats.any { it >= 60.0 })
+        val reopened = worker.analyzePair(a, b, MixAlgorithm.Spotify)
+        check(!reopened.hasPendingBeats && reopened.a.profile.beats.contentEquals(fullA.profile.beats))
+        println("PASS Beat This! edge-first pair in ${initialMs} ms, deferred coverage, and complete SQLite cache")
+    } finally {
+        worker.stop()
     }
 }
 
@@ -212,47 +358,84 @@ private fun synthesize(path: Path, bpm: Double, pitches: DoubleArray): Path {
     return path
 }
 
-private fun validateCache(ffmpeg: String, root: Path, a: String, b: String) {
-    var decodes = 0
-    val cache = DspTrackCache(root, ffmpeg = { decodes++; ffmpeg })
-    val legacy = cache.profile(a)
-    val start = System.nanoTime()
-    val first = cache.mix(a)
-    val second = cache.mix(b)
-    val coldMs = (System.nanoTime() - start) / 1_000_000
-    check(decodes == 3 && first.first === legacy)
-    check(abs(first.first.bpm - 120.0) < 1.0 && abs(second.first.bpm - 125.0) < 1.0) {
-        "BPM estimates: ${first.first.bpm}, ${second.first.bpm}"
-    }
-    val warmStart = System.nanoTime()
-    val warm = DspTrackCache(root, ffmpeg = { error("A warm cache must not launch FFmpeg") })
-    val (firstWarm, featuresWarm) = warm.mix(a)
-    warm.mix(b)
-    val warmMs = (System.nanoTime() - warmStart) / 1_000_000
-    check(first.first.beats.contentEquals(firstWarm.beats))
-    check(first.second.descriptors.contentEquals(featuresWarm.descriptors))
-    check(checkNotNull(first.second.loudness100ms).contentEquals(checkNotNull(featuresWarm.loudness100ms)))
-
-    val originalPlan = DspPlanning.transition(first.first, second.first).plan
-    val updated = SpotifyMixPlanning.transition(first.first, second.first, first.second, second.second)
-    for (plan in listOf(originalPlan, updated.plan)) {
-        val window = checkNotNull(plan.window((first.first.duration * 1000).toLong(), (second.first.duration * 1000).toLong()))
-        val wav = DspPreview.render(a, b, second.first.duration, plan, window, ffmpeg, first.first.lufs, second.first.lufs)
-        AudioSystem.getAudioInputStream(ByteArrayInputStream(wav)).use {
-            check(it.format.channels == 2)
-            check(it.frameLength == (window.previewBeforeMs + window.durationMs + 10_000L) * 48)
-            check(it.readNBytes(48_000).any { sample -> sample != 0.toByte() })
+private fun validateCache(root: Path, a: String, b: String) {
+    val decodes = AtomicInteger()
+    val slowPath = Path.of(a).toRealPath()
+    val started = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    DspTrackCache(root, decode = { path ->
+        decodes.incrementAndGet()
+        if (Path.of(path) == slowPath) {
+            started.countDown()
+            check(release.await(30, TimeUnit.SECONDS)) { "Background fixture was not released" }
         }
-    }
-    check(updated.reasons.first().contains("强拍窗口")) { updated }
-    println("PCM original plan: ${originalPlan.cueA}/${originalPlan.cueB}, ${originalPlan.bars} bars")
-    println("PCM Spotify plan: ${updated.plan.cueA}/${updated.plan.cueB}, ${updated.plan.bars} bars")
-    println("PCM cache: preparation ${coldMs} ms, disk hits ${warmMs} ms")
+        DspPcm.read(path, 22_050, 1)
+    }).use { cache ->
+        val start = System.nanoTime()
+        val (legacy, editor, second) = Executors.newVirtualThreadPerTaskExecutor().use { requests ->
+            val background = requests.submit<DspProfile> { cache.profile(a, AnalysisPriority.Background) }
+            try {
+                check(started.await(30, TimeUnit.SECONDS)) {
+                    if (background.isDone) background.get() // Surface failures before the decode stage.
+                    "Background analysis did not enter the decoder"
+                }
+                val joining = requests.submit<Pair<DspTrack, DspMixFeatures?>> { cache.trackAndMix(a) }
+                val urgent = requests.submit<Pair<DspProfile, DspMixFeatures>> { cache.mix(b, AnalysisPriority.Playback) }
+                val playback = urgent.get(30, TimeUnit.SECONDS)
+                release.countDown()
+                Triple(background.get(30, TimeUnit.SECONDS), joining.get(30, TimeUnit.SECONDS), playback)
+            } finally {
+                release.countDown()
+            }
+        }
+        val first = cache.mix(a)
+        val coldMs = (System.nanoTime() - start) / 1_000_000
+        check(decodes.get() == 2 && first.first === legacy && first.first === editor.first.profile)
+        check(first.second === editor.second)
+        check(abs(first.first.bpm - 120.0) < 1.0 && abs(second.first.bpm - 125.0) < 1.0) {
+            "BPM estimates: ${first.first.bpm}, ${second.first.bpm}"
+        }
+        val warmStart = System.nanoTime()
+        DspTrackCache(root, decode = { error("A warm SQLite cache must not decode") }).use { warm ->
+            val (firstWarm, featuresWarm) = warm.mix(a)
+            warm.mix(b)
+            check(first.first.beats.contentEquals(firstWarm.beats))
+            check(first.second.descriptors.contentEquals(featuresWarm.descriptors))
+            check(checkNotNull(first.second.loudness100ms).contentEquals(checkNotNull(featuresWarm.loudness100ms)))
+            check(warm.cachedTrackMetadata(listOf(a, b)).getValue(a).bpm == legacy.bpm)
+            val storedWave = warm.trackAndMix(a).first.waveform
+            check(storedWave.peaks.contentEquals(editor.first.waveform.peaks))
+            check(storedWave.low.contentEquals(editor.first.waveform.low))
+        }
+        val warmMs = (System.nanoTime() - warmStart) / 1_000_000
+        check(Files.isRegularFile(root.resolve("tracks.sqlite3")))
 
-    val changed = Path.of(a)
-    Files.setLastModifiedTime(changed, FileTime.fromMillis(Files.getLastModifiedTime(changed).toMillis() + 1500))
-    check(cache.cachedMix(a) == null)
-    cache.mix(a)
-    check(decodes == 4)
-    println("PASS PCM analysis and rendering, cached profile reuse, durable feature hits, and source invalidation")
+        val originalPlan = DspPlanning.transition(first.first, second.first).plan
+        val updated = SpotifyMixPlanning.transition(first.first, second.first, first.second, second.second)
+        for (plan in listOf(originalPlan, updated.plan)) {
+            val window = checkNotNull(plan.window((first.first.duration * 1000).toLong(), (second.first.duration * 1000).toLong()))
+            val wav = DspPreview.render(a, b, second.first.duration, plan, window)
+            AudioSystem.getAudioInputStream(ByteArrayInputStream(wav)).use {
+                check(it.format.channels == 2)
+                check(it.frameLength == (window.previewBeforeMs + window.durationMs + 10_000L) * 48)
+                check(it.readNBytes(48_000).any { sample -> sample != 0.toByte() })
+            }
+        }
+        check(updated.reasons.first().contains("强拍窗口")) { updated }
+        println("PCM original plan: ${originalPlan.cueA}/${originalPlan.cueB}, ${originalPlan.bars} bars")
+        println("PCM Spotify plan: ${updated.plan.cueA}/${updated.plan.cueB}, ${updated.plan.bars} bars")
+        println("PCM cache: preparation ${coldMs} ms, SQLite hits ${warmMs} ms")
+
+        val changed = Path.of(a)
+        Files.setLastModifiedTime(changed, FileTime.fromMillis(Files.getLastModifiedTime(changed).toMillis() + 1500))
+        check(cache.cachedMix(a) == null)
+        cache.mix(a)
+        check(decodes.get() == 3)
+    }
+
+    val full = DspPcm.read(a, 48_000, 2, frames = 54_000)
+    val clip = DspPcm.read(a, 48_000, 2, startFrame = 48_411, frames = 5000)
+    check(clip.size == 10_000 && full.size == 108_000)
+    check(clip.indices.all { abs(clip[it] - full[2 * 48_411 + it]) < 0.001f })
+    println("PASS BASS frame seeking and rendering, priority and SingleFlight, SQLite BLOB and metadata, and source invalidation")
 }

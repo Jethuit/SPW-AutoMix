@@ -8,13 +8,16 @@ import tempfile
 import urllib.request
 import zipfile
 
-from bundle_runtime import build_runtime
+from bundle_runtime import build_runtime, download_verified, sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT / "build"
-VERSION = "0.5.1-dev.11"
+VERSION = "0.5.1-dev.17"
 PLUGIN_ID = "com.jethuit.spw.automix"
 SALTUI_VERSION = "3.1.0-alpha02"
+PROGUARD_VERSION = "7.9.1"
+PROGUARD_ZIP_SHA256 = "159a5c81f7a293520496b5896e3a2b8d56dff9d8d168b893188fb1a12525c4bb"
+PROGUARD_JAR_SHA256 = "cf36e761a28b4029b9b950880b0c09004eaae70727840e5c65cdc70d381e379d"
 
 MAVEN_CENTRAL = "https://repo1.maven.org/maven2"
 GOOGLE_MAVEN = "https://dl.google.com/dl/android/maven2"
@@ -71,29 +74,102 @@ def ensure_shaded_jars(java: str | Path, kotlin: Path, raw_jars: list[Path], sha
     return shaded
 
 
+def ensure_proguard() -> Path:
+    cache = BUILD_DIR / "build-tools"
+    cache.mkdir(parents=True, exist_ok=True)
+    name = f"proguard-{PROGUARD_VERSION}"
+    jar = cache / f"{name}.jar"
+    if not jar.is_file() or sha256(jar) != PROGUARD_JAR_SHA256:
+        url = f"https://github.com/Guardsquare/proguard/releases/download/v{PROGUARD_VERSION}/{name}.zip"
+        distribution = download_verified(cache, f"{name}.zip", url, PROGUARD_ZIP_SHA256)
+        with zipfile.ZipFile(distribution) as archive, tempfile.TemporaryDirectory(dir=cache) as temp:
+            part = Path(temp) / jar.name
+            with archive.open(f"{name}/lib/proguard.jar") as source, part.open("wb") as output:
+                shutil.copyfileobj(source, output)
+            if sha256(part) != PROGUARD_JAR_SHA256:
+                raise ValueError("ProGuard JAR checksum mismatch")
+            part.replace(jar)
+    return jar
+
+
+def shrink_dependencies(java: Path, library_java: Path, work: Path, classes: Path, host: Path, index: Path,
+                        shaded_jars: list[Path]) -> Path:
+    """Keep plugin entry points and internal APIs as roots and package reachable shaded bytecode."""
+    java_home = library_java.parent.parent
+    jmods = sorted((java_home / "jmods").glob("*.jmod"))
+    if jmods:
+        java_libraries = [f"-libraryjars '{path.as_posix()}'(!**.jar;!module-info.class)" for path in jmods]
+    else:
+        # Some JDK 25 distributions provide only the modular runtime image.
+        jimage = java_home / "bin/jimage.exe"
+        modules = java_home / "lib/modules"
+        if not jimage.is_file() or not modules.is_file():
+            raise SystemExit("ProGuard needs a full JDK 25. Set AUTOMIX_BUILD_JAVA to its java.exe.")
+        runtime_classes = work / "jrt"
+        subprocess.run([str(jimage), "extract", "--include", "glob:/java.*/**.class,glob:/jdk.unsupported/**.class",
+                        f"--dir={runtime_classes}", str(modules)], check=True)
+        java_libraries = [f"-libraryjars '{path.as_posix()}'(!module-info.class)"
+                          for path in sorted(runtime_classes.iterdir())]
+    shrunk = work / "shrunk.jar"
+    rules = work / "proguard.pro"
+    inputs = [classes, *shaded_jars]
+    rules.write_text("\n".join([
+        *[f"-injars '{path.as_posix()}'(**.class)" for path in inputs],
+        f"-outjars '{shrunk.as_posix()}'",
+        *[f"-libraryjars '{path.as_posix()}'" for path in (host, index)],
+        *java_libraries,
+        "-dontoptimize",
+        "-dontobfuscate",
+        "-keepattributes *",
+        "-dontnote",
+        # The obfuscated host archive omits some optional upstream Compose and desktop integrations.
+        "-dontwarn androidx.**,kotlin.**,kotlinx.**,org.jetbrains.**,org.intellij.**,org.jspecify.annotations.**",
+        "-keep class !automix.shaded.**,automix.** { *; }",
+        "",
+    ]), encoding="utf-8")
+    subprocess.run([str(java), "-Dfile.encoding=UTF-8", "-jar", str(ensure_proguard()), f"@{rules}"], check=True)
+
+    output = work / "automix-desktop-dependencies.jar"
+    with zipfile.ZipFile(shrunk) as source, zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as dest:
+        resource_classes = []
+        for name in source.namelist():
+            if not name.startswith("automix/shaded/") or not name.endswith(".class"):
+                continue
+            data = source.read(name)
+            dest.writestr(name, data)
+            if "/generated/resources/" in name:
+                resource_classes.append(data)
+        for path in shaded_jars:
+            with zipfile.ZipFile(path) as archive:
+                for name in archive.namelist():
+                    if name.startswith("composeResources/") and not name.endswith("/"):
+                        if any(name.encode("utf-8") in data for data in resource_classes):
+                            dest.writestr(name, archive.read(name))
+                    elif name.startswith("META-INF/") and "LICENSE" in name.upper():
+                        dest.writestr(name, archive.read(name))
+    return output
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--toolchain", type=Path, default=ROOT.parent / "spw status/build/tools")
     parser.add_argument("--host", type=Path, default=Path("E:/SteamLibrary/steamapps/common/Salt Player for Windows/app/ffmpeg-x64.dll"))
-    parser.add_argument("--system-runtime", action="store_true", help="Build the light edition using the computer's FFmpeg")
-    parser.add_argument("--ffmpeg-source", action="store_true", help="Also emit the matching -FFmpeg-source.zip bundle (for releases)")
-    parser.add_argument("--output-dir", type=Path, default=BUILD_DIR / "libs", help="Directory for the install package and source bundle")
+    parser.add_argument("--system-runtime", action="store_true", help="Build the light edition without the bundled beat model")
+    parser.add_argument("--output-dir", type=Path, default=BUILD_DIR / "libs", help="Directory for the install package")
     args = parser.parse_args()
     tools = args.toolchain.resolve()
     kotlin = tools / "kotlin/kotlinc/lib"
     bundled_java = next((tools / "jdk25").glob("*/bin/java.exe"), None)
-    java = os.environ.get("AUTOMIX_BUILD_JAVA") or shutil.which("java") or bundled_java
-    if not java:
+    custom_java = os.environ.get("AUTOMIX_BUILD_JAVA")
+    java_path = custom_java or shutil.which("java") or bundled_java
+    if not java_path:
         raise SystemExit("Java not found. Set AUTOMIX_BUILD_JAVA to a JDK's java executable.")
+    java = Path(java_path).resolve()
     version = f"{VERSION}.lite" if args.system_runtime else VERSION
     out = args.output_dir.resolve() / f"SPW-AutoMix-v{version}.spmod"
-    emit_ffmpeg_source = args.ffmpeg_source and not args.system_runtime
-    source_out = out.with_name(f"SPW-AutoMix-v{version}-FFmpeg-source.zip")
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         raise SystemExit(f"Version already built: {out}")
-    if emit_ffmpeg_source and source_out.exists():
-        raise SystemExit(f"FFmpeg source bundle already built: {source_out}")
     salt_cache = BUILD_DIR / "saltui-cache" / SALTUI_VERSION
     raw_salt_jars = ensure_saltui_jars(salt_cache)
     shaded_salt_jars = ensure_shaded_jars(java, kotlin, raw_salt_jars, salt_cache / "shaded")
@@ -109,14 +185,14 @@ def main():
                         "-opt-in=com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi", "-no-stdlib", "-classpath", cp, f"-Xplugin={kotlin / 'compose-compiler-plugin.jar'}",
                         "-jvm-target", "25", "-d", str(classes), *map(str, sorted((ROOT / "plugin/src").glob("*.kt")))], check=True)
         subprocess.run([str(java), "-Dfile.encoding=UTF-8", "-cp", str(kotlin / "*"), str(ROOT / "tools/ShadeSaltUi.java"), "--dir", str(classes)], check=True)
+        dependencies = shrink_dependencies(java, java if custom_java else bundled_java or java, work, classes, host, index, shaded_salt_jars)
         shutil.copytree(ROOT / "plugin/resources", classes, dirs_exist_ok=True)
         shutil.copyfile(ROOT / "LICENSE", classes / "META-INF/LICENSE-AutoMix")
         if args.system_runtime:
             (classes / "automix-system-runtime").write_text("system\n", encoding="ascii")
         else:
             runtime = work / "automix-runtime.zip"
-            runtime_source = (work / "ffmpeg-source.zip") if emit_ffmpeg_source else None
-            digest = build_runtime(BUILD_DIR / "runtime-downloads", runtime, runtime_source)
+            digest = build_runtime(BUILD_DIR / "runtime-downloads", runtime)
             (classes / "automix-runtime.sha256").write_text(digest + "\n", encoding="ascii")
         manifest = ["Manifest-Version: 1.0", "Plugin-Class: automix.MainPlugin",
                     f"Plugin-Id: {PLUGIN_ID}", f"Plugin-Version: {version}", "Plugin-Name: AutoMix",
@@ -128,16 +204,11 @@ def main():
             for file in classes.rglob("*"):
                 if file.is_file():
                     archive.write(file, "classes/" + file.relative_to(classes).as_posix())
-            for jar in shaded_salt_jars:
-                archive.write(jar, "lib/" + jar.name)
+            archive.write(dependencies, "lib/" + dependencies.name, compress_type=zipfile.ZIP_STORED)
             if not args.system_runtime:
                 archive.write(runtime, "classes/automix-runtime.zip", compress_type=zipfile.ZIP_STORED)
         with (work / "plugin.zip").open("rb") as src, out.open("xb") as dest:
             shutil.copyfileobj(src, dest)
-        if emit_ffmpeg_source and runtime_source is not None:
-            with runtime_source.open("rb") as src, source_out.open("xb") as dest:
-                shutil.copyfileobj(src, dest)
-            print(source_out)
     print(out)
 
 

@@ -5,17 +5,13 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.platform.Font
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 
-internal class HostFont(symbols: HostSymbols) {
-    private val config = symbols.resolve(symbols.named("com.xuncorp.voxzen.util.AppConfig"))
-    private val configInstance = config.getField("INSTANCE")
-    private val strategy = config.getMethod("getFontStrategy")
-    private val customPath = config.getMethod("getCustomFontFilePath")
+internal class HostFont(private val appearance: HostAppearanceSettings) {
     private data class Source(val strategy: String, val file: Path? = null, val modified: FileTime? = null)
     private var cached: Pair<Source, FontFamily?>? = null
 
@@ -23,16 +19,13 @@ internal class HostFont(symbols: HostSymbols) {
     fun family(inherited: FontFamily?): FontFamily? {
         if (inherited != null && inherited != FontFamily.Default) return inherited
         return produceState(inherited, this, inherited) {
-            while (true) {
-                value = withContext(Dispatchers.IO) {
+            appearance.fontRevision.collectLatest {
+                val next = withContext(Dispatchers.IO) {
                     runCatching {
-                        val instance = configInstance.get(null)
-                        val selection = (strategy.invoke(instance) as Enum<*>).name
-                        val path = if (selection == "Custom") customPath.invoke(instance) as? String else null
-                        load(selection, path)
+                        appearance.font()?.let { (selection, path) -> load(selection, path) }
                     }.getOrNull() ?: inherited
                 }
-                delay(1_000L)
+                value = next
             }
         }.value
     }
@@ -53,7 +46,7 @@ internal class HostFont(symbols: HostSymbols) {
             val bytes = if (source.file != null) {
                 java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, source.file.toFile())
                 Files.readAllBytes(source.file)
-            } else config.classLoader.getResourceAsStream(MISANS)?.use { it.readBytes() } ?: return null
+            } else appearance.config.classLoader.getResourceAsStream(MISANS)?.use { it.readBytes() } ?: return null
             FontFamily(Font(identity = "automix-spw:$source", data = bytes))
         }.getOrNull()
         cached = source to family

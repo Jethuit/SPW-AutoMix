@@ -200,9 +200,11 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             state.updates.start()
             updateStatus(state, "正在识别 SPW ${pluginContext.spwVersion} 的宿主接口…")
             val loader = WorkshopApi.instance.javaClass.classLoader
+            val symbolCache = config.getConfigPath().parent.resolve("host-symbols.gz")
+            val hostVersion = pluginContext.spwVersion
             state.discovery = Thread({
                 try {
-                    val symbols = HostSymbols.read(HostSymbols.source(loader), loader)
+                    val symbols = HostSymbols.readCached(HostSymbols.source(loader), loader, hostVersion, symbolCache)
                     val playback = HostPlayback(symbols)
                     val sidebar = runCatching { SidebarBridge(symbols) }
                     val liveEffects = runCatching { HostLiveFxTargets(symbols) }
@@ -325,6 +327,10 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         runCatching {
             host.queueNotifications?.install(WorkshopApi.hookRegistrar::hookMethod)?.let(state.handles::add)
         }.onFailure { System.err.println("AutoMix 队列提示接入失败 · ${it.detail()}") }
+
+        runCatching {
+            host.replayGain?.install(WorkshopApi.hookRegistrar::hookMethod) { activation === state }?.let(state.handles::add)
+        }.onFailure { System.err.println("AutoMix 音量平衡监听失败 · ${it.detail()}") }
 
         val transition = runCatching {
             val target = host.planner

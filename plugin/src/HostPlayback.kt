@@ -51,6 +51,7 @@ internal class HostPlayback(symbols: HostSymbols) {
     private val playlist = runCatching { HostPlaylistTargets(symbols) }
     private val playlistReader = runCatching { HostPlaylistReader(symbols) }
     private val reschedule = runCatching { HostRescheduleTargets(symbols, mix.getOrNull()?.schedule) }
+    val replayGain = runCatching { HostReplayGain(symbols) }.getOrNull()
     val liveHighPass = MutableStateFlow(false)
     val liveThreeBand = MutableStateFlow(false)
     val liveReverb = MutableStateFlow(false)
@@ -255,6 +256,13 @@ internal class HostPlayback(symbols: HostSymbols) {
 
     suspend fun reorderUpcoming(initial: QueueOrder, target: List<Int>): QueueReorderOutcome = withQueueEdit {
         val targets = queue.getOrNull() ?: return@withQueueEdit QueueReorderOutcome(false, 0)
+        initial.requireUpcomingPermutation(target)
+        if (initial.shuffled) return@withQueueEdit QueueReorderOutcome(false, 0)
+        val batch = targets.reorderNative(initial, target)
+        if (batch != null) {
+            if (batch.complete && batch.moves > 0) rescheduleAutomix()
+            return@withQueueEdit batch
+        }
         val states = targets.states()
         fun snapshot(value: Any?): QueueOrder? = value?.let {
             QueueOrder(targets.order(it), targets.normalIndex.getInt(it), targets.isShuffled(it))

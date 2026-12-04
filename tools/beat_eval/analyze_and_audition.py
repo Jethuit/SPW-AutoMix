@@ -13,7 +13,7 @@ import wave
 import numpy as np
 import torch
 
-from compare_tracks import DEFAULT_FFMPEG, decode_pcm_22050, match_metrics, postp_minimal
+from compare_tracks import DEFAULT_HOST, decode_pcm_22050, match_metrics, postp_minimal
 from export_and_verify import numpy_log_mel
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -146,7 +146,7 @@ def main() -> None:
 
     for idx in dispute_indices:
         tr = tracks[idx]
-        samples, _ = decode_pcm_22050(DEFAULT_FFMPEG, Path(tr["path"]))
+        samples, _ = decode_pcm_22050(DEFAULT_HOST, Path(tr["path"]))
         spect = torch.from_numpy(numpy_log_mel(samples))
         with torch.no_grad():
             fb_l, fd_l = final_model(spect)

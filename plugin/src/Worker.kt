@@ -1,16 +1,20 @@
 package automix
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.nio.file.Path
-import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.CompletableFuture
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.Clip
 import javax.sound.sampled.LineEvent
 import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 internal data class TrackAnalysisMetadata(val bpm: Double?, val keyName: String?, val camelot: String?) {
@@ -41,16 +45,33 @@ internal data class PlaylistSequenceResult(
     val weakLinks: Int
 )
 
-internal data class PairAnalysis(val a: DspTrack, val b: DspTrack, val recommendation: DspRecommendation)
+internal data class PairAnalysis(
+    val a: DspTrack, val b: DspTrack, val recommendation: DspRecommendation,
+    private val fullA: CompletableFuture<DspTrackAnalysis>? = null,
+    private val fullB: CompletableFuture<DspTrackAnalysis>? = null
+) {
+    val hasPendingBeats get() = fullA != null || fullB != null
+
+    suspend fun completedTracks(): Pair<DspTrack, DspTrack> {
+        suspend fun result(future: CompletableFuture<DspTrackAnalysis>?, initial: DspTrack): DspTrack {
+            if (future == null) return initial
+            return suspendCancellableCoroutine { continuation ->
+                future.whenComplete { complete, _ ->
+                    val profile = complete?.profile?.takeIf { it.analyzer == "beat-this-small0" }
+                    continuation.resume(if (profile == null) initial else DspTrack(profile, complete.waveform))
+                }
+            }
+        }
+        return result(fullA, a) to result(fullB, b)
+    }
+}
 
 internal class Worker(
     private val cache: Path,
     private val analysisMode: () -> AnalysisAlgorithm = { AnalysisAlgorithm.Legacy },
     private val autoPauseHost: () -> Unit = {}
 ) {
-    private val requests = ReentrantLock()
-    private var activeThread: Thread? = null
-    private var activePreview = false
+    private var previewThread: Thread? = null
     private var clip: Clip? = null
     private var closed = false
     private var hostPlaying: Boolean? = null
@@ -68,56 +89,31 @@ internal class Worker(
             }
         }
     }
-    private val ffmpeg by lazy {
-        if (systemRuntime) {
-            System.getenv("AUTOMIX_FFMPEG")?.takeIf { it.isNotBlank() } ?: "ffmpeg"
-        } else {
-            requireNotNull(runtimeDir).resolve("ffmpeg.exe").toString()
-        }
-    }
-    private val beatModel: BeatModelWorker? =
-        if (!systemRuntime || !System.getenv("AUTOMIX_BEAT_DIR").isNullOrBlank()) {
-            BeatModelWorker { runtimeDir }
-        } else {
-            null
-        }
-    private val tracks = DspTrackCache(cache, { ffmpeg }, beatModel, analysisMode)
+    private val aiAvailable = !systemRuntime || !System.getenv("AUTOMIX_BEAT_DIR").isNullOrBlank()
+    private val beatModels = if (aiAvailable) {
+        AnalysisPriority.entries.associateWith { BeatModelWorker { runtimeDir } }
+    } else emptyMap()
+    private val tracks = DspTrackCache(cache, beatModels::get, {
+        if (aiAvailable) analysisMode() else AnalysisAlgorithm.Legacy
+    })
 
     private data class RecommendationKey(
         val a: DspProfile, val b: DspProfile, val algorithm: MixAlgorithm,
         val featuresA: DspMixFeatures?, val featuresB: DspMixFeatures?
     )
 
-    // Accessed under requests. Profile identities change when a source file changes.
+    // Profile identities change when a source file changes.
     private val recommendations = object : LinkedHashMap<RecommendationKey, DspRecommendation>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RecommendationKey, DspRecommendation>) = size > 12
     }
 
     private data class PreviewKey(
-        val a: DspTrackCache.Source, val b: DspTrackCache.Source, val plan: Plan, val window: TransitionWindow
+        val a: DspTrackCache.Source, val b: DspTrackCache.Source, val plan: Plan, val window: TransitionWindow,
+        val gains: PreviewGains
     )
 
     private var cachedKey: PreviewKey? = null
     private var cachedWav: ByteArray? = null
-
-    private fun <T> process(preview: Boolean = false, action: () -> T): T {
-        requests.lockInterruptibly()
-        try {
-            synchronized(this) {
-                check(!closed) { "插件已停用" }
-                activeThread = Thread.currentThread()
-                activePreview = preview
-            }
-            checkDspInterrupted()
-            return action()
-        } finally {
-            synchronized(this) {
-                activeThread = null
-                activePreview = false
-            }
-            requests.unlock()
-        }
-    }
 
     @Synchronized fun playingChanged(playing: Boolean) {
         hostPlaying = playing
@@ -126,7 +122,7 @@ internal class Worker(
 
     @Synchronized fun stopPreview() {
         audition++
-        if (activePreview) activeThread?.interrupt()
+        previewThread?.interrupt()
         val old = clip
         clip = null
         old?.stop()
@@ -178,48 +174,72 @@ internal class Worker(
         }
     }
 
-    suspend fun planPair(a: String, b: String, algorithm: MixAlgorithm): Plan = runInterruptible(Dispatchers.IO) {
-        process { recommend(a, b, algorithm).plan }
-    }
-
-    suspend fun analyzePair(a: String, b: String, algorithm: MixAlgorithm): PairAnalysis = runInterruptible(Dispatchers.IO) {
-        process {
-            val recommendation = recommend(a, b, algorithm)
-            PairAnalysis(tracks.track(a), tracks.track(b), recommendation)
+    suspend fun planPair(a: String, b: String, algorithm: MixAlgorithm): Plan = coroutineScope {
+        val pendingA = async {
+            runInterruptible(Dispatchers.IO) { profile(a, algorithm, AnalysisPriority.Playback, BeatCoverage.Outro) }
+        }
+        val pendingB = async {
+            runInterruptible(Dispatchers.IO) { profile(b, algorithm, AnalysisPriority.Playback, BeatCoverage.Intro) }
+        }
+        val first = pendingA.await()
+        val second = pendingB.await()
+        runInterruptible(Dispatchers.IO) {
+            val plan = recommend(first, second, algorithm).plan
+            queueCompletion(a, first.first)
+            queueCompletion(b, second.first)
+            plan
         }
     }
 
-    private fun recommend(a: String, b: String, algorithm: MixAlgorithm): DspRecommendation {
-        val (first, featuresA) = profile(a, algorithm)
-        val (second, featuresB) = profile(b, algorithm)
-        val key = RecommendationKey(first, second, algorithm, featuresA, featuresB)
-        return recommendations.getOrPut(key) {
-            val result = if (algorithm == MixAlgorithm.Spotify) {
-                SpotifyMixPlanning.transition(first, second, featuresA, featuresB)
-            } else {
-                DspPlanning.transition(first, second)
-            }
-            check(result.plan.valid()) { "自动过渡参数无效" }
-            result
+    suspend fun analyzePair(a: String, b: String, algorithm: MixAlgorithm): PairAnalysis = coroutineScope {
+        val pendingA = async { runInterruptible(Dispatchers.IO) { tracks.trackAndMix(a, BeatCoverage.Outro) } }
+        val pendingB = async { runInterruptible(Dispatchers.IO) { tracks.trackAndMix(b, BeatCoverage.Intro) } }
+        val (first, featuresA) = pendingA.await()
+        val (second, featuresB) = pendingB.await()
+        runInterruptible(Dispatchers.IO) {
+            val recommendation = recommend(first.profile to featuresA, second.profile to featuresB, algorithm)
+            PairAnalysis(first, second, recommendation, queueCompletion(a, first.profile), queueCompletion(b, second.profile))
         }
     }
 
-    private fun profile(path: String, algorithm: MixAlgorithm): Pair<DspProfile, DspMixFeatures?> {
-        if (algorithm == MixAlgorithm.Original) return tracks.profile(path) to null
+    private fun queueCompletion(path: String, profile: DspProfile): CompletableFuture<DspTrackAnalysis>? =
+        if (profile.beatCoverage == BeatCoverage.Full) null else runCatching { tracks.finishInBackground(path, profile) }.getOrNull()
+
+    private fun recommend(
+        a: Pair<DspProfile, DspMixFeatures?>, b: Pair<DspProfile, DspMixFeatures?>, algorithm: MixAlgorithm
+    ): DspRecommendation {
+        val (first, featuresA) = a
+        val (second, featuresB) = b
+        val key = if (algorithm == MixAlgorithm.Spotify) RecommendationKey(first, second, algorithm, featuresA, featuresB)
+            else RecommendationKey(first, second, algorithm, null, null)
+        synchronized(recommendations) { recommendations[key] }?.let { return it }
+        val result = if (algorithm == MixAlgorithm.Spotify) {
+            SpotifyMixPlanning.transition(first, second, featuresA, featuresB)
+        } else {
+            DspPlanning.transition(first, second)
+        }
+        check(result.plan.valid()) { "自动过渡参数无效" }
+        return synchronized(recommendations) { recommendations.getOrPut(key) { result } }
+    }
+
+    private fun profile(
+        path: String, algorithm: MixAlgorithm, priority: AnalysisPriority, coverage: BeatCoverage = BeatCoverage.Full
+    ): Pair<DspProfile, DspMixFeatures?> {
+        if (algorithm == MixAlgorithm.Original) return tracks.profile(path, priority, coverage) to null
         return try {
-            tracks.mix(path)
+            tracks.mix(path, priority, coverage)
         } catch (e: IOException) {
             checkDspInterrupted()
             if (e is AudioRuntimeException) throw e
             tracks.cachedMix(path) ?: throw e
         } catch (e: IllegalArgumentException) {
-            // An older, longer track can still supply tempo and cues when a new decode exceeds the limit.
+            // Older cached results can still supply tempo and cues if fresh analysis fails.
             tracks.cachedMix(path) ?: throw e
         }
     }
 
     suspend fun preAnalyze(path: String, algorithm: MixAlgorithm) = runInterruptible(Dispatchers.IO) {
-        process { profile(path, algorithm) }
+        profile(path, algorithm, AnalysisPriority.Background)
         Unit
     }
 
@@ -236,12 +256,10 @@ internal class Worker(
                 try {
                     if (path !in byPath) {
                         byPath[path] = runInterruptible(Dispatchers.IO) {
-                            process {
-                                val (profile, features) = profile(path, algorithm)
-                                if (!forSequence) null else when (algorithm) {
-                                    MixAlgorithm.Spotify -> SpotifyMixPlanning.sequenceTrack(index, profile, features)
-                                    MixAlgorithm.Original -> DspPlanning.sequenceTrack(profile)
-                                }
+                            val (profile, features) = profile(path, algorithm, AnalysisPriority.Background)
+                            if (!forSequence) null else when (algorithm) {
+                                MixAlgorithm.Spotify -> SpotifyMixPlanning.sequenceTrack(index, profile, features)
+                                MixAlgorithm.Original -> DspPlanning.sequenceTrack(profile)
                             }
                         }
                     }
@@ -267,22 +285,20 @@ internal class Worker(
         scanned: Map<Int, PlaylistTrackSummary> = emptyMap()
     ): PlaylistSequenceResult {
         val result = runInterruptible(Dispatchers.IO) {
-            process {
-                if (algorithm == MixAlgorithm.Spotify) {
-                    val input = paths.mapIndexed { index, path ->
-                        (scanned[index] as? SpotifyMixPlanning.Track)?.copy(index = index)
-                            ?: path?.let(tracks::cachedMix)?.let { (profile, features) ->
-                                SpotifyMixPlanning.sequenceTrack(index, profile, features)
-                            }
-                    }
-                    SpotifyMixPlanning.sequence(input, anchorFirst)
-                } else {
-                    val input = paths.mapIndexed { index, path ->
-                        scanned[index] as? DspPlanning.SequenceTrack
-                            ?: path?.let(tracks::cachedProfile)?.let(DspPlanning::sequenceTrack)
-                    }
-                    DspPlanning.sequenceSummaries(input, anchorFirst)
+            if (algorithm == MixAlgorithm.Spotify) {
+                val input = paths.mapIndexed { index, path ->
+                    (scanned[index] as? SpotifyMixPlanning.Track)?.copy(index = index)
+                        ?: path?.let(tracks::cachedMix)?.let { (profile, features) ->
+                            SpotifyMixPlanning.sequenceTrack(index, profile, features)
+                        }
                 }
+                SpotifyMixPlanning.sequence(input, anchorFirst)
+            } else {
+                val input = paths.mapIndexed { index, path ->
+                    scanned[index] as? DspPlanning.SequenceTrack
+                        ?: path?.let(tracks::cachedProfile)?.let(DspPlanning::sequenceTrack)
+                }
+                DspPlanning.sequenceSummaries(input, anchorFirst)
             }
         }
         check(result.all.size == paths.size && result.all.toSet() == paths.indices.toSet() &&
@@ -292,10 +308,7 @@ internal class Worker(
     }
 
     suspend fun cachedTrackMetadata(paths: List<String>): Map<String, TrackAnalysisMetadata> = runInterruptible(Dispatchers.IO) {
-        paths.mapNotNull { path ->
-            if (Thread.interrupted()) throw InterruptedException()
-            tracks.cachedProfile(path)?.let { path to TrackAnalysisMetadata(it.bpm, it.keyName, it.camelot) }
-        }.toMap()
+        tracks.cachedTrackMetadata(paths)
     }
 
     suspend fun preview(
@@ -303,19 +316,27 @@ internal class Worker(
         b: String,
         plan: Plan,
         window: TransitionWindow,
+        gains: PreviewGains,
         position: () -> Double? = { null }
     ) = runInterruptible(Dispatchers.IO) {
-        val key = PreviewKey(tracks.source(a), tracks.source(b), plan, window)
+        val key = PreviewKey(tracks.source(a), tracks.source(b), plan, window, gains)
+        val thread = Thread.currentThread()
         val (ticket, hitBytes) = synchronized(this) {
             check(!closed) { "插件已停用" }
-            audition to cachedWav?.takeIf { cachedKey == key }
+            previewThread?.interrupt()
+            previewThread = thread
+            ++audition to cachedWav?.takeIf { cachedKey == key }
         }
 
-        val wav = hitBytes ?: process(preview = true) {
-            synchronized(this) { check(audition == ticket) { "试听已取消" } }
-            val first = tracks.profile(a)
-            val second = tracks.profile(b)
-            DspPreview.render(a, b, second.duration, plan, window, ffmpeg, lufsA = first.lufs, lufsB = second.lufs)
+        val wav = try {
+            hitBytes ?: run {
+                val second = tracks.profile(b, coverage = BeatCoverage.Intro)
+                DspPreview.render(a, b, second.duration, plan, window, gains)
+            }
+        } finally {
+            synchronized(this) {
+                if (previewThread === thread) previewThread = null
+            }
         }
         if (Thread.interrupted()) throw InterruptedException()
         check(tracks.source(a) == key.a && tracks.source(b) == key.b) { "试听期间音频文件已改变" }
@@ -323,17 +344,16 @@ internal class Worker(
     }
 
     fun stop() {
-        val model = synchronized(this) {
+        synchronized(this) {
             closed = true
-            activeThread?.interrupt()
             cachedWav = null
             cachedKey = null
-            beatModel
+            stopPreview()
         }
-        stopPreview()
-        // Close the native beat worker off the caller thread so plugin deactivation never stalls the UI.
-        if (model != null) {
-            Thread({ runCatching { model.close() } }, "AutoMix-BeatWorker-Close").apply {
+        tracks.close()
+        // Close native beat workers off the caller thread so deactivation never stalls the UI.
+        if (beatModels.isNotEmpty()) {
+            Thread({ beatModels.values.forEach { runCatching { it.close() } } }, "AutoMix-BeatWorker-Close").apply {
                 isDaemon = true
                 start()
             }

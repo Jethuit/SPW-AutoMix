@@ -37,6 +37,8 @@ internal object SpotifyMixPlanning {
 
     private data class Match(val candidate: Candidate, val compared: Int, val grid: Grid, val ratio: BeatRatio)
 
+    private val costWeights = doubleArrayOf(0.17, 0.17, 0.10, 0.14, 0.07, 0.16, 0.11, 0.08)
+
     fun transition(a: DspProfile, b: DspProfile, x: DspMixFeatures?, y: DspMixFeatures?): DspRecommendation {
         if (x == null || y == null) {
             return SpotifySpectralHandoff.plan(a, b, x, y, "逐拍特征不完整")
@@ -116,38 +118,26 @@ internal object SpotifyMixPlanning {
             val count = 4 * bars / ratio.strideA
             val outgoing = spans(out, count * ratio.strideA, grid, outgoing = true)
             val incoming = spans(into, count * ratio.strideB, grid, outgoing = false)
-            val candidates = ArrayList<Candidate>()
             for (from in outgoing) {
                 checkDspInterrupted()
                 for (to in incoming) {
-                    evaluate(out, into, from, to, bars, ratio)?.let(candidates::add)
+                    val candidate = evaluate(out, into, from, to, bars, ratio) ?: continue
+                    compared++
+                    // Each component has an absolute scale in evaluate. A lone candidate faces
+                    // the same scale as a candidate from a length with many feasible windows.
+                    val absolute = costWeights.indices.sumOf { costWeights[it] * candidate.costs[it] }
+                    val lengthCost = when (bars) {
+                        2 -> 0.07
+                        8 -> 0.05 + candidate.vocalOverlap * 0.15
+                        else -> 0.0
+                    }
+                    val score = absolute + lengthCost + candidate.renderCost
+                    if (score < bestCost) {
+                        best = candidate
+                        bestCost = score
+                    }
                 }
             }
-            if (candidates.isEmpty()) continue
-
-            // ISMIR 2017 Algorithm 1 scales each feature matrix independently.
-            val weights = doubleArrayOf(0.17, 0.17, 0.10, 0.14, 0.07, 0.16, 0.11, 0.08)
-            val min = DoubleArray(weights.size) { column -> candidates.minOf { it.costs[column] } }
-            val max = DoubleArray(weights.size) { column -> candidates.maxOf { it.costs[column] } }
-            for (candidate in candidates) {
-                val relative = weights.indices.sumOf { i ->
-                    val range = max[i] - min[i]
-                    if (range > 1e-6) weights[i] * (candidate.costs[i] - min[i]) / range else 0.0
-                }
-                val absolute = weights.indices.sumOf { i -> weights[i] * candidate.costs[i] }
-                // Absolute cost keeps the rankings comparable between overlap lengths.
-                val lengthCost = when (bars) {
-                    2 -> 0.07
-                    8 -> 0.05 + candidate.vocalOverlap * 0.15
-                    else -> 0.0
-                }
-                val score = 0.55 * relative + 0.45 * absolute + lengthCost + candidate.renderCost
-                if (score < bestCost) {
-                    best = candidate
-                    bestCost = score
-                }
-            }
-            compared += candidates.size
         }
         return best?.let { Match(it, compared, grid, ratio) }
     }
@@ -333,11 +323,25 @@ internal object SpotifyMixPlanning {
         )
     }
 
-    data class Track(val index: Int, val bpm: Double, val reliable: Boolean, val key: String?, val timbre: DoubleArray?) :
+    data class EdgeProfile(val bpm: Double, val key: String?, val timbre: DoubleArray?, val energy: Double)
+
+    data class Track(val index: Int, val reliable: Boolean, val intro: EdgeProfile, val outro: EdgeProfile) :
         PlaylistTrackSummary
 
-    fun sequenceTrack(index: Int, profile: DspProfile, features: DspMixFeatures?) =
-        Track(index, profile.bpm, profile.bpmConfidence >= 0.35, profile.camelot, features?.timbreMean())
+    fun sequenceTrack(index: Int, profile: DspProfile, features: DspMixFeatures?): Track {
+        val levels = MixLoudness(profile, features)
+        val start = if (levels.detailed) levels.audibleStart else features?.audibleStart ?: 0.0
+        val end = if (levels.detailed) levels.audibleEnd else features?.audibleEnd ?: profile.duration
+        val span = ((end - start) * 0.25).coerceIn(3.0, 24.0)
+        fun edge(from: Double, to: Double, bpm: Double?, key: DspTonality.Key?): EdgeProfile {
+            val energy = (0..8).sumOf { MixLoudness.power(levels.level(from + (to - from) * it / 8)) } / 9
+            return EdgeProfile(bpm ?: profile.bpm, key?.camelot ?: profile.camelot,
+                features?.timbreMean(from, to), MixLoudness.decibels(energy))
+        }
+        val intro = edge(start, minOf(start + span, end), profile.introBpm, profile.introKey)
+        val outro = edge(maxOf(start, end - span), end, profile.outroBpm, profile.outroKey)
+        return Track(index, profile.bpmConfidence >= 0.35, intro, outro)
+    }
 
     fun sequence(input: List<Track?>, anchorFirst: Boolean = false): PlaylistSequenceResult {
         val tracks = input.filterNotNull()
@@ -349,8 +353,8 @@ internal object SpotifyMixPlanning {
             path.add(seed)
             waiting.remove(seed)
         }
-        // HAM-2 grows either end of the playlist using a symmetric acoustic edge cost.
-        // Retain each unused vertex's edge from the unchanged end.
+        // Extend either end with its directed outgoing-to-incoming cost.
+        // Retain each unused vertex's cost for the unchanged end.
         val headCosts = DoubleArray(input.size)
         val tailCosts = DoubleArray(input.size)
         var updateHead = true
@@ -364,8 +368,8 @@ internal object SpotifyMixPlanning {
             val tail = path.last()
             for (track in waiting) {
                 val i = track.index
-                if (updateHead) headCosts[i] = edgeCost(track, head)
-                if (updateTail) tailCosts[i] = if (head === tail) headCosts[i] else edgeCost(track, tail)
+                if (anchor == null && updateHead) headCosts[i] = edgeCost(track, head)
+                if (updateTail) tailCosts[i] = edgeCost(tail, track)
                 val atHead = anchor == null && headCosts[i] < tailCosts[i]
                 val cost = if (atHead) headCosts[i] else tailCosts[i]
                 if (cost < best) {
@@ -406,20 +410,24 @@ internal object SpotifyMixPlanning {
     }
 
     private fun strong(a: Track, b: Track): Boolean =
-        a.reliable && b.reliable && Plan.canAlign(a.bpm, b.bpm, 2) && keyDistance(a.key, b.key) <= 0.6
+        a.reliable && b.reliable && Plan.canAlign(a.outro.bpm, b.intro.bpm, 2) &&
+            keyDistance(a.outro.key, b.intro.key) <= 0.6
 
     private fun edgeCost(a: Track, b: Track): Double {
-        val octaves = abs(log2(a.bpm / b.bpm))
+        val from = a.outro
+        val to = b.intro
+        val octaves = abs(log2(from.bpm / to.bpm))
         val tempo = if (a.reliable && b.reliable) {
             minOf(octaves, abs(octaves - octaves.roundToInt()) + 0.16) * 2.4
         } else 0.75
-        val key = keyDistance(a.key, b.key)
-        val x = a.timbre
-        val y = b.timbre
+        val key = keyDistance(from.key, to.key)
+        val x = from.timbre
+        val y = to.timbre
         val timbre = if (x != null && y != null) {
             x.indices.sumOf { (x[it] - y[it]) * (x[it] - y[it]) } * 0.5
         } else 0.12
-        return sqrt(0.55 * tempo * tempo + 0.35 * key * key + 0.10 * timbre)
+        val energy = (abs(from.energy - to.energy) / 18.0).coerceAtMost(1.0)
+        return sqrt(0.50 * tempo * tempo + 0.30 * key * key + 0.10 * timbre + 0.10 * energy * energy)
     }
 
     private fun keyDistance(a: String?, b: String?): Double {

@@ -36,6 +36,14 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
     private var stdout: BufferedInputStream? = null
     private var idleShutdown: ScheduledFuture<*>? = null
     @Volatile private var closed = false
+    private var cpuOnly = false
+    private val transfer = ByteBuffer.allocate(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
+    private val resources by lazy {
+        val loader = BeatModelWorker::class.java.classLoader
+        val directory = System.getProperty("compose.application.resources.dir")?.let(Path::of)
+            ?: HostSymbols.source(loader).resolveSibling("resources")
+        directory.toRealPath()
+    }
 
     fun predict(spectrogram: DspLogMel.Spectrogram): Logits? {
         if (spectrogram.frames <= 0) return null
@@ -49,53 +57,57 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
         } ?: return null
 
         val exe = dir.resolve(EXECUTABLE)
-        val dll = dir.resolve(ORT_DLL)
         val model = dir.resolve(MODEL_FILE)
-        if (!Files.isRegularFile(exe) || !Files.isRegularFile(dll) || !Files.isRegularFile(model)) {
-            return null
-        }
+        if (!Files.isRegularFile(exe) || !Files.isRegularFile(model)) return null
 
-        val currentThread = Thread.currentThread()
         synchronized(lock) {
             if (closed) return null
             cancelIdleShutdownLocked()
-            val proc = try {
-                ensureStartedLocked(exe, model)
-            } catch (e: InterruptedException) {
-                killProcessLocked()
-                throw e
-            } catch (_: Exception) {
-                killProcessLocked()
-                checkDspInterrupted()
-                if (closed) throw InterruptedException("Beat worker closed during startup")
-                return null
-            }
-
-            // Watch for thread interruption so cancellation immediately stops an active inference chunk.
-            val killer = Thread.ofVirtual().name("automix-beat-cancel").start {
-                while (true) {
-                    if (currentThread.isInterrupted) {
-                        killProcess(proc)
-                        return@start
+            while (true) {
+                try {
+                    val proc = ensureStartedLocked(exe, model)
+                    val result = inferLocked(proc, spectrogram)
+                    if (result != null) {
+                        scheduleIdleShutdownLocked()
+                        return result
                     }
-                    try {
-                        Thread.sleep(50)
-                    } catch (_: InterruptedException) {
-                        return@start
+                } catch (failure: InterruptedException) {
+                    killProcessLocked()
+                    throw failure
+                } catch (failure: Exception) {
+                    killProcessLocked()
+                    if (Thread.interrupted() || closed) {
+                        throw InterruptedException("Beat model inference interrupted").apply { initCause(failure) }
                     }
                 }
-            }
-            return try {
-                val result = exchangeLocked(spectrogram)
-                scheduleIdleShutdownLocked()
-                result
-            } catch (e: IOException) {
                 killProcessLocked()
-                if (Thread.interrupted()) throw InterruptedException("Beat model inference interrupted").apply { initCause(e) }
-                null
-            } finally {
-                killer.interrupt()
+                if (cpuOnly) return null
+                // A driver can terminate or hang the helper before it can retry on CPU itself.
+                cpuOnly = true
             }
+        }
+    }
+
+    private fun inferLocked(proc: Process, spectrogram: DspLogMel.Spectrogram): Logits? {
+        val owner = Thread.currentThread()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20L + spectrogram.frames / 500L)
+        val watcher = Thread.ofVirtual().name("automix-beat-cancel").start {
+            while (!Thread.currentThread().isInterrupted) {
+                if (owner.isInterrupted || System.nanoTime() >= deadline) {
+                    killProcess(proc)
+                    return@start
+                }
+                try {
+                    Thread.sleep(50)
+                } catch (_: InterruptedException) {
+                    return@start
+                }
+            }
+        }
+        return try {
+            exchangeLocked(spectrogram)
+        } finally {
+            watcher.interrupt()
         }
     }
 
@@ -117,9 +129,9 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
         }
         killProcessLocked()
         val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
-        val proc = ProcessBuilder(exe.toString(), model.toString(), threads.toString())
-            .directory(exe.parent.toFile())
-            .start()
+        val command = mutableListOf(exe.toString(), model.toString(), resources.toString(), threads.toString())
+        if (cpuOnly) command += "--cpu"
+        val proc = ProcessBuilder(command).directory(exe.parent.toFile()).start()
         process = proc
         if (closed) throw InterruptedException("Beat worker closed during startup")
         checkDspInterrupted()
@@ -130,13 +142,15 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
         stdin = BufferedOutputStream(proc.outputStream, 64 * 1024)
         stdout = out
         val handshake = FutureTask {
-            ByteArray(4).also { readExact(out, it) }
+            ByteArray(5).also { readExact(out, it, it.size) }
         }
         Thread.ofVirtual().name("automix-beat-handshake").start(handshake)
         try {
             val magic = handshake.get(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            if (!magic.contentEquals("ABT1".encodeToByteArray())) {
-                throw IOException("Unexpected beat worker handshake")
+            when (magic.decodeToString()) {
+                "ABT2C" -> cpuOnly = true
+                "ABT2G" -> Unit
+                else -> throw IOException("Unexpected beat worker handshake")
             }
         } catch (e: TimeoutException) {
             throw IOException("Beat worker startup timed out", e)
@@ -153,53 +167,48 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
         val inp = stdin ?: throw IOException("Beat worker stdin closed")
         val out = stdout ?: throw IOException("Beat worker stdout closed")
 
-        val header = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(spectrogram.frames)
-            .putInt(CHUNK_SIZE)
-            .putInt(BORDER_SIZE)
-            .array()
-        inp.write(header)
+        transfer.clear()
+        transfer.putInt(spectrogram.frames).putInt(CHUNK_SIZE).putInt(BORDER_SIZE)
+        inp.write(transfer.array(), 0, 12)
 
-        val chunkFloats = 8192
-        val buf = ByteBuffer.allocate(chunkFloats * Float.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        val chunkFloats = transfer.capacity() / Float.SIZE_BYTES
         val data = spectrogram.data
         var offset = 0
         while (offset < data.size) {
             if (Thread.currentThread().isInterrupted) throw IOException("Interrupted during send")
             val count = minOf(chunkFloats, data.size - offset)
-            buf.clear()
-            buf.asFloatBuffer().put(data, offset, count)
-            inp.write(buf.array(), 0, count * Float.SIZE_BYTES)
+            transfer.clear()
+            transfer.asFloatBuffer().put(data, offset, count)
+            inp.write(transfer.array(), 0, count * Float.SIZE_BYTES)
             offset += count
         }
         inp.flush()
 
-        val respBytes = ByteArray(8)
-        readExact(out, respBytes)
-        val resp = ByteBuffer.wrap(respBytes).order(ByteOrder.LITTLE_ENDIAN)
-        val status = resp.int
-        val outFrames = resp.int
-        if (status != 0 || outFrames != spectrogram.frames) {
-            return null
-        }
-
-        val beat = readFloatArray(out, outFrames)
-        val downbeat = readFloatArray(out, outFrames)
-        return Logits(beat, downbeat)
+        readExact(out, transfer.array(), 8)
+        transfer.rewind()
+        val status = transfer.int
+        val outFrames = transfer.int
+        if (status != 0 || outFrames != spectrogram.frames) return null
+        return Logits(readFloatArray(out, outFrames), readFloatArray(out, outFrames))
     }
 
     private fun readFloatArray(input: InputStream, count: Int): FloatArray {
-        val bytes = ByteArray(count * Float.SIZE_BYTES)
-        readExact(input, bytes)
         val result = FloatArray(count)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(result)
+        var offset = 0
+        while (offset < count) {
+            val length = minOf(count - offset, transfer.capacity() / Float.SIZE_BYTES)
+            readExact(input, transfer.array(), length * Float.SIZE_BYTES)
+            transfer.rewind()
+            transfer.asFloatBuffer().get(result, offset, length)
+            offset += length
+        }
         return result
     }
 
-    private fun readExact(input: InputStream, dest: ByteArray) {
+    private fun readExact(input: InputStream, dest: ByteArray, size: Int) {
         var offset = 0
-        while (offset < dest.size) {
-            val read = input.read(dest, offset, dest.size - offset)
+        while (offset < size) {
+            val read = input.read(dest, offset, size - offset)
             if (read < 0) throw EOFException("Beat worker exited unexpectedly")
             offset += read
         }
@@ -259,10 +268,9 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
 
     companion object {
         const val EXECUTABLE = "automix-beat.exe"
-        const val ORT_DLL = "onnxruntime.dll"
         const val MODEL_FILE = "beat_this_small0.onnx"
-        private const val CHUNK_SIZE = 750 // 15s chunks: 262 MiB peak RAM, 2.6x faster CPU, 93-100% parity with 30s
-        private const val BORDER_SIZE = 6
+        private const val CHUNK_SIZE = 750
+        private const val BORDER_SIZE = 100
         private const val START_TIMEOUT_SECONDS = 30L
         private const val IDLE_TIMEOUT_SECONDS = 20L
     }

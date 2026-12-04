@@ -13,12 +13,15 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
+import kotlin.math.pow
 
 fun main() {
     val tests = listOf(
         ::introUsesSustainedSectionAfterEarlyLift,
         ::fullIntensityAtStartKeepsOpeningEligible,
         ::partialFinalLoudnessWindowUsesOnlyItsSamples,
+        ::beatThisPreservesTempoChangesAndSnapsToKick,
+        ::tonalityKeepsDistinctIntroAndOutro,
         ::shortOverlapCanAlignWhenFourBarsWouldDrift,
         ::noncentralDownbeatTakesPriorityOverAnOrdinaryBeat,
         ::ordinaryBeatsCanAlignWithoutDownbeats,
@@ -50,6 +53,42 @@ private fun partialFinalLoudnessWindowUsesOnlyItsSamples() {
     val levels = DspAnalysis.profile(samples).lufs2s
     check(levels.size == 2 && levels.first() < -70.0 && levels.last() > -16.0) { levels.toList() }
     check(DspAnalysis.profile(samples.copyOf(section)).lufs2s.size == 1)
+}
+
+private fun beatThisPreservesTempoChangesAndSnapsToKick() {
+    val beat = FloatArray(1000) { -5f }
+    val downbeat = beat.copyOf()
+    val half = (50..450 step 50).toList()
+    val double = (475..975 step 25).toList()
+    (half + double).forEach { beat[it] = 5f }
+    (half.filterIndexed { i, _ -> i % 4 == 0 } + double.filterIndexed { i, _ -> i % 4 == 0 })
+        .forEach { downbeat[it] = 5f }
+    val refined = DspBeatPostprocessor.decode(beat, downbeat, 20.0)
+    check(refined.beats.size == half.size + double.size)
+    check(refined.introBpm == 60.0 && refined.outroBpm == 120.0)
+    check(refined.downbeats.all { refined.beats.binarySearch(it) >= 0 })
+
+    val rate = DspLogMel.SAMPLE_RATE
+    val onset = 0.988
+    val pcm = FloatArray(rate * 2) { i ->
+        val time = i.toDouble() / rate - onset
+        if (time < 0) 0f else (0.8 * sin(2 * PI * 78 * time) * kotlin.math.exp(-22 * time)).toFloat()
+    }
+    val at = DspBeatPostprocessor.KickFlux(pcm, rate).snap(1.0)
+    check(abs(at - onset) < abs(1.0 - onset) && abs(at - 1.0) <= 0.020) { at }
+}
+
+private fun tonalityKeepsDistinctIntroAndOutro() {
+    val rate = DspLogMel.SAMPLE_RATE
+    val pcm = FloatArray(36 * rate) { sample ->
+        val time = sample.toDouble() / rate
+        val root = if (time < 18) 130.81278265 else 184.99721136
+        val chord = sin(2 * PI * root * time) + 0.4 * sin(2 * PI * root * 2.0.pow(4.0 / 12) * time) +
+            0.4 * sin(2 * PI * root * 2.0.pow(7.0 / 12) * time)
+        (0.22 * chord).toFloat()
+    }
+    val key = DspTonality.estimateSections(pcm, rate)
+    check(key.intro?.camelot == "8B" && key.outro?.camelot == "2B") { key }
 }
 
 private fun transitionHistoryRestoresSelectionsAndGroupsDrag() {

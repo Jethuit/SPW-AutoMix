@@ -161,6 +161,9 @@ internal class HostQueueTargets(symbols: HostSymbols) {
     suspend fun moveShuffled(state: Any, id: Int, before: Int?): Boolean =
         shuffledMove?.move(state, id, before) == true
 
+    suspend fun reorderNative(initial: QueueOrder, target: List<Int>): QueueReorderOutcome? =
+        shuffledMove?.reorder(initial, target)
+
     fun isShuffled(state: Any) = (queueMode.get(state) as Enum<*>).name == "Random"
 
     fun playbackIndex(state: Any, entry: QueueTrackEntry): Pair<Int, Boolean>? {
@@ -194,13 +197,24 @@ internal class HostShuffledQueueMove(symbols: HostSymbols, controller: HostType,
         moveBefore.declaringClass.classLoader).getField("Companion")
     private val remoteSession = remoteCompanion.type.getMethod("getCurrent")
 
-    suspend fun move(state: Any, id: Int, before: Int?): Boolean {
-        val playbackService = service.get(null) ?: return false
-        val nativeQueue = playbackQueue.get(playbackService) ?: return false
+    private val batch = runCatching { HostQueueBatch(symbols, queue, itemId, queueStates) }.getOrNull()
+
+    private fun isLocalPlayback() = remoteSession.invoke(remoteCompanion.get(null)) == null
+
+    suspend fun move(state: Any, id: Int, before: Int?): Boolean =
+        withServiceQueue { nativeQueue -> moveBefore(nativeQueue, state, id, before, ::isLocalPlayback) } == true
+
+    suspend fun reorder(initial: QueueOrder, target: List<Int>): QueueReorderOutcome? =
+        withServiceQueue { nativeQueue -> batch?.reorder(nativeQueue, initial, target, ::isLocalPlayback) }
+
+    private suspend fun <T> withServiceQueue(action: suspend (Any) -> T): T? {
+        val playbackService = service.get(null) ?: return null
+        val nativeQueue = playbackQueue.get(playbackService) ?: return null
         val mutex = queueMutex.get(playbackService) as Mutex
         mutex.lock()
         try {
-            return moveBefore(nativeQueue, state, id, before) { remoteSession.invoke(remoteCompanion.get(null)) == null }
+            if (service.get(null) !== playbackService || playbackQueue.get(playbackService) !== nativeQueue) return null
+            return action(nativeQueue)
         } finally {
             mutex.unlock()
         }
@@ -343,8 +357,10 @@ internal class HostRescheduleTargets(symbols: HostSymbols, schedule: HostMethod?
     private val automixController = if (automixState == bassPlayer) null else symbols.field(
         bassPlayer.field("智能过渡控制器") { field, _ -> field.descriptor == automixState.descriptor }
     )
-    private val activeAutomix = symbols.field(automixState.field("活动过渡状态") { field, _ -> field.descriptor == activeType.descriptor })
-    private val preparedAutomix = symbols.field(automixState.field("预备过渡状态") { field, _ -> field.descriptor == preparedType.descriptor })
+    private val activeSymbol = automixState.field("活动过渡状态") { field, _ -> field.descriptor == activeType.descriptor }
+    private val preparedSymbol = automixState.field("预备过渡状态") { field, _ -> field.descriptor == preparedType.descriptor }
+    private val activeAutomix = symbols.field(activeSymbol)
+    private val preparedAutomix = symbols.field(preparedSymbol)
     private val preparedOutgoing = symbols.field(preparedType.fields.keys.filter { it.descriptor == mediaType.descriptor }
         .also { check(it.size == 2) { "预备过渡曲目字段已变化" } }[0])
     private val preparedIncoming = symbols.field(preparedType.fields.keys.filter { it.descriptor == mediaType.descriptor }[1])
@@ -362,6 +378,38 @@ internal class HostRescheduleTargets(symbols: HostSymbols, schedule: HostMethod?
         preparedType.fields.keys.filter { it.descriptor == "Ljava/util/concurrent/atomic/AtomicBoolean;" }
             .also { check(it.size >= 2) { "预备过渡提交状态字段已变化" } }.take(2).map(symbols::field)
     } else emptyList()
+    private val enqueueOutput = runCatching {
+        val descriptor = "(Lkotlin/jvm/functions/Function1;)V"
+        fun acceptsOperation(method: HostMethod) =
+            !method.isStatic && method.symbol.descriptor == descriptor &&
+                method.signature?.contains("Lkotlin/coroutines/Continuation<-Lkotlin/Unit;>") == true
+        val output = bassPlayer.methods.filter { method ->
+            method.isPublic && acceptsOperation(method) &&
+                method.calls.any { it.owner == player.owner && it.descriptor == descriptor }
+        }.singleOrNull() ?: player.method("Pisces 播放操作队列", ::acceptsOperation)
+        symbols.method(output.symbol)
+    }
+    private val replanning = runCatching {
+        val jobDescriptor = "Lkotlinx/coroutines/Job;"
+        val invalidate = automixState.method("失效预备过渡") { method ->
+            !method.isStatic && method.symbol.arguments in listOf(emptyList(), listOf("Z")) &&
+                method.symbol.returns in listOf(preparedType.descriptor, "V") &&
+                method.writes.any { it == preparedSymbol } &&
+                method.writes.any { it.owner == automixState.owner && it.descriptor == jobDescriptor }
+        }
+        val prepareAgain = automixState.method("重调度预备过渡") { method ->
+            !method.isStatic && method.symbol.descriptor == "()V" &&
+                method.reads.containsAll(listOf(preparedSymbol, activeSymbol)) &&
+                method.writes.any { it.owner == automixState.owner && it.descriptor == jobDescriptor } &&
+                method.calls.any { it.name.startsWith("launch") && it.returns == jobDescriptor }
+        }
+        val await = automixState.methods.singleOrNull { method ->
+            !method.isStatic && method.symbol.arguments.size == 2 && method.symbol.arguments[0] == "Z" &&
+                method.symbol.arguments[1] in listOf(CONTINUATION, "Lkotlin/coroutines/jvm/internal/ContinuationImpl;") &&
+                method.symbol.returns == OBJECT && invalidate.symbol in method.calls
+        }
+        Triple(symbols.method(invalidate.symbol), await?.let { symbols.method(it.symbol) }, symbols.method(prepareAgain.symbol))
+    }
     private val positionMethod = runCatching {
         val posCall = checkNotNull(schedule).calls.filter {
             it.owner == player.owner && it.descriptor == "()J"
@@ -381,36 +429,53 @@ internal class HostRescheduleTargets(symbols: HostSymbols, schedule: HostMethod?
         return id to pos
     }
 
+    fun canRefresh(): Boolean = enqueueOutput.isSuccess && replanning.isSuccess
+
     fun refresh(affectedKey: String? = null): Boolean {
         val actualPlayer = currentPlayer() ?: return false
-        if (enabled.invoke(actualPlayer) != true) return false
-        if (bassPlayerClass.isInstance(actualPlayer)) {
-            val state = if (automixController == null) actualPlayer else automixController.get(actualPlayer) ?: return false
-            // Never tear down an already-audible overlap or a transition currently committing at its mixer sync.
-            if (activeAutomix.get(state) != null) return false
-            val prepared = preparedAutomix.get(state)
-            if (prepared != null) {
-                // In the newer engine, a buffered activation can hold the state before native start.
-                val started = if (nativeStart != null) (nativeStart.get(prepared) as AtomicInteger).get() != 0
-                else preparedFlags.any { (it.get(prepared) as AtomicBoolean).get() }
-                if (started) return false
-                if (affectedKey != null) {
-                    val outId = (preparedOutgoing.get(prepared)?.let(mediaId::get) as? String).orEmpty()
-                    val inId = (preparedIncoming.get(prepared)?.let(mediaId::get) as? String).orEmpty()
-                    if (outId.isNotEmpty() && inId.isNotEmpty() && pairKey(outId, inId) != affectedKey) {
-                        return false
+        if (!bassPlayerClass.isInstance(actualPlayer) || enabled.invoke(actualPlayer) != true) return false
+        val enqueue = enqueueOutput.getOrNull() ?: return false
+        val (invalidate, await, scheduleAgain) = replanning.getOrNull() ?: return false
+        val operation: suspend () -> Unit = operation@{
+            if (currentPlayer() !== actualPlayer || enabled.invoke(actualPlayer) != true) return@operation
+            val state = if (automixController == null) actualPlayer else automixController.get(actualPlayer) ?: return@operation
+            if (!canInvalidate(actualPlayer, state, affectedKey)) return@operation
+            if (await != null) {
+                suspendCoroutineUninterceptedOrReturn { continuation: Continuation<Unit> ->
+                    try {
+                        await.invoke(state, false, continuation)
+                    } catch (failure: java.lang.reflect.InvocationTargetException) {
+                        throw failure.targetException
                     }
                 }
-            } else if (affectedKey != null) {
-                val curId = (currentMedia.invoke(actualPlayer)?.let(mediaId::get) as? String).orEmpty()
-                if (curId.isNotEmpty() && !affectedKey.startsWith("${curId.length}:$curId")) {
-                    return false
-                }
+            } else if (invalidate.parameterCount == 0) {
+                invalidate.invoke(state)
+            } else {
+                invalidate.invoke(state, false)
             }
+            if (currentPlayer() === actualPlayer && enabled.invoke(actualPlayer) == true) scheduleAgain.invoke(state)
         }
-        val host = controllerInstance.get(null)
-        toggleMethod.invoke(host, false)
-        toggleMethod.invoke(host, true)
+        enqueue.invoke(actualPlayer, operation)
+        return true
+    }
+
+    private fun canInvalidate(actualPlayer: Any, state: Any, affectedKey: String?): Boolean {
+        // This runs on Pisces's output queue, alongside its own transition state updates.
+        if (activeAutomix.get(state) != null) return false
+        val prepared = preparedAutomix.get(state)
+        if (prepared != null) {
+            val started = if (nativeStart != null) (nativeStart.get(prepared) as AtomicInteger).get() != 0
+                else preparedFlags.any { (it.get(prepared) as AtomicBoolean).get() }
+            if (started) return false
+            if (affectedKey != null) {
+                val outgoing = (preparedOutgoing.get(prepared)?.let(mediaId::get) as? String).orEmpty()
+                val incoming = (preparedIncoming.get(prepared)?.let(mediaId::get) as? String).orEmpty()
+                if (outgoing.isNotEmpty() && incoming.isNotEmpty() && pairKey(outgoing, incoming) != affectedKey) return false
+            }
+        } else if (affectedKey != null) {
+            val current = (currentMedia.invoke(actualPlayer)?.let(mediaId::get) as? String).orEmpty()
+            if (current.isNotEmpty() && !affectedKey.startsWith("${current.length}:$current")) return false
+        }
         return true
     }
 }

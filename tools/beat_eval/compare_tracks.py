@@ -1,4 +1,4 @@
-"""Compare AutoMix Kotlin DspTempo baseline vs Beat This! small0 (ONNX) on identical FFmpeg-decoded audio.
+"""Compare AutoMix Kotlin DspTempo baseline vs Beat This! small0 (ONNX) on identical SPW BASS-decoded audio.
 
 Usage:
   py -3 tools/beat_eval/compare_tracks.py <audio_file_or_dir> [...] [--limit 20] [--out build/beat-eval/report.md]
@@ -13,7 +13,6 @@ import json
 import math
 from pathlib import Path
 import subprocess
-import tempfile
 import time
 
 import numpy as np
@@ -46,7 +45,7 @@ def peak_rss_mib() -> float:
     return 0.0
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_FFMPEG = ROOT / "build" / "runtime-downloads" / "ffmpeg-win64-46326979073d8190.exe"
+DEFAULT_HOST = Path("E:/SteamLibrary/steamapps/common/Salt Player for Windows/app/ffmpeg-x64.dll")
 DEFAULT_MODEL = ROOT / "build" / "beat-eval" / "models" / "beat_this_small0_fp32.onnx"
 BASELINE_JAR = ROOT / "build" / "beat-eval" / "baseline.jar"
 TOOLCHAIN = ROOT.parent / "spw status" / "build" / "tools"
@@ -54,54 +53,34 @@ AUDIO_EXTS = {".mp3", ".flac", ".wav", ".m4a", ".ogg", ".opus", ".aac", ".wma", 
 
 
 def find_java() -> str:
-    import shutil
-    sys_java = shutil.which("java")
-    if sys_java:
-        return sys_java
+    import os
+
+    java = os.environ.get("AUTOMIX_EVAL_JAVA")
+    if java:
+        return java
     bundled = next((TOOLCHAIN / "jdk25").glob("*/bin/java.exe"), None)
-    if bundled:
-        return str(bundled)
-    return "java"
+    return str(bundled) if bundled else "java"
 
 
-def decode_pcm_22050(ffmpeg: Path, audio: Path, max_seconds: int = 15 * 60) -> tuple[np.ndarray, float]:
-    t0 = time.perf_counter()
-    cmd = [
-        str(ffmpeg),
-        "-nostdin",
-        "-v",
-        "error",
-        "-i",
-        str(audio),
-        "-map",
-        "0:a:0",
-        "-t",
-        str(max_seconds),
-        "-ac",
-        "1",
-        "-ar",
-        "22050",
-        "-f",
-        "f32le",
-        "pipe:1",
-    ]
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-    if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError(f"FFmpeg decode failed ({proc.returncode}): {proc.stderr.decode('utf-8', 'replace').strip()}")
-    samples = np.frombuffer(proc.stdout, dtype="<f4").copy()
-    return samples, (time.perf_counter() - t0) * 1000.0
-
-
-def run_kotlin_baseline(pcm_path: Path) -> dict:
-    java = find_java()
+def decode_pcm_22050(host: Path, audio: Path, include_baseline: bool = False) -> tuple[np.ndarray, dict | None]:
     kotlin_stdlib = TOOLCHAIN / "kotlin" / "kotlinc" / "lib" / "kotlin-stdlib.jar"
-    cp = f"{BASELINE_JAR};{kotlin_stdlib}"
-    out = subprocess.check_output(
-        [java, "-cp", cp, "automix.BaselineExportKt", "--pcm", str(pcm_path)],
-        text=True,
-        encoding="utf-8",
-    )
-    return json.loads(out)
+    cp = f"{BASELINE_JAR};{kotlin_stdlib};{host}"
+    proc = subprocess.run([
+        find_java(), "--enable-native-access=ALL-UNNAMED", "-Dfile.encoding=UTF-8",
+        f"-Dcompose.application.resources.dir={host.resolve().parent / 'resources'}",
+        "-cp", cp, "automix.BaselineExportKt", "--audio", str(audio),
+        "--emit-pcm" if include_baseline else "--decode-only",
+    ], capture_output=True, check=False)
+    diagnostics = proc.stderr.decode("utf-8", "replace")
+    if proc.returncode != 0 or not proc.stdout:
+        raise RuntimeError(f"BASS decode failed ({proc.returncode}): {diagnostics.strip()}")
+    baseline = None
+    if include_baseline:
+        marker, sep, payload = diagnostics.partition("AUTOMIX_BASELINE ")
+        if not sep:
+            raise RuntimeError(f"Missing Kotlin baseline: {marker.strip()}")
+        baseline = json.loads(payload)
+    return np.frombuffer(proc.stdout, dtype="<f4"), baseline
 
 
 def split_predict_aggregate_ort(
@@ -325,7 +304,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=20, help="Max tracks to sample (0 = all)")
     parser.add_argument("--threads", type=int, default=4, help="ONNX Runtime CPU threads")
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
-    parser.add_argument("--ffmpeg", type=Path, default=DEFAULT_FFMPEG)
+    parser.add_argument("--host", type=Path, default=DEFAULT_HOST)
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "beat-eval" / "comparison.json")
     args = parser.parse_args()
 
@@ -343,104 +322,102 @@ def main() -> None:
     print(f"ONNX session ready in {load_ms:.1f} ms (threads={args.threads})", flush=True)
 
     results = []
-    with tempfile.TemporaryDirectory(prefix="beat-eval-pcm-") as tmpdir:
-        for idx, track in enumerate(tracks, 1):
-            print(f"[{idx}/{len(tracks)}] {track.name}", flush=True)
-            samples, decode_ms = decode_pcm_22050(args.ffmpeg, track)
-            duration = len(samples) / 22050.0
-            pcm_path = Path(tmpdir) / "track.f32le"
-            pcm_path.write_bytes(samples.astype("<f4").tobytes())
+    for idx, track in enumerate(tracks, 1):
+        print(f"[{idx}/{len(tracks)}] {track.name}", flush=True)
+        samples, kt = decode_pcm_22050(args.host, track, include_baseline=True)
+        assert kt is not None
+        duration = len(samples) / 22050.0
+        decode_ms = kt["decodeMs"]
 
-            # 1. Exact Kotlin DspTempo baseline
-            kt = run_kotlin_baseline(pcm_path)
-            kt_beats = np.array(kt["beats"], dtype=np.float64)
-            kt_db = np.array(kt["downbeats"], dtype=np.float64)
+        # 1. Exact Kotlin DspTempo baseline
+        kt_beats = np.array(kt["beats"], dtype=np.float64)
+        kt_db = np.array(kt["downbeats"], dtype=np.float64)
 
-            # 2. Beat This! small0 ONNX
-            t_mel0 = time.perf_counter()
-            spect = numpy_log_mel(samples)
-            mel_ms = (time.perf_counter() - t_mel0) * 1000.0
+        # 2. Beat This! small0 ONNX
+        t_mel0 = time.perf_counter()
+        spect = numpy_log_mel(samples)
+        mel_ms = (time.perf_counter() - t_mel0) * 1000.0
 
-            t_inf0 = time.perf_counter()
-            b_logits, d_logits = split_predict_aggregate_ort(spect, sess)
-            inf_ms = (time.perf_counter() - t_inf0) * 1000.0
+        t_inf0 = time.perf_counter()
+        b_logits, d_logits = split_predict_aggregate_ort(spect, sess)
+        inf_ms = (time.perf_counter() - t_inf0) * 1000.0
 
-            t_post0 = time.perf_counter()
-            bt_beats, bt_db = postp_minimal(b_logits, d_logits)
-            flux, hop_sec, first_sec = compute_onset_flux_5ms(samples)
-            hyb_beats, hyb_db = refine_beats_with_transients(bt_beats, bt_db, flux, hop_sec, first_sec)
-            post_ms = (time.perf_counter() - t_post0) * 1000.0
+        t_post0 = time.perf_counter()
+        bt_beats, bt_db = postp_minimal(b_logits, d_logits)
+        flux, hop_sec, first_sec = compute_onset_flux_5ms(samples)
+        hyb_beats, hyb_db = refine_beats_with_transients(bt_beats, bt_db, flux, hop_sec, first_sec)
+        post_ms = (time.perf_counter() - t_post0) * 1000.0
 
-            bt_stats = derive_tempo_stats(bt_beats, bt_db, duration)
-            hyb_stats = derive_tempo_stats(hyb_beats, hyb_db, duration)
+        bt_stats = derive_tempo_stats(bt_beats, bt_db, duration)
+        hyb_stats = derive_tempo_stats(hyb_beats, hyb_db, duration)
 
-            # Check half/double tempo discrepancy between Kotlin DSP and Beat This!
-            bpm_ratio = None
-            tempo_flag = "uncomparable"
-            if bt_stats["median_bpm"] and kt["bpm"] > 0:
-                bpm_ratio = round(kt["bpm"] / bt_stats["median_bpm"], 3)
-                if abs(bpm_ratio - 1.0) <= 0.03:
-                    tempo_flag = "agree"
-                elif abs(bpm_ratio - 0.5) <= 0.04:
-                    tempo_flag = "kotlin_half_tempo"
-                elif abs(bpm_ratio - 2.0) <= 0.08:
-                    tempo_flag = "kotlin_double_tempo"
-                else:
-                    tempo_flag = "tempo_mismatch"
+        # Check half/double tempo discrepancy between Kotlin DSP and Beat This!
+        bpm_ratio = None
+        tempo_flag = "uncomparable"
+        if bt_stats["median_bpm"] and kt["bpm"] > 0:
+            bpm_ratio = round(kt["bpm"] / bt_stats["median_bpm"], 3)
+            if abs(bpm_ratio - 1.0) <= 0.03:
+                tempo_flag = "agree"
+            elif abs(bpm_ratio - 0.5) <= 0.04:
+                tempo_flag = "kotlin_half_tempo"
+            elif abs(bpm_ratio - 2.0) <= 0.08:
+                tempo_flag = "kotlin_double_tempo"
+            else:
+                tempo_flag = "tempo_mismatch"
 
-            # Compare Kotlin DSP agreement against Beat This! small0 (full & intro/outro)
-            io_mask_bt = (bt_beats <= 45.0) | (bt_beats >= max(0.0, duration - 60.0))
-            io_mask_kt = (kt_beats <= 45.0) | (kt_beats >= max(0.0, duration - 60.0))
-            io_mask_bt_db = (bt_db <= 45.0) | (bt_db >= max(0.0, duration - 60.0))
-            io_mask_kt_db = (kt_db <= 45.0) | (kt_db >= max(0.0, duration - 60.0))
+        # Compare Kotlin DSP agreement against Beat This! small0 (full & intro/outro)
+        io_mask_bt = (bt_beats <= 45.0) | (bt_beats >= max(0.0, duration - 60.0))
+        io_mask_kt = (kt_beats <= 45.0) | (kt_beats >= max(0.0, duration - 60.0))
+        io_mask_bt_db = (bt_db <= 45.0) | (bt_db >= max(0.0, duration - 60.0))
+        io_mask_kt_db = (kt_db <= 45.0) | (kt_db >= max(0.0, duration - 60.0))
 
-            row = {
-                "file": track.name,
-                "path": str(track),
-                "duration_s": round(duration, 2),
-                "timing_ms": {
-                    "decode": round(decode_ms, 1),
-                    "kotlin_dsp": round(kt["analyzeMs"], 1),
-                    "log_mel": round(mel_ms, 1),
-                    "ort_small0": round(inf_ms, 1),
-                    "post_hybrid": round(post_ms, 1),
-                    "total_small0": round(mel_ms + inf_ms + post_ms, 1),
-                },
-                "kotlin": {
-                    "bpm": kt["bpm"],
-                    "conf": kt["bpmConfidence"],
-                    "beats": len(kt_beats),
-                    "downbeats": len(kt_db),
-                },
-                "small0": bt_stats,
-                "hybrid": hyb_stats,
-                "tempo_flag": tempo_flag,
-                "bpm_ratio_kt_over_bt": bpm_ratio,
-                "kt_vs_bt_beat_70ms": match_metrics(kt_beats, bt_beats, 0.070),
-                "kt_vs_bt_beat_35ms": match_metrics(kt_beats, bt_beats, 0.035),
-                "kt_vs_bt_downbeat_70ms": match_metrics(kt_db, bt_db, 0.070),
-                "kt_vs_bt_intro_outro_beat_70ms": match_metrics(kt_beats[io_mask_kt], bt_beats[io_mask_bt], 0.070),
-                "kt_vs_bt_intro_outro_db_70ms": match_metrics(kt_db[io_mask_kt_db], bt_db[io_mask_bt_db], 0.070),
-                "hybrid_shift_vs_raw_ms": {
-                    "p50": round(float(np.percentile(np.abs(hyb_beats - bt_beats) * 1000.0, 50)), 2) if len(bt_beats) else None,
-                    "p90": round(float(np.percentile(np.abs(hyb_beats - bt_beats) * 1000.0, 90)), 2) if len(bt_beats) else None,
-                },
-                "timestamps": {
-                    "kt_beats": [round(float(x), 4) for x in kt_beats],
-                    "kt_downbeats": [round(float(x), 4) for x in kt_db],
-                    "bt_beats": [round(float(x), 4) for x in bt_beats],
-                    "bt_downbeats": [round(float(x), 4) for x in bt_db],
-                    "hyb_beats": [round(float(x), 4) for x in hyb_beats],
-                    "hyb_downbeats": [round(float(x), 4) for x in hyb_db],
-                },
-            }
-            results.append(row)
-            print(
-                f"   dur={duration:.0f}s | KT={kt['bpm']} (c={kt['bpmConfidence']}) vs small0={bt_stats['median_bpm']} "
-                f"(in={bt_stats['intro_bpm']}, out={bt_stats['outro_bpm']}, meter={bt_stats['dominant_bpb']}) "
-                f"[{tempo_flag}] | beatF1@70={row['kt_vs_bt_beat_70ms']['f1']} dbF1@70={row['kt_vs_bt_downbeat_70ms']['f1']} "
-                f"| ORT={inf_ms:.0f}ms"
-            )
+        row = {
+            "file": track.name,
+            "path": str(track),
+            "duration_s": round(duration, 2),
+            "timing_ms": {
+                "decode": round(decode_ms, 1),
+                "kotlin_dsp": round(kt["analyzeMs"], 1),
+                "log_mel": round(mel_ms, 1),
+                "ort_small0": round(inf_ms, 1),
+                "post_hybrid": round(post_ms, 1),
+                "total_small0": round(mel_ms + inf_ms + post_ms, 1),
+            },
+            "kotlin": {
+                "bpm": kt["bpm"],
+                "conf": kt["bpmConfidence"],
+                "beats": len(kt_beats),
+                "downbeats": len(kt_db),
+            },
+            "small0": bt_stats,
+            "hybrid": hyb_stats,
+            "tempo_flag": tempo_flag,
+            "bpm_ratio_kt_over_bt": bpm_ratio,
+            "kt_vs_bt_beat_70ms": match_metrics(kt_beats, bt_beats, 0.070),
+            "kt_vs_bt_beat_35ms": match_metrics(kt_beats, bt_beats, 0.035),
+            "kt_vs_bt_downbeat_70ms": match_metrics(kt_db, bt_db, 0.070),
+            "kt_vs_bt_intro_outro_beat_70ms": match_metrics(kt_beats[io_mask_kt], bt_beats[io_mask_bt], 0.070),
+            "kt_vs_bt_intro_outro_db_70ms": match_metrics(kt_db[io_mask_kt_db], bt_db[io_mask_bt_db], 0.070),
+            "hybrid_shift_vs_raw_ms": {
+                "p50": round(float(np.percentile(np.abs(hyb_beats - bt_beats) * 1000.0, 50)), 2) if len(bt_beats) else None,
+                "p90": round(float(np.percentile(np.abs(hyb_beats - bt_beats) * 1000.0, 90)), 2) if len(bt_beats) else None,
+            },
+            "timestamps": {
+                "kt_beats": [round(float(x), 4) for x in kt_beats],
+                "kt_downbeats": [round(float(x), 4) for x in kt_db],
+                "bt_beats": [round(float(x), 4) for x in bt_beats],
+                "bt_downbeats": [round(float(x), 4) for x in bt_db],
+                "hyb_beats": [round(float(x), 4) for x in hyb_beats],
+                "hyb_downbeats": [round(float(x), 4) for x in hyb_db],
+            },
+        }
+        results.append(row)
+        print(
+            f"   dur={duration:.0f}s | KT={kt['bpm']} (c={kt['bpmConfidence']}) vs small0={bt_stats['median_bpm']} "
+            f"(in={bt_stats['intro_bpm']}, out={bt_stats['outro_bpm']}, meter={bt_stats['dominant_bpb']}) "
+            f"[{tempo_flag}] | beatF1@70={row['kt_vs_bt_beat_70ms']['f1']} dbF1@70={row['kt_vs_bt_downbeat_70ms']['f1']} "
+            f"| ORT={inf_ms:.0f}ms"
+        )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     peak_mb = peak_rss_mib()

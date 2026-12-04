@@ -20,11 +20,10 @@ internal data class DspMixFeatures(
 ) {
     fun value(beat: Int, feature: Int) = descriptors[beat * WIDTH + feature].toDouble()
 
-    fun timbreMean(): DoubleArray {
-        val active = times.indices.filter { times[it] in audibleStart..audibleEnd && value(it, LEVEL) > 0.15 }
-        return DoubleArray(BANDS) { band ->
-            if (active.isEmpty()) 0.0 else active.sumOf { value(it, band) } / active.size
-        }
+    fun timbreMean(from: Double, to: Double): DoubleArray? {
+        val active = times.indices.filter { times[it] in from..to && value(it, LEVEL) > 0.15 }
+        if (active.isEmpty()) return null
+        return DoubleArray(BANDS) { band -> active.sumOf { value(it, band) } / active.size }
     }
 
     companion object {
@@ -89,19 +88,14 @@ internal object DspMixAnalysis {
         return grid.toDoubleArray()
     }
 
-    fun extract(samples: FloatArray, profile: DspProfile): DspMixFeatures {
-        val times = featureGrid(profile)
-        val frames = FloatArray(times.size * DspMixFeatures.WIDTH)
-        val counts = IntArray(times.size)
+    fun describe(samples: FloatArray): FloatArray {
+        val frames = FloatArray(((samples.size + HOP - 1) / HOP) * DspMixFeatures.WIDTH)
         val bandPower = DoubleArray(DspMixFeatures.BANDS)
         val notePower = DoubleArray(DspMixFeatures.BANDS)
         val fft = DspFft(FRAME)
         val power = DoubleArray(bandEnds.last() + 2)
-        var beat = 0
         for (offset in samples.indices step HOP) {
             checkDspInterrupted()
-            val center = (offset + FRAME / 2.0) / RATE
-            while (beat + 1 < times.size && times[beat + 1] <= center) beat++
             fft.windowed(samples, offset, window)
             for (bin in 5..power.lastIndex) {
                 val real = fft.real[bin]
@@ -129,7 +123,7 @@ internal object DspMixAnalysis {
             }
             val level = bandPower.sum()
             val chromaTotal = notePower.sum().coerceAtLeast(1e-12)
-            val base = beat * DspMixFeatures.WIDTH
+            val base = offset / HOP * DspMixFeatures.WIDTH
             for (i in bandPower.indices) {
                 frames[base + i] += sqrt(bandPower[i] / (level + 1e-12)).toFloat()
                 frames[base + DspMixFeatures.CHROMA + i] += (notePower[i] / chromaTotal).toFloat()
@@ -138,6 +132,20 @@ internal object DspMixAnalysis {
             // Harmonic midrange occupancy is a cheap proxy for vocal masking and also responds to instruments.
             frames[base + DspMixFeatures.VOICE] += (midPeaks / (level + 1e-12)).coerceIn(0.0, 1.0).toFloat()
             frames[base + DspMixFeatures.BASS] += ((bandPower[0] + bandPower[1] + bandPower[2]) / (level + 1e-12)).toFloat()
+        }
+        return frames
+    }
+
+    fun extract(spectrum: FloatArray, profile: DspProfile, loudness100ms: FloatArray): DspMixFeatures {
+        val times = featureGrid(profile)
+        val width = DspMixFeatures.WIDTH
+        val frames = FloatArray(times.size * width)
+        val counts = IntArray(times.size)
+        var beat = 0
+        for (row in 0 until spectrum.size / width) {
+            val center = (row * HOP + FRAME / 2.0) / RATE
+            while (beat + 1 < times.size && times[beat + 1] <= center) beat++
+            for (feature in 0 until width) frames[beat * width + feature] += spectrum[row * width + feature]
             counts[beat]++
         }
         for (i in times.indices) {
@@ -182,7 +190,7 @@ internal object DspMixAnalysis {
             times, frames, boundaries, drops,
             times.getOrNull(activeFirst) ?: 0.0,
             times.getOrNull(activeLast + 1)?.takeIf { activeLast >= 0 } ?: profile.duration,
-            DspAnalysis.transitionLoudness(samples)
+            loudness100ms
         )
     }
 }
