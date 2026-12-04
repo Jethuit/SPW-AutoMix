@@ -8,10 +8,10 @@
 
 [![Release](https://img.shields.io/github/v/release/Jethuit/SPW-AutoMix?style=flat-square&label=Release&color=2563EB)](https://github.com/Jethuit/SPW-AutoMix/releases)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-334155?style=flat-square)
-![Host](https://img.shields.io/badge/Salt%20Player-1.19.3%2B-0284C7?style=flat-square)
+![Host](https://img.shields.io/badge/Salt%20Player-1.20.0%20tested-0284C7?style=flat-square)
 [![License](https://img.shields.io/badge/License-MIT-0F766E?style=flat-square)](LICENSE)
 
-[**下载安装包（.spmod）**](https://github.com/Jethuit/SPW-AutoMix/releases) · [v0.5.0 更新说明](docs/releases/v0.5.0.md) · [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)
+[**下载安装包（.spmod）**](https://github.com/Jethuit/SPW-AutoMix/releases) · [v1.0.0 更新说明](docs/releases/v1.0.0.md) · [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)
 
 </div>
 
@@ -36,7 +36,7 @@
 
 ## 安装与启用
 
-> 运行环境：**Windows x64** · **Salt Player for Windows**· 通过宿主 BASS 解码，离线版包含 `Beat This! small0` 模型和 Worker，由 SPW 的 ONNX Runtime 执行。
+> 运行环境为 **Windows x64** 上的 Salt Player for Windows，v1.0.0 的验证基线为 **SPW 1.20.0**。插件通过宿主 BASS 解码，离线版包含 `Beat This! small0` 模型和 Worker，由 SPW 的 ONNX Runtime 执行。
 
 1. 前往 [Releases](https://github.com/Jethuit/SPW-AutoMix/releases) 下载 `SPW-AutoMix-v*.spmod`，在 SPW 的 **创意工坊** 中导入。
 2. 授予两项权限并启用插件：
@@ -102,7 +102,7 @@ py -3 tools/build_plugin.py --system-runtime
 plugin/src/
   Dsp*.kt, Spotify*.kt, MixLoudness.kt    音频解码、拍点/调性/响度分析、J/G 双算法规划与试听渲染
   Host*.kt, SidebarNav.kt                 SPW 宿主对接（播放接管、队列、歌单、导航与材质主题）
-  Editor.kt, WaveformColorPicker.kt       双轨波形编辑器、三频调色与右侧播放列表
+  Editor*.kt, Deck*.kt, PairWorkspace.kt  双轨编辑器、自动化控件与右侧播放列表
   QueueReordering.kt, Plan.kt             队列智能重排与曲对方案持久化
 plugin/resources/                         插件配置页与第三方许可文件
 tools/                                    插件打包、依赖裁剪与 AI 节拍运行时构建脚本
