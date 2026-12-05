@@ -94,7 +94,7 @@ py -3 tools/build_plugin.py --system-runtime
 
 默认输出到 `build/libs/`，可用 `--output-dir` 指定目录。轻量版文件名带 `.lite` 后缀。
 
-离线构建使用经过验证的 `beat_this_small0_fp16_weights.onnx`。模型位于 `build/beat-eval/models/`，也可放在 `build/runtime-downloads/`。可用 `tools/beat_eval/pack_small0_fp16.py` 从原始 FP32 ONNX 生成并核对拍点峰值。
+离线构建使用经过验证的 `beat_this_small0_fp16_weights.onnx`。模型位于 `build/beat-eval/models/`，也可放在 `build/runtime-downloads/`。从权重重新生成时，先用 [`export_and_verify.py`](tools/beat_eval/export_and_verify.py) 导出 FP32 ONNX，再用 [`pack_small0_fp16.py`](tools/beat_eval/pack_small0_fp16.py) 压缩权重并核对拍点峰值。
 
 ## 项目结构
 
@@ -107,10 +107,8 @@ plugin/src/
 plugin/resources/                         插件配置页与第三方许可文件
 tools/                                    插件打包、依赖裁剪与 AI 节拍运行时构建脚本
 tests/                                    自动选点与规划回归测试
-docs/                                     产品需求、技术设计与各版本发布说明
+docs/                                     展示截图与各版本发布说明
 ```
-
-延伸文档：[产品需求](docs/REQUIREMENTS.md) · [技术设计](docs/AUTOMIX_DESIGN.md) · [插件历史记录](plugin/README.md)
 
 ## 致谢
 
