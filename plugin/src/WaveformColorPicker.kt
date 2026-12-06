@@ -31,11 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.PopupProperties
 import com.moriafly.salt.ui.SaltTheme
-import com.moriafly.salt.ui.popup.PopupMenu
-import com.moriafly.salt.ui.popup.PopupMenuDefaults
-import com.moriafly.salt.ui.popup.PopupMenuMaterial
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -329,8 +325,7 @@ private fun WaveformColorPickerPopup(
         }
     }
 
-    PopupMenu(
-        expanded = true,
+    AutoMixPopupMenu(
         onDismissRequest = {
             pendingRgb?.let {
                 pendingRgb = null
@@ -339,10 +334,7 @@ private fun WaveformColorPickerPopup(
             onDismiss()
         },
         modifier = Modifier.width(popupWidth),
-        properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
-        style = PopupMenuDefaults.style(material = PopupMenuMaterial.Glass),
-        popupPositionProvider = position,
-        scrollable = false
+        popupPositionProvider = position
     ) {
         val activeRgb = hsvToRgb(hue, sat, value)
         val activeColor = rgbToColor(activeRgb)

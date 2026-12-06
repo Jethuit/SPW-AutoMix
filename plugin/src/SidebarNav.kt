@@ -2,7 +2,6 @@
 package automix
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -365,6 +364,7 @@ internal class SidebarBridge(symbols: HostSymbols) {
     private val navigation = HostNavigationTargets(symbols)
     private val appearance = runCatching { HostAppearanceSettings(symbols) }.getOrNull()
     val backdrop = appearance?.let { runCatching { HostBackdrop(symbols, navigation.contentLayout(symbols), it) }.getOrNull() }
+    val locateButton = runCatching { HostLocateButton(symbols) }.getOrNull()
     private val sidebar = runCatching { HostSidebarTargets(symbols) }
     private val styleMasker = runCatching { SidebarStyleMasker(sidebar.getOrThrow().control) }.getOrNull()
     private val theme = runCatching { HostSkin(symbols) }.getOrNull()
@@ -466,7 +466,7 @@ internal class SidebarBridge(symbols: HostSymbols) {
                                     requireNotNull(call.getArgument(1)),
                                     isActive
                                 ) {
-                                    AutoMixPage(plugin, this@SidebarBridge.skin())
+                                    AutoMixPage(plugin, this@SidebarBridge)
                                 }
                             }
                         })
@@ -480,11 +480,11 @@ internal class SidebarBridge(symbols: HostSymbols) {
                     registrar.afterComposable(site.target.className, site.target.name, site.callerClass, params,
                         20, object : ComposableHook() {
                             @Composable override fun Content(call: UiHookCall) {
-                                val libraryRoute = runCatching {
+                                val settingsRoute = runCatching {
                                     targets.routeGetter.invoke(call.getArgument(0))?.javaClass?.name ==
-                                        "com.xuncorp.voxzen.ui.navigation.ScreenRoute\$MusicLibrary"
+                                        "com.xuncorp.voxzen.ui.navigation.ScreenRoute\$Settings"
                                 }.getOrDefault(false)
-                                if (isActive() && libraryRoute) AutoMixSidebarButton(targets.control)
+                                if (isActive() && settingsRoute) AutoMixSidebarButton(targets.control)
                             }
                         })
                 }
@@ -590,12 +590,13 @@ private fun AutoMixOverlay(plugin: MainPlugin, bridge: SidebarBridge) {
     }
     if (!AutoMixNav.visible || bridge.backdrop?.isMounted == true) return
     AutoMixPageMotion {
-        AutoMixPage(plugin, bridge.skin())
+        AutoMixPage(plugin, bridge)
     }
 }
 
 @Composable
-private fun AutoMixPage(plugin: MainPlugin, skin: Skin) {
+private fun AutoMixPage(plugin: MainPlugin, bridge: SidebarBridge) {
+    val skin = bridge.skin()
     DisposableEffect(plugin) {
         onDispose { plugin.worker.stopPreview() }
     }
@@ -603,9 +604,8 @@ private fun AutoMixPage(plugin: MainPlugin, skin: Skin) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(skin.pageBackground)
             .pointerInput(Unit) { detectTapGestures {} }
     ) {
-        NativeEditor(plugin, skin, onBack = { AutoMixNav.requestReturn() })
+        NativeEditor(plugin, skin, bridge.locateButton, onBack = { AutoMixNav.requestReturn() })
     }
 }

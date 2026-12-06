@@ -18,12 +18,10 @@ import com.moriafly.salt.ui.SaltDynamicColors
 import com.moriafly.salt.ui.SaltShapes
 import com.moriafly.salt.ui.SaltTextStyles
 import com.moriafly.salt.ui.SaltTheme
-import com.moriafly.salt.ui.popup.PopupMenuBackdrop
-import kotlinx.coroutines.*
-import kotlin.math.*
+import com.moriafly.salt.ui.screen.BasicScreen
 
 @Composable
-internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? = null) {
+internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLocateButton?, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val savedPlans by plugin.plans.collectAsState()
     val host by plugin.hosts.collectAsState()
@@ -68,7 +66,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
             }
             state.Observe(host, analysisAlgorithm, playlistScroll)
             val panelContent = rememberUpdatedState<@Composable (Modifier, (() -> Unit)?) -> Unit>({ modifier, removeCurrent ->
-                state.PlaylistPanel(modifier, removeCurrent, host, savedPlans, playlistScroll)
+                state.PlaylistPanel(modifier, removeCurrent, host, savedPlans, playlistScroll, locateButton)
             })
             // Keep the list's scroll, focus and search state when the editor switches to another pair.
             val playlistPanel = remember {
@@ -77,33 +75,42 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                 }
             }
 
-            PopupMenuBackdrop(Modifier.fillMaxSize(), enabled = !pageEntering && !pageClosing) {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val playlistModifier = Modifier.width((maxWidth * 0.31f).coerceIn(310.dp, 376.dp)).fillMaxHeight()
-                    val aa = pair.outgoing
-                    val bb = pair.incoming
-                    if (aa != null && bb != null) {
-                        key(aa.id, bb.id) {
-                            PairWorkspace(
-                                plugin = plugin,
-                                a = aa,
-                                b = bb,
-                                covers = state.covers,
-                                savedPlan = savedPlans[pairKey(aa.id, bb.id)],
-                                algorithm = algorithm,
-                                analysisAlgorithm = analysisAlgorithm,
-                                writingPlans = state.writingPlans,
-                                onBack = onBack,
-                                onPinPair = { if (state.following) state.showPair(pair) },
-                                onTrackAnalyzed = { path, metadata -> state.trackMetadata[path] = metadata },
-                                playlistPanel = { removeCurrent -> playlistPanel(playlistModifier, removeCurrent) }
-                            )
-                        }
-                    } else {
-                        val scroll = rememberScrollState()
-                        Column(Modifier.fillMaxSize()) {
-                            EditorHeader(skin = skin, plugin = plugin, onBack = onBack)
-                            Row(Modifier.weight(1f).fillMaxWidth()) {
+            AutoMixMenuBackdrop(Modifier.fillMaxSize(), enabled = !pageEntering && !pageClosing) {
+                BasicScreen(
+                    onBack = onBack,
+                    modifier = Modifier.fillMaxSize().background(skin.pageBackground),
+                    title = "AutoMix",
+                    toolButtons = { EditorHeaderActions(skin, plugin, algorithm, analysisAlgorithm) },
+                    contentPadding = PaddingValues(0.dp)
+                ) { insets ->
+                    val titleBarInset = insets.calculateTopPadding()
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val playlistModifier = Modifier
+                            .width((maxWidth * 0.31f).coerceIn(310.dp, 376.dp))
+                            .fillMaxHeight()
+                            .padding(top = titleBarInset)
+                        val outgoing = pair.outgoing
+                        val incoming = pair.incoming
+                        if (outgoing != null && incoming != null) {
+                            key(outgoing.id, incoming.id) {
+                                PairWorkspace(
+                                    plugin = plugin,
+                                    a = outgoing,
+                                    b = incoming,
+                                    covers = state.covers,
+                                    savedPlan = savedPlans[pairKey(outgoing.id, incoming.id)],
+                                    algorithm = algorithm,
+                                    analysisAlgorithm = analysisAlgorithm,
+                                    writingPlans = state.writingPlans,
+                                    titleBarInset = titleBarInset,
+                                    onPinPair = { if (state.following) state.showPair(pair) },
+                                    onTrackAnalyzed = { path, metadata -> state.trackMetadata[path] = metadata },
+                                    playlistPanel = { removeCurrent -> playlistPanel(playlistModifier, removeCurrent) }
+                                )
+                            }
+                        } else {
+                            val scroll = rememberScrollState()
+                            Row(Modifier.fillMaxSize()) {
                                 Box(
                                     Modifier.weight(1f).fillMaxHeight().verticalScroll(scroll),
                                     contentAlignment = Alignment.TopCenter
@@ -112,7 +119,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, onBack: (() -> Unit)? 
                                         Modifier
                                             .widthIn(max = 1100.dp)
                                             .fillMaxWidth()
-                                            .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 20.dp + playerBarInset),
+                                            .padding(start = 20.dp, end = 10.dp, top = titleBarInset + 8.dp, bottom = 20.dp + playerBarInset),
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         val emptyNote = if (state.following) state.queue.nextPairNote else "从右侧选齐两首歌后即可编辑转场"

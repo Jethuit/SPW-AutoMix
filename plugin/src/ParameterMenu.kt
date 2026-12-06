@@ -39,11 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.PopupPositionProvider
-import androidx.compose.ui.window.PopupProperties
 import com.moriafly.salt.ui.SaltTheme
-import com.moriafly.salt.ui.popup.PopupMenu
-import com.moriafly.salt.ui.popup.PopupMenuDefaults
-import com.moriafly.salt.ui.popup.PopupMenuMaterial
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -193,17 +189,13 @@ internal fun <T : Any> ParameterMenu(
             maxHeight = 216.dp,
             density = density
         )
-        PopupMenu(
-            expanded = true,
+        AutoMixPopupMenu(
             onDismissRequest = { onOpenChange(null) },
             modifier = Modifier.width(menuWidth).heightIn(max = menuHeight),
-            properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
-            style = PopupMenuDefaults.style(material = PopupMenuMaterial.Glass),
-            popupPositionProvider = position,
-            scrollable = false
+            popupPositionProvider = position
         ) {
             val optionList = remember(options) { options.keys.toList() }
-            if (optionList.isEmpty()) return@PopupMenu
+            if (optionList.isEmpty()) return@AutoMixPopupMenu
             val initialOption = if (selected in options) selected else optionList.first()
             val focusRequesters = remember(optionList) { optionList.associateWith { FocusRequester() } }
             var activeOption by remember { mutableStateOf<T?>(initialOption) }
@@ -243,20 +235,14 @@ internal fun <T : Any> ParameterMenu(
                             else -> false
                         }
                     }
-                    .padding(5.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
+                    .padding(5.dp)
             ) {
-                BasicText(
-                    parameter.label,
-                    Modifier.padding(start = 10.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-                    style = subStyle.copy(color = colors.subText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                )
                 val scrollState = rememberScrollState()
                 Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     Column(
                         Modifier.fillMaxWidth()
                             .verticalScroll(scrollState)
-                            .padding(end = if (scrollState.maxValue > 0) 10.dp else 0.dp),
+                            .padding(end = if (scrollState.maxValue > 0) 7.dp else 0.dp),
                         verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
                         for ((value, label) in options) {
@@ -288,14 +274,11 @@ internal fun <T : Any> ParameterMenu(
                                             }
                                         }
                                         .clip(optionShape)
-                                        .background(when {
-                                            checked -> colors.highlight.copy(alpha = if (SaltTheme.configs.isDarkTheme) 0.24f else 0.12f)
-                                            keyboardFocused || mouseHovered -> colors.background
-                                            else -> Color.Transparent
-                                        })
+                                        .background(if (keyboardFocused || mouseHovered) colors.text.copy(alpha = 0.10f)
+                                            else Color.Transparent)
                                         .border(
                                             1.dp,
-                                            if (keyboardFocused) colors.highlight.copy(alpha = 0.52f) else Color.Transparent,
+                                            if (keyboardFocused) colors.text.copy(alpha = 0.30f) else Color.Transparent,
                                             optionShape
                                         )
                                         .semantics { this[SemanticsProperties.Selected] = checked }
@@ -308,22 +291,13 @@ internal fun <T : Any> ParameterMenu(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    PopupSelectionMark(checked)
                                     BasicText(
                                         label,
                                         Modifier.weight(1f),
                                         style = subStyle.copy(color = colors.text,
                                             fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal)
                                     )
-                                    Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
-                                        if (checked) {
-                                            Canvas(Modifier.fillMaxSize()) {
-                                                val middle = Offset(size.width * 0.40f, size.height * 0.73f)
-                                                val width = 1.8.dp.toPx()
-                                                drawLine(colors.highlight, Offset(size.width * 0.14f, size.height * 0.48f), middle, width, StrokeCap.Round)
-                                                drawLine(colors.highlight, middle, Offset(size.width * 0.87f, size.height * 0.24f), width, StrokeCap.Round)
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -336,11 +310,11 @@ internal fun <T : Any> ParameterMenu(
                                 .padding(top = 2.dp, end = 1.dp, bottom = 2.dp),
                             style = ScrollbarStyle(
                                 minimalHeight = 20.dp,
-                                thickness = 6.dp,
-                                shape = RoundedCornerShape(3.dp),
+                                thickness = 3.dp,
+                                shape = RoundedCornerShape(50),
                                 hoverDurationMillis = 150,
-                                unhoverColor = colors.subText.copy(alpha = 0.52f),
-                                hoverColor = colors.text.copy(alpha = 0.72f)
+                                unhoverColor = colors.text.copy(alpha = 0.24f),
+                                hoverColor = colors.text.copy(alpha = 0.50f)
                             )
                         )
                     }

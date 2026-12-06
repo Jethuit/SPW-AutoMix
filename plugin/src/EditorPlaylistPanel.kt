@@ -29,7 +29,14 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -82,7 +89,7 @@ private fun resolveSavedPairs(library: List<MediaItem>, keys: Set<String>): List
 @Composable
 internal fun EditorLibraryState.PlaylistPanel(
     modifier: Modifier, removeCurrentPair: (() -> Unit)?, host: HostPlayback?,
-    savedPlans: Map<String, Plan>, playlistScroll: LazyListState
+    savedPlans: Map<String, Plan>, playlistScroll: LazyListState, locateButton: HostLocateButton?
 ) {
     val skin = LocalSkin.current
     val pair = displayedPair
@@ -596,33 +603,50 @@ internal fun EditorLibraryState.PlaylistPanel(
                             val key = pairKey(sA.id, sB.id)
                             val isSel = a?.id == sA.id && b?.id == sB.id
                             val currentPlayingId = queueEntries.getOrNull(curQueueIdx)?.item?.id
-                            Box(Modifier.padding(bottom = 6.dp)) {
-                                ContextMenuArea(
-                                    items = {
-                                        buildList {
-                                            if (host?.canQueueNext == true) {
-                                                add(ContextMenuItem("添加到下一首") {
-                                                    if (currentPlayingId == sA.id) {
-                                                        queueNextTracks(listOf(sB))
-                                                    } else {
-                                                        queueNextTracks(listOf(sA, sB))
-                                                    }
-                                                })
-                                            }
-                                            if (key !in writingPlans) {
-                                                add(ContextMenuItem("删除") {
-                                                    if (isSel && removeCurrentPair != null) removeCurrentPair()
-                                                    else removeSavedPair(sA, sB)
-                                                })
-                                            }
+                            val canQueueNext = host?.canQueueNext == true
+                            val canRemove = key !in writingPlans
+                            val canOpenMenu = !LocalAutoMixPageClosing.current && (canQueueNext || canRemove)
+                            val anchor = AutoMixMenuAnchor.rememberAnchor()
+                            var menuOpen by remember { mutableStateOf(false) }
+                            LaunchedEffect(canOpenMenu) {
+                                if (!canOpenMenu) menuOpen = false
+                            }
+                            val menuTrigger = if (canOpenMenu) {
+                                anchor.attach(Modifier)
+                                    .onPointerEvent(PointerEventType.Press) { event ->
+                                        if (event.buttons.isSecondaryPressed) {
+                                            anchor.open { menuOpen = true }
+                                            event.changes.forEach { it.consume() }
                                         }
-                                    },
-                                    enabled = host?.canQueueNext == true || key !in writingPlans
-                                ) {
+                                    }
+                                    .onPreviewKeyEvent { event ->
+                                        val menuKey = event.key == Key.Menu || (event.key == Key.F10 && event.isShiftPressed)
+                                        if (!menuKey || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        anchor.open { menuOpen = true }
+                                        true
+                                    }
+                            } else Modifier
+                            Box(Modifier.padding(bottom = 6.dp)) {
+                                Box(menuTrigger) {
                                     SavedTransitionRow(sA, sB, savedPlans[key], isSel, covers) {
                                         selectPair(sA to sB)
                                     }
                                 }
+                                AutoMixActionMenu(
+                                    expanded = menuOpen && canOpenMenu,
+                                    onDismissRequest = { menuOpen = false },
+                                    anchor = anchor,
+                                    commands = buildList {
+                                        if (canQueueNext) add(MenuCommand("添加到下一首") {
+                                            val next = if (currentPlayingId == sA.id) listOf(sB) else listOf(sA, sB)
+                                            queueNextTracks(next)
+                                        })
+                                        if (canRemove) add(MenuCommand("删除") {
+                                            if (isSel && removeCurrentPair != null) removeCurrentPair()
+                                            else removeSavedPair(sA, sB)
+                                        })
+                                    }
+                                )
                             }
                         }
                     }
@@ -668,9 +692,14 @@ internal fun EditorLibraryState.PlaylistPanel(
             else -> -1 to -1
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            val canLocate = locateIndex >= 0 && rowDrag.position == null
+            val nativeLocate = locateButton?.takeIf { canLocate }
+            val locateSource = nativeLocate?.source()
+            val listModifier = Modifier.fillMaxSize()
             PlaylistScrollArea(
                 state = playlistScroll,
-                modifier = Modifier.fillMaxSize(),
+                modifier = if (nativeLocate != null && locateSource != null) nativeLocate.capture(listModifier, locateSource)
+                    else listModifier,
                 drag = rowDrag,
                 reorder = reorder,
                 rowKeys = visibleKeys,
@@ -707,30 +736,34 @@ internal fun EditorLibraryState.PlaylistPanel(
                 },
                 content = playlistItems
             )
-            val canLocate = locateIndex >= 0 && rowDrag.position == null
-            BasicButton(
-                onClick = { playlistScroll.requestScrollToItem(locateIndex) },
-                enabled = canLocate,
-                modifier = Modifier.align(Alignment.BottomEnd)
-                    .padding(end = playlistEndPadding, bottom = playerBarInset + playlistLocateBottomInset)
-                    .size(playlistLocateButtonSize),
-                size = ControlSize.Small,
-                shape = CircleShape,
-                colors = ButtonColors(
-                    containerColor = skin.popupBackground(),
-                    contentColor = skin.text,
-                    disabledContainerColor = skin.surface,
-                    disabledContentColor = skin.muted
-                ),
-                border = BorderStroke(0.5.dp, SolidColor(skin.line)),
-                contentPadding = PaddingValues(0.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.MyLocation,
-                    contentDescription = "定位当前播放的歌曲",
-                    modifier = Modifier.size(20.dp),
-                    tint = if (canLocate) skin.text else skin.muted.copy(alpha = 0.55f)
-                )
+            val placement = Modifier.align(Alignment.BottomEnd)
+                .padding(end = playlistEndPadding, bottom = playerBarInset + playlistLocateBottomInset)
+            val scrollToCurrent = { playlistScroll.requestScrollToItem(locateIndex) }
+            if (nativeLocate != null && locateSource != null) {
+                nativeLocate.Draw(placement, locateSource, scrollToCurrent)
+            } else if (locateButton == null) {
+                BasicButton(
+                    onClick = scrollToCurrent,
+                    enabled = canLocate,
+                    modifier = placement.size(playlistLocateButtonSize),
+                    size = ControlSize.Small,
+                    shape = CircleShape,
+                    colors = ButtonColors(
+                        containerColor = skin.popupBackground(),
+                        contentColor = skin.text,
+                        disabledContainerColor = skin.surface,
+                        disabledContentColor = skin.muted
+                    ),
+                    border = BorderStroke(0.5.dp, SolidColor(skin.line)),
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MyLocation,
+                        contentDescription = "定位当前播放的歌曲",
+                        modifier = Modifier.size(20.dp),
+                        tint = if (canLocate) skin.text else skin.muted.copy(alpha = 0.55f)
+                    )
+                }
             }
         }
         }

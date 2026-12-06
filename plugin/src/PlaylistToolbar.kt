@@ -40,14 +40,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.PopupProperties
 import com.moriafly.salt.ui.BasicButton
 import com.moriafly.salt.ui.ButtonColors
 import com.moriafly.salt.ui.ControlSize
 import com.moriafly.salt.ui.SaltTheme
-import com.moriafly.salt.ui.popup.PopupMenu
-import com.moriafly.salt.ui.popup.PopupMenuDefaults
-import com.moriafly.salt.ui.popup.PopupMenuMaterial
 import kotlinx.coroutines.launch
 
 @Composable
@@ -169,8 +165,6 @@ private fun ToolbarPopup(
     maxHeight: Dp = Dp.Unspecified,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val skin = LocalSkin.current
-    val colors = SaltTheme.colors
     val density = LocalDensity.current
     val window = LocalWindowInfo.current.containerSize
     val position = remember(density) {
@@ -179,15 +173,11 @@ private fun ToolbarPopup(
     val popupWidth = with(density) {
         if (window.width > 0) (window.width.toDp() - 20.dp).coerceIn(1.dp, width) else width
     }
-    PopupMenu(
-        expanded = true,
+    AutoMixPopupMenu(
         onDismissRequest = onDismiss,
         modifier = Modifier.width(popupWidth)
             .then(if (maxHeight != Dp.Unspecified) Modifier.heightIn(max = maxHeight) else Modifier),
-        properties = PopupProperties(focusable = true, dismissOnBackPress = true, dismissOnClickOutside = true),
-        style = PopupMenuDefaults.style(material = PopupMenuMaterial.Glass),
-        popupPositionProvider = position,
-        scrollable = false
+        popupPositionProvider = position
     ) {
         Column(
             Modifier.fillMaxWidth()
@@ -343,7 +333,6 @@ private fun ToolbarOption(
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    val skin = LocalSkin.current
     val colors = SaltTheme.colors
     val subStyle = SaltTheme.textStyles.sub
     val shape = SaltTheme.shapes.small
@@ -352,25 +341,19 @@ private fun ToolbarOption(
         Modifier.fillMaxWidth().defaultMinSize(minHeight = 32.dp).clip(shape)
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
-            .background(when {
-                checked -> colors.highlight.copy(alpha = if (SaltTheme.configs.isDarkTheme) 0.22f else 0.12f)
-                highlighted || (hovered && enabled) -> skin.hover
-                else -> Color.Transparent
-            })
-            .border(1.dp, if (highlighted) colors.highlight.copy(alpha = 0.52f) else Color.Transparent, shape)
+            .background(if (highlighted || (hovered && enabled)) colors.text.copy(alpha = 0.10f) else Color.Transparent)
+            .border(1.dp, if (highlighted) colors.text.copy(alpha = 0.30f) else Color.Transparent, shape)
             .semantics { selected = checked }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        PopupSelectionMark(checked, enabled)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            val color = when {
-                !enabled -> colors.subText
-                checked -> colors.highlight
-                else -> colors.text
-            }
-            BasicText(title, style = subStyle.copy(color = color), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val titleStyle = subStyle.copy(color = if (enabled) colors.text else colors.subText,
+                fontWeight = if (checked) FontWeight.Medium else subStyle.fontWeight)
+            BasicText(title, style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             description?.let { BasicText(it, style = subStyle.copy(color = colors.subText, fontSize = 10.sp)) }
         }
         detail?.let { BasicText(it, style = subStyle.copy(color = colors.subText), maxLines = 1) }

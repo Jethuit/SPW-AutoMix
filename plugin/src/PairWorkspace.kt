@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
 import com.xuncorp.spw.workshop.api.WorkshopApi
@@ -42,7 +43,7 @@ internal fun PairWorkspace(
     algorithm: MixAlgorithm,
     analysisAlgorithm: AnalysisAlgorithm,
     writingPlans: MutableMap<String, PlanWrite>,
-    onBack: (() -> Unit)?,
+    titleBarInset: Dp,
     onPinPair: () -> Unit,
     onTrackAnalyzed: (String, TrackAnalysisMetadata) -> Unit,
     playlistPanel: @Composable (() -> Unit) -> Unit
@@ -382,27 +383,20 @@ internal fun PairWorkspace(
             }
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        EditorHeader(
-            skin = skin,
-            plugin = plugin,
-            onBack = onBack
-        )
-
-        Row(Modifier.weight(1f).fillMaxWidth()) {
-            BoxWithConstraints(
-                Modifier.weight(1f).fillMaxHeight(),
-                contentAlignment = Alignment.TopCenter
+    Row(Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            Modifier.weight(1f).fillMaxHeight(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            val deckHeight = ((maxHeight - titleBarInset - playerBarInset - 405.dp) / 2).coerceIn(104.dp, 164.dp)
+            Column(
+                Modifier
+                    .widthIn(max = 1100.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(scroll)
+                    .padding(start = 20.dp, end = 10.dp, top = titleBarInset + 8.dp, bottom = 20.dp + playerBarInset),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                val deckHeight = ((maxHeight - playerBarInset - 405.dp) / 2).coerceIn(104.dp, 164.dp)
-                Column(
-                    Modifier
-                        .widthIn(max = 1100.dp)
-                        .fillMaxWidth()
-                        .verticalScroll(scroll)
-                        .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 20.dp + playerBarInset),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
                 val wA = waveA
                 val wB = waveB
                 val waveformColorOverrides by plugin.waveformColors.collectAsState()
@@ -483,7 +477,6 @@ internal fun PairWorkspace(
                 }
             }
         }
-            playlistPanel(::removeCurrentPair)
-        }
+        playlistPanel(::removeCurrentPair)
     }
 }
