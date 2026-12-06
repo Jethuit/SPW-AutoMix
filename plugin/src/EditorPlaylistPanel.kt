@@ -51,6 +51,34 @@ import kotlin.math.*
 
 private val playlistHeaderActionWidth = 74.dp
 
+private fun resolveSavedPairs(library: List<MediaItem>, keys: Set<String>): List<Pair<MediaItem, MediaItem>> {
+    if (keys.isEmpty()) return emptyList()
+
+    val tracksById = library.associateBy { it.id }
+    val incomingByOutgoingId = HashMap<String, MutableList<MediaItem>>()
+    for (key in keys) {
+        val separator = key.indexOf(':')
+        if (separator <= 0) continue
+        val lengthText = key.substring(0, separator)
+        val outgoingLength = lengthText.toIntOrNull() ?: continue
+        val outgoingStart = separator + 1
+        if (outgoingLength !in 0..(key.length - outgoingStart) || outgoingLength.toString() != lengthText) continue
+
+        val incomingStart = outgoingStart + outgoingLength
+        val incoming = tracksById[key.substring(incomingStart)] ?: continue
+        val outgoingId = key.substring(outgoingStart, incomingStart)
+        incomingByOutgoingId.getOrPut(outgoingId) { mutableListOf() }.add(incoming)
+    }
+
+    // Emit in library order, including repeated outgoing IDs, with each group in saved-key order.
+    return buildList {
+        for (outgoing in library) {
+            val incomingTracks = incomingByOutgoingId[outgoing.id] ?: continue
+            for (incoming in incomingTracks) add(outgoing to incoming)
+        }
+    }
+}
+
 @Composable
 internal fun EditorLibraryState.PlaylistPanel(
     modifier: Modifier, removeCurrentPair: (() -> Unit)?, host: HostPlayback?,
@@ -63,17 +91,9 @@ internal fun EditorLibraryState.PlaylistPanel(
     val queueTracks = remember(queueEntries) { queueEntries.map { it.item } }
     val activePlaylist = activePlaylist
     val activePlaylistItems = remember(activePlaylist) { activePlaylist?.tracks?.map { it.item }.orEmpty() }
-    val savedPairs = remember(savedPlans, library) {
-        val byId = library.associateBy { it.id }
-        library.flatMap { m1 ->
-            val p1 = "${m1.id.length}:${m1.id}"
-            savedPlans.keys.asSequence()
-                .filter { it.startsWith(p1) }
-                .mapNotNull { k ->
-                    val id2 = k.substring(p1.length)
-                    byId[id2]?.let { m2 -> m1 to m2 }
-                }.toList()
-        }
+    val libraryTracks = library
+    val savedPairs by remember(savedPlans, libraryTracks) {
+        lazy(LazyThreadSafetyMode.NONE) { resolveSavedPairs(libraryTracks, savedPlans.keys) }
     }
 
     fun resolveHighlightedPair(
