@@ -36,7 +36,7 @@
 
 ## 安装与启用
 
-> 运行环境为 **Windows x64** 上的 Salt Player for Windows，v1.0.0 的验证基线为 **SPW 1.20.0**。插件通过宿主 BASS 解码，离线版包含 `Beat This! small0` 模型和 Worker，由 SPW 的 ONNX Runtime 执行。
+> 运行环境为 **Windows x64** 上的 Salt Player for Windows，v1.0.0 的验证基线为 **SPW 1.20.0**。插件通过宿主 BASS 解码，安装包包含 `Beat This! small0` 模型和 Worker，由 SPW 的 ONNX Runtime 执行。
 
 1. 前往 [Releases](https://github.com/Jethuit/SPW-AutoMix/releases) 下载 `SPW-AutoMix-v*.spmod`，在 SPW 的 **创意工坊** 中导入。
 2. 授予两项权限并启用插件：
@@ -80,21 +80,17 @@
 
 ### 环境要求
 - **基础依赖**为 Python 3.12+、完整 JDK 25、Kotlin 编译器及本机安装的 Salt Player for Windows。构建会使用 ProGuard 裁剪随包的 UI 依赖。
-- **离线版额外依赖**为 LLVM-MinGW 20261117（UCRT、x86_64）。可用 `AUTOMIX_BEAT_LLVM_BIN` 指向它的 `bin/` 目录。
+- **编译推理 Worker** 需要 LLVM-MinGW 20261117（UCRT、x86_64）。可用 `AUTOMIX_BEAT_LLVM_BIN` 指向它的 `bin/` 目录。
 
 ### 构建命令
 
 ```powershell
-# 离线版，包含 AI 节拍模型和推理 Worker
 py -3 tools/build_plugin.py
-
-# 开发轻量版，可用 AUTOMIX_BEAT_DIR 指向本机的 AI 推理运行时
-py -3 tools/build_plugin.py --system-runtime
 ```
 
-默认输出到 `build/libs/`，可用 `--output-dir` 指定目录。轻量版文件名带 `.lite` 后缀。
+默认输出到 `build/libs/`，可用 `--output-dir` 指定目录。
 
-离线构建使用经过验证的 `beat_this_small0_fp16_weights.onnx`。模型位于 `build/beat-eval/models/`，也可放在 `build/runtime-downloads/`。可用 `tools/beat_eval/pack_small0_fp16.py` 从原始 FP32 ONNX 生成并核对拍点峰值。
+构建使用经过验证的 `beat_this_small0_fp16_weights.onnx`。模型位于 `build/beat-eval/models/`，也可放在 `build/runtime-downloads/`。可用 `tools/beat_eval/pack_small0_fp16.py` 从原始 FP32 ONNX 生成并核对拍点峰值。
 
 ## 项目结构
 

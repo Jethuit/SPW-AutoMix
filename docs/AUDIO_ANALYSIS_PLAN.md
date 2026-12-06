@@ -24,7 +24,7 @@
 ### 3.1 包体体积、离线运行与版本规范
 - **离线包硬上限 ≤ 40 MB**（目标控制在 **22–30 MB**）：包含现有插件与精简 FFmpeg（约 7.64 MiB）+ 轻量模型 + 推理运行环境。
 - **完全离线、开箱即用**：禁止要求联网按需下载，禁止打包 Python / PyTorch，禁止默认引入 Demucs。
-- **版本不覆盖**：遵守 [AGENT.md](../AGENT.md)，严禁覆盖已发布的 `v0.4.0` 安装包或标签；开发测试构建使用 `0.4.1-dev.1`、`0.4.1-dev.2`（`--system-runtime` 带 `.lite` 后缀）。
+- 已发布版本的安装包和 Git 标签保持原样，开发构建使用独立的 `dev` 版本号。见 [打包约定](../AGENT.md)。
 
 ### 3.2 进程隔离推理与生命周期
 - **进程外原生 Worker（避免 JVM JNI 风险）**：优先采用与现有 `ffmpeg.exe` 同构的独立原生子进程（打包进 `automix-runtime.zip`，复用 [PortableRuntime.kt](../plugin/src/PortableRuntime.kt) 的 SHA-256 解包校验与 [DspPcm.kt](../plugin/src/DspPcm.kt) 风格的管道取消控制），避免在 SPW 插件热重载时因 JNI `System.load()` 触发 `UnsatisfiedLinkError` 或 native 异常拖垮宿主。

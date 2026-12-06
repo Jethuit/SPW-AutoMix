@@ -4,7 +4,7 @@
 
 ## 安装包
 
-AutoMix 使用 Kotlin 进行音频分析、波形生成、自动选点、歌单排序和试听渲染。音频由 SPW 的 BASS 解码库读取，歌单通过宿主数据库接口加载。离线版随包提供 AI 节拍模型和 Worker，复用宿主 ONNX Runtime。
+AutoMix 使用 Kotlin 进行音频分析、波形生成、自动选点、歌单排序和试听渲染。音频由 SPW 的 BASS 解码库读取，歌单通过宿主数据库接口加载。安装包提供 AI 节拍模型和 Worker，复用宿主 ONNX Runtime。
 
 编辑器试听跟随 SPW 的音量平衡设置。关闭时保留两轨原始响度差，开启时使用宿主根据单曲或专辑标签及峰值计算的 ReplayGain。缺少增益标签时沿用宿主的 0 dB 处理。试听输出保留防削波限幅。首次完整分析支持最多 15 分钟的音频。扫描遇到超长曲目时会跳过该曲，有效的旧分析缓存仍可复用。
 
@@ -212,5 +212,4 @@ AutoMix 在后台通过宿主的类、方法签名和字节码调用位置识别
 ## 依赖与构建
 
 - 单曲分析缓存存放在插件配置目录下的 `analysis/tracks.sqlite3`。
-- 离线版使用 `py -3 tools/build_plugin.py` 构建，并打包 AI 节拍模型和 Worker。
-- 轻量版使用 `py -3 tools/build_plugin.py --system-runtime` 构建。可用 `AUTOMIX_BEAT_DIR` 指向本机的推理运行时目录。两种安装包均输出到 `build/libs/`。
+- 运行 `py -3 tools/build_plugin.py` 构建。安装包包含 AI 节拍模型和 Worker，默认输出到 `build/libs/`。

@@ -76,26 +76,16 @@ internal class Worker(
     private var closed = false
     private var hostPlaying: Boolean? = null
     private var audition = 0L
-    private val systemRuntime = Worker::class.java.getResource("/automix-system-runtime") != null
-    private val runtimeDir: Path? by lazy {
-        if (systemRuntime) {
-            System.getenv("AUTOMIX_BEAT_DIR")?.takeIf { it.isNotBlank() }?.let(Path::of)
-        } else {
-            try {
-                PortableRuntime.prepare(cache.resolveSibling("runtime"))
-            } catch (e: IOException) {
-                checkDspInterrupted()
-                throw AudioRuntimeException("无法准备内置音频运行环境 · ${e.message}", e)
-            }
+    private val runtimeDir: Path by lazy {
+        try {
+            PortableRuntime.prepare(cache.resolveSibling("runtime"))
+        } catch (e: IOException) {
+            checkDspInterrupted()
+            throw AudioRuntimeException("无法准备内置音频运行环境 · ${e.message}", e)
         }
     }
-    private val aiAvailable = !systemRuntime || !System.getenv("AUTOMIX_BEAT_DIR").isNullOrBlank()
-    private val beatModels = if (aiAvailable) {
-        AnalysisPriority.entries.associateWith { BeatModelWorker { runtimeDir } }
-    } else emptyMap()
-    private val tracks = DspTrackCache(cache, beatModels::get, {
-        if (aiAvailable) analysisMode() else AnalysisAlgorithm.Legacy
-    })
+    private val beatModels = AnalysisPriority.entries.associateWith { BeatModelWorker { runtimeDir } }
+    private val tracks = DspTrackCache(cache, beatModels::get, analysisMode)
 
     private data class RecommendationKey(
         val a: DspProfile, val b: DspProfile, val algorithm: MixAlgorithm,
@@ -352,11 +342,9 @@ internal class Worker(
         }
         tracks.close()
         // Close native beat workers off the caller thread so deactivation never stalls the UI.
-        if (beatModels.isNotEmpty()) {
-            Thread({ beatModels.values.forEach { runCatching { it.close() } } }, "AutoMix-BeatWorker-Close").apply {
-                isDaemon = true
-                start()
-            }
+        Thread({ beatModels.values.forEach { runCatching { it.close() } } }, "AutoMix-BeatWorker-Close").apply {
+            isDaemon = true
+            start()
         }
     }
 }
