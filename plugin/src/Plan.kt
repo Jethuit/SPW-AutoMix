@@ -193,6 +193,9 @@ internal data class TransitionWindow(
         val span = phaseEnd - phaseStart
         // Place the volume handoff at the requested phase when possible, inside the audible overlap.
         val pivot = ((plan.pivot - phaseStart) / span).coerceIn(0.05, 0.95)
+        if (plan.volume == "overlap") {
+            return listOf(Triple(0.0, 1.0, 0.0), Triple(pivot, 1.0, 1.0), Triple(1.0, 0.0, 1.0))
+        }
         val cutWidth = (20.0 / durationMs).coerceIn(1e-4, 0.10)
         val startEdge = if (plan.volume == "full-overlap") (15.0 / durationMs).coerceIn(1e-4, 0.08)
             else minOf(0.04 / span, 0.25)
@@ -225,7 +228,7 @@ internal data class TransitionWindow(
         }
         when (plan.volume) {
             "mid-cut" -> densify(pivot - cutWidth / 2.0, pivot + cutWidth / 2.0)
-            "smooth", "overlap", "mix-power", "mix-handoff", "slow-melt" -> knots += pivot
+            "smooth", "mix-power", "mix-handoff", "slow-melt" -> knots += pivot
             "full-overlap" -> {
                 densify(0.0, startEdge)
                 densify(endEdgeStart, 1.0)
@@ -265,7 +268,6 @@ internal data class TransitionWindow(
                 "cut-fade" -> min(1.0, (1.0 - u) / (1.0 - pivot)) to sin(PI / 2.0 * min(1.0, u / startEdge))
                 "fade-fast-out" -> (1.0 - cosineEase((u - quickReleaseStart) / (1.0 - quickReleaseStart))) to
                     cosineEase(u / earlyFadeEnd)
-                "overlap" -> min(1.0, (1.0 - u) / (1.0 - pivot)) to min(1.0, u / pivot)
                 "mid-cut" -> {
                     val b = smoothstep((u - pivot) / cutWidth + 0.5)
                     (1.0 - b) to b
@@ -312,7 +314,7 @@ internal data class TransitionWindow(
                     cos(angle).pow(1.25) to sin(angle).pow(1.25)
                 }
             }
-            // Full overlap preserves each deck's solo gain. Other fades share a unit power budget.
+            // Full overlap preserves each deck's solo gain throughout the overlap.
             val divisor = if (plan.volume == "full-overlap") 1.0 else maxOf(1.0, hypot(a, b))
             result += Triple(u, a / divisor, b / divisor)
         }

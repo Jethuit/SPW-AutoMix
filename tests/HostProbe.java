@@ -618,10 +618,16 @@ class HostProbe {
             var first = knots.getFirst();
             var last = knots.getLast();
             if (first.getSecond() != 1.0 || first.getThird() != 0.0 ||
-                last.getSecond() != 0.0 || last.getThird() != 1.0 ||
-                knots.stream().noneMatch(k -> k.getFirst() > 0.0 && k.getFirst() < 1.0 &&
-                    k.getSecond() > 0.0 && k.getSecond() < 1.0 && k.getThird() > 0.0))
-                throw new AssertionError("Clipped curve has a gain discontinuity: " + volume);
+                last.getSecond() != 0.0 || last.getThird() != 1.0)
+                throw new AssertionError("Clipped curve has incorrect endpoint gains: " + volume);
+            if (volume.equals("overlap")) {
+                if (knots.size() != 3 || knots.get(1).getFirst() != 0.95 ||
+                    knots.get(1).getSecond() != 1.0 || knots.get(1).getThird() != 1.0)
+                    throw new AssertionError("Clipped overlap should reach full gain at the last allowed handoff: " + knots);
+            } else if (knots.stream().noneMatch(k -> k.getFirst() > 0.0 && k.getFirst() < 1.0 &&
+                       k.getSecond() > 0.0 && k.getSecond() < 1.0 && k.getThird() > 0.0)) {
+                throw new AssertionError("Clipped curve is missing an intermediate fade point: " + volume);
+            }
         }
 
         var gapless = create("TransitionPlan",named("TransitionMode","GAPLESS"),create("Confidence",.9,named("ConfidenceTier","HIGH")),

@@ -429,6 +429,11 @@ private fun allCurvesStayBoundedMonotonicAndFiniteAcrossParameterSweep() {
                 check(gains.first() == Triple(0.0, 1.0, 0.0) && gains.last() == Triple(1.0, 0.0, 1.0)) {
                     "Bad endpoints for volume=$volume bars=$bars swap=$swap"
                 }
+                if (volume == "overlap") {
+                    check(gains.size == 3 && gains[1] == Triple(swap, 1.0, 1.0)) {
+                        "Linear overlap should reach full gain on both decks at the handoff: $gains"
+                    }
+                }
                 for (i in gains.indices) {
                     val (u, a, b) = gains[i]
                     check(u.isFinite() && a.isFinite() && b.isFinite() && u in 0.0..1.0 && a in 0.0..1.0 && b in 0.0..1.0) {
@@ -438,7 +443,7 @@ private fun allCurvesStayBoundedMonotonicAndFiniteAcrossParameterSweep() {
                         if (u in 0.08..0.92) check(a == 1.0 && b == 1.0) {
                             "Full overlap attenuated a deck: ${gains[i]}"
                         }
-                    } else check(a * a + b * b <= 1.0 + 1e-9) {
+                    } else if (volume != "overlap") check(a * a + b * b <= 1.0 + 1e-9) {
                         "Excess overlap power for volume=$volume bars=$bars swap=$swap: ${gains[i]}"
                     }
                     if (i > 0) check(u > gains[i - 1].first) {
