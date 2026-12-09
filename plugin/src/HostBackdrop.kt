@@ -6,16 +6,12 @@ package automix
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.currentComposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.withContext
 
 internal enum class WindowBackdrop { Solid, Acrylic, Mica, Wallpaper }
 
@@ -27,41 +23,20 @@ internal fun hostBackdrop(windowStyle: String?, hasWallpaper: Boolean): WindowBa
 }
 
 /** Keeps the native viewport composed during the transition to and from AutoMix. */
-internal class HostBackdrop @JvmOverloads constructor(
-    symbols: HostSymbols, val site: HostUiSite, private val appearance: HostAppearanceSettings = HostAppearanceSettings(symbols)
-) {
+internal class HostBackdrop(symbols: HostSymbols, val site: HostUiSite) {
     private val layout = symbols.method(site.target)
     private val invokeContent = Class.forName("kotlin.jvm.functions.Function3")
         .getMethod("invoke", Any::class.java, Any::class.java, Any::class.java)
-    private var mounted by mutableStateOf(false)
-    private var backdrop by mutableStateOf(WindowBackdrop.Solid)
-
-    val isMounted: Boolean get() = mounted
-    val activeBackdrop: WindowBackdrop get() = if (mounted) backdrop else WindowBackdrop.Solid
-
-    @Composable
-    fun Observe() {
-        if (!mounted) return
-        LaunchedEffect(this) {
-            appearance.backdropRevision.collectLatest {
-                val next = withContext(Dispatchers.IO) {
-                    runCatching(appearance::backdrop).getOrDefault(WindowBackdrop.Solid)
-                }
-                backdrop = next
-            }
-        }
-    }
+    var isMounted by mutableStateOf(false)
+        private set
 
     @Composable
     fun Render(modifier: Modifier, original: Any, isActive: () -> Boolean, editor: @Composable () -> Unit) {
         val content: @Composable SharedTransitionScope.() -> Unit = {
             val scope = this
             DisposableEffect(this@HostBackdrop) {
-                mounted = true
-                onDispose {
-                    mounted = false
-                    backdrop = WindowBackdrop.Solid
-                }
+                isMounted = true
+                onDispose { isMounted = false }
             }
             AutoMixMotionLayers(
                 isActive = isActive(),

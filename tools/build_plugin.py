@@ -12,7 +12,7 @@ from bundle_runtime import build_runtime, download_verified, sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT / "build"
-VERSION = "1.0.1"
+VERSION = "1.0.2-dev.1"
 PLUGIN_ID = "com.jethuit.spw.automix"
 SALTUI_VERSION = "3.1.0-alpha02"
 PROGUARD_VERSION = "7.9.1"

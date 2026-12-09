@@ -558,9 +558,9 @@ class HostProbe {
                     throw new AssertionError("Workshop cannot observe " + setter);
                 names.add(setter.getName());
             }
-            if (!names.equals(Set.of("setSpwWindowStyle", "setWallpaperFilePath", "setFontStrategy", "setCustomFontFilePath")))
-                throw new AssertionError("Missing AppConfig appearance setters: " + names);
-            System.out.println("PASS AppConfig appearance setters support Workshop change hooks");
+            if (!names.equals(Set.of("setFontStrategy", "setCustomFontFilePath")))
+                throw new AssertionError("Missing AppConfig font setters: " + names);
+            System.out.println("PASS AppConfig font setters support Workshop change hooks");
         }
         Method resolve = Arrays.stream(resolver.getDeclaredMethods())
             .filter(m -> Modifier.isPublic(m.getModifiers()) && Arrays.equals(m.getParameterTypes(),

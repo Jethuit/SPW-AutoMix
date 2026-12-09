@@ -363,7 +363,7 @@ private class SidebarStyleMasker(control: Method) {
 internal class SidebarBridge(symbols: HostSymbols) {
     private val navigation = HostNavigationTargets(symbols)
     private val appearance = runCatching { HostAppearanceSettings(symbols) }.getOrNull()
-    val backdrop = appearance?.let { runCatching { HostBackdrop(symbols, navigation.contentLayout(symbols), it) }.getOrNull() }
+    val backdrop = runCatching { HostBackdrop(symbols, navigation.contentLayout(symbols)) }.getOrNull()
     val locateButton = runCatching { HostLocateButton(symbols) }.getOrNull()
     private val sidebar = runCatching { HostSidebarTargets(symbols) }
     private val styleMasker = runCatching { SidebarStyleMasker(sidebar.getOrThrow().control) }.getOrNull()
@@ -387,7 +387,9 @@ internal class SidebarBridge(symbols: HostSymbols) {
             paragraph = base.paragraph.copy(fontFamily = family),
             largeTitle = base.largeTitle.copy(fontFamily = family)
         )
-        return materialSkin(styled, backdrop?.activeBackdrop ?: WindowBackdrop.Solid)
+        // AppConfig backs these getters with Compose state, shared by both viewport paths.
+        val material = runCatching { appearance?.backdrop() }.getOrNull() ?: WindowBackdrop.Solid
+        return materialSkin(styled, material)
     }
 
     fun currentRoute(nav: Any): Any? = (navigation.stack.get(nav) as? List<*>)?.lastOrNull()
@@ -574,7 +576,6 @@ private fun AutoMixSidebarButton(control: Method) {
 @Composable
 private fun AutoMixOverlay(plugin: MainPlugin, bridge: SidebarBridge) {
     val composer = currentComposer
-    bridge.backdrop?.Observe()
     val navigator = runCatching { composer.consume(bridge.localNavigator) }.getOrNull()
     DisposableEffect(navigator, bridge) {
         val handle = navigator?.let { nav ->
