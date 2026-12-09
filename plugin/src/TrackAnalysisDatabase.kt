@@ -79,7 +79,9 @@ internal class TrackAnalysisDatabase(private val path: Path) {
             }
         }
 
-    fun metadata(paths: List<Pair<String, DspTrackCache.Source>>, mode: String): Map<String, TrackAnalysisMetadata> =
+    fun metadata(
+        paths: List<Pair<String, DspTrackCache.Source>>, mode: String, includeBpm: Boolean = true
+    ): Map<String, TrackAnalysisMetadata> =
         open(driver).use { db ->
             db.prepare("SELECT bpm, key_name, camelot FROM track_analysis WHERE $MATCH_SOURCE").use { statement ->
                 buildMap {
@@ -87,7 +89,8 @@ internal class TrackAnalysisDatabase(private val path: Path) {
                         checkDspInterrupted()
                         statement.bindSource(source, mode)
                         if (statement.step()) {
-                            put(input, TrackAnalysisMetadata(statement.getDouble(0), statement.text(1), statement.text(2)))
+                            val bpm = if (includeBpm) statement.getDouble(0) else null
+                            put(input, TrackAnalysisMetadata(bpm, statement.text(1), statement.text(2)))
                         }
                         statement.reset()
                     }

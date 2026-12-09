@@ -136,12 +136,8 @@ internal fun PairWorkspace(
         editError = null
         try {
             val data = plugin.worker.analyzePair(a.path, b.path, algorithm)
-            fun DspTrack.metadata(outgoing: Boolean): TrackAnalysisMetadata {
+            fun DspTrack.displayWave(outgoing: Boolean): TrackWaves {
                 val key = if (outgoing) profile.outroKey else profile.introKey
-                val bpm = if (outgoing) profile.outroBpm else profile.introBpm
-                return TrackAnalysisMetadata(bpm ?: profile.bpm, key?.name ?: profile.keyName, key?.camelot ?: profile.camelot)
-            }
-            fun DspTrack.displayWave(metadata: TrackAnalysisMetadata): TrackWaves {
                 return TrackWaves(
                     peaks = waveform.peaks,
                     low = waveform.low,
@@ -151,30 +147,30 @@ internal fun PairWorkspace(
                     downbeats = profile.downbeats,
                     duration = profile.duration,
                     lufs = profile.lufs,
-                    keyLabel = metadata.keyLabel
+                    keyLabel = key?.let { "${it.name} · ${it.camelot}" } ?: TrackAnalysisMetadata(profile).keyLabel
                 )
             }
-            val metadataA = data.a.metadata(outgoing = true)
-            val metadataB = data.b.metadata(outgoing = false)
-            val nextWaveA = data.a.displayWave(metadataA)
-            val nextWaveB = data.b.displayWave(metadataB)
+            val nextWaveA = data.a.displayWave(outgoing = true)
+            val nextWaveB = data.b.displayWave(outgoing = false)
             val snapshot = PairAnalysisSnapshot(nextWaveA, nextWaveB, data.recommendation.plan, data.recommendation.reasons)
             if (!canCommitState) snapshotFlow { canCommitState }.first { it }
             plugin.uiCache.pairCache[snapshotKey] = snapshot
             waveA = nextWaveA
             waveB = nextWaveB
             autoPlan = snapshot.autoPlan
-            onTrackAnalyzed(a.path, metadataA)
-            onTrackAnalyzed(b.path, metadataB)
+            onTrackAnalyzed(a.path, TrackAnalysisMetadata(data.a.profile))
+            onTrackAnalyzed(b.path, TrackAnalysisMetadata(data.b.profile))
             reasons = snapshot.reasons
             analyzing = false
             if (data.hasPendingBeats) {
                 val (completeA, completeB) = data.completedTracks()
                 if (!canCommitState) snapshotFlow { canCommitState }.first { it }
-                val completedWaveA = completeA.displayWave(completeA.metadata(outgoing = true))
-                val completedWaveB = completeB.displayWave(completeB.metadata(outgoing = false))
+                val completedWaveA = completeA.displayWave(outgoing = true)
+                val completedWaveB = completeB.displayWave(outgoing = false)
                 waveA = completedWaveA
                 waveB = completedWaveB
+                onTrackAnalyzed(a.path, TrackAnalysisMetadata(completeA.profile))
+                onTrackAnalyzed(b.path, TrackAnalysisMetadata(completeB.profile))
                 plugin.uiCache.pairCache[snapshotKey] = snapshot.copy(waveA = completedWaveA, waveB = completedWaveB)
             }
         } catch (e: Exception) {

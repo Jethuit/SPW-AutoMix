@@ -18,6 +18,10 @@ import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
 internal data class TrackAnalysisMetadata(val bpm: Double?, val keyName: String?, val camelot: String?) {
+    constructor(profile: DspProfile) : this(
+        profile.bpm.takeIf { profile.beatCoverage == BeatCoverage.Full }, profile.keyName, profile.camelot
+    )
+
     val keyLabel: String? get() = if (keyName != null && camelot != null) "$keyName · $camelot" else null
 
     val bpmLabel: String? get() = bpm?.let { "${formatBpm(it)} BPM" }

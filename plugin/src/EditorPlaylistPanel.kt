@@ -692,14 +692,18 @@ internal fun EditorLibraryState.PlaylistPanel(
             else -> -1 to -1
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            val canLocate = locateIndex >= 0 && rowDrag.position == null
-            val nativeLocate = locateButton?.takeIf { canLocate }
+            val hasLocateTarget = locateIndex >= 0
+            val canLocate = hasLocateTarget && rowDrag.position == null
+            val nativeLocate = locateButton?.takeIf { hasLocateTarget }
             val locateSource = nativeLocate?.source()
-            val listModifier = Modifier.fillMaxSize()
+            val listModifier = remember(nativeLocate, locateSource) {
+                val modifier = Modifier.fillMaxSize()
+                if (nativeLocate != null && locateSource != null) nativeLocate.capture(modifier, locateSource)
+                else modifier
+            }
             PlaylistScrollArea(
                 state = playlistScroll,
-                modifier = if (nativeLocate != null && locateSource != null) nativeLocate.capture(listModifier, locateSource)
-                    else listModifier,
+                modifier = listModifier,
                 drag = rowDrag,
                 reorder = reorder,
                 rowKeys = visibleKeys,
@@ -739,7 +743,7 @@ internal fun EditorLibraryState.PlaylistPanel(
             val placement = Modifier.align(Alignment.BottomEnd)
                 .padding(end = playlistEndPadding, bottom = playerBarInset + playlistLocateBottomInset)
             val scrollToCurrent = { playlistScroll.requestScrollToItem(locateIndex) }
-            if (nativeLocate != null && locateSource != null) {
+            if (canLocate && nativeLocate != null && locateSource != null) {
                 nativeLocate.Draw(placement, locateSource, scrollToCurrent)
             } else if (locateButton == null) {
                 BasicButton(

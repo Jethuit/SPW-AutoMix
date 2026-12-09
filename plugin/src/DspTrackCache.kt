@@ -151,7 +151,8 @@ internal class DspTrackCache(
             for (scope in scopes) {
                 val remaining = sources.filter { (path, _) -> path !in this }
                 if (remaining.isNotEmpty()) {
-                    putAll(database.metadata(remaining, CacheKey(remaining.first().second, mode, scope).slot))
+                    val slot = CacheKey(remaining.first().second, mode, scope).slot
+                    putAll(database.metadata(remaining, slot, includeBpm = scope == BeatCoverage.Full))
                 }
             }
             val remaining = sources.filter { (path, _) -> path !in this }
@@ -160,7 +161,7 @@ internal class DspTrackCache(
                 for ((path, source) in remaining) {
                     if (path in this) continue
                     val profile = legacyProfile(CacheKey(source, mode)) ?: continue
-                    put(path, TrackAnalysisMetadata(profile.bpm, profile.keyName, profile.camelot))
+                    put(path, TrackAnalysisMetadata(profile))
                 }
             }
         }

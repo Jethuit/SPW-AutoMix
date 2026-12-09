@@ -63,6 +63,7 @@ fun main(args: Array<String>) {
     checkOriginalQueueAnchor()
     checkQueueReordering()
     println("PASS harmonic sequencing, duplicate tracks, and unavailable entries")
+    checkIdleAnalysisAfterCancellation()
 
     if (args.isNotEmpty()) {
         check(args.size == 1) { "Expected a scratch directory" }
@@ -76,6 +77,50 @@ fun main(args: Array<String>) {
             verifyProgressiveBeats(root.resolve("ai"), a.toString(), b.toString())
         }
     }
+}
+
+private fun checkIdleAnalysisAfterCancellation() {
+    val started = CountDownLatch(1)
+    val interrupted = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val backgroundRuns = AtomicInteger()
+    TrackAnalysisScheduler<String, String>().use { scheduler ->
+        Executors.newVirtualThreadPerTaskExecutor().use { requests ->
+            val foreground = requests.submit<String> {
+                scheduler.await("track", AnalysisPriority.Editor) {
+                    started.countDown()
+                    try {
+                        check(release.await(10, TimeUnit.SECONDS))
+                        error("Foreground analysis was not interrupted")
+                    } catch (failure: InterruptedException) {
+                        interrupted.countDown()
+                        check(release.await(10, TimeUnit.SECONDS))
+                        throw failure
+                    }
+                }
+            }
+            try {
+                check(started.await(10, TimeUnit.SECONDS))
+                check(foreground.cancel(true))
+                check(interrupted.await(10, TimeUnit.SECONDS))
+                val analyze: (AnalysisPriority) -> String = {
+                    check(release.count == 0L)
+                    backgroundRuns.incrementAndGet()
+                    "full analysis"
+                }
+                val first = scheduler.offerIdle("track", analyze)
+                val second = scheduler.offerIdle("track", analyze)
+                check(!first.isDone && !second.isDone)
+                release.countDown()
+                check(first.get(10, TimeUnit.SECONDS) == "full analysis")
+                check(second.get(10, TimeUnit.SECONDS) == "full analysis")
+                check(backgroundRuns.get() == 1)
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+    println("PASS idle analysis retries an abandoned decode and shares its replacement")
 }
 
 private fun checkAuditionLoudness(root: Path) {
@@ -197,9 +242,14 @@ private fun verifyProgressiveBeats(root: Path, a: String, b: String) = runBlocki
             "AI scope: ${initial.a.profile.analyzer}/${initial.a.profile.beatCoverage}, ${initial.b.profile.analyzer}/${initial.b.profile.beatCoverage}"
         }
         check(initial.a.profile.beats.all { it >= 12.0 } && initial.b.profile.beats.all { it <= 60.0 })
+        check(TrackAnalysisMetadata(initial.a.profile).bpm == null)
+        check(TrackAnalysisMetadata(initial.b.profile).bpm == null)
         val (fullA, fullB) = initial.completedTracks()
         check(fullA.profile.beatCoverage == BeatCoverage.Full && fullB.profile.beatCoverage == BeatCoverage.Full)
         check(fullA.profile.beats.any { it < 12.0 } && fullB.profile.beats.any { it >= 60.0 })
+        val metadata = worker.cachedTrackMetadata(listOf(a, b))
+        check(metadata.getValue(a) == TrackAnalysisMetadata(fullA.profile))
+        check(metadata.getValue(b) == TrackAnalysisMetadata(fullB.profile))
         val reopened = worker.analyzePair(a, b, MixAlgorithm.Spotify)
         check(!reopened.hasPendingBeats && reopened.a.profile.beats.contentEquals(fullA.profile.beats))
         println("PASS Beat This! edge-first pair in ${initialMs} ms, deferred coverage, and complete SQLite cache")

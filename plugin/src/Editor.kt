@@ -104,7 +104,11 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                                     writingPlans = state.writingPlans,
                                     titleBarInset = titleBarInset,
                                     onPinPair = { if (state.following) state.showPair(pair) },
-                                    onTrackAnalyzed = { path, metadata -> state.trackMetadata[path] = metadata },
+                                    onTrackAnalyzed = { path, metadata ->
+                                        if (metadata.bpm != null || state.trackMetadata[path]?.bpm == null) {
+                                            state.trackMetadata[path] = metadata
+                                        }
+                                    },
                                     playlistPanel = { removeCurrent -> playlistPanel(playlistModifier, removeCurrent) }
                                 )
                             }

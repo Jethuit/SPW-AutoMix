@@ -375,7 +375,7 @@ internal class SidebarBridge(symbols: HostSymbols) {
     val localNavigator get() = navigation.localNavigator
 
     @Composable
-    fun skin(): Skin {
+    fun skin(useHostMaterial: Boolean): Skin {
         val composer = currentComposer
         val base = runCatching { theme?.read(composer) }.getOrNull() ?: fallbackSkin(
             UIManager.getColor("Panel.background")?.let { it.red + it.green + it.blue < 384 } ?: false
@@ -387,7 +387,8 @@ internal class SidebarBridge(symbols: HostSymbols) {
             paragraph = base.paragraph.copy(fontFamily = family),
             largeTitle = base.largeTitle.copy(fontFamily = family)
         )
-        // AppConfig backs these getters with Compose state, shared by both viewport paths.
+        if (!useHostMaterial) return styled
+        // AppConfig backs these getters with Compose state.
         val material = runCatching { appearance?.backdrop() }.getOrNull() ?: WindowBackdrop.Solid
         return materialSkin(styled, material)
     }
@@ -468,7 +469,7 @@ internal class SidebarBridge(symbols: HostSymbols) {
                                     requireNotNull(call.getArgument(1)),
                                     isActive
                                 ) {
-                                    AutoMixPage(plugin, this@SidebarBridge)
+                                    AutoMixPage(plugin, this@SidebarBridge, useHostMaterial = true)
                                 }
                             }
                         })
@@ -591,13 +592,13 @@ private fun AutoMixOverlay(plugin: MainPlugin, bridge: SidebarBridge) {
     }
     if (!AutoMixNav.visible || bridge.backdrop?.isMounted == true) return
     AutoMixPageMotion {
-        AutoMixPage(plugin, bridge)
+        AutoMixPage(plugin, bridge, useHostMaterial = false)
     }
 }
 
 @Composable
-private fun AutoMixPage(plugin: MainPlugin, bridge: SidebarBridge) {
-    val skin = bridge.skin()
+private fun AutoMixPage(plugin: MainPlugin, bridge: SidebarBridge, useHostMaterial: Boolean) {
+    val skin = bridge.skin(useHostMaterial)
     DisposableEffect(plugin) {
         onDispose { plugin.worker.stopPreview() }
     }

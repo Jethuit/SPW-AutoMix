@@ -62,7 +62,11 @@ internal class TrackAnalysisScheduler<K, V> : AutoCloseable {
     fun offerIdle(key: K, analyze: (AnalysisPriority) -> V): CompletableFuture<V> = synchronized(monitor) {
         if (closed) return@synchronized CompletableFuture.failedFuture(InterruptedException("插件已停用"))
         val flight = flights.getOrPut(key) { Flight(key, AnalysisPriority.Background, analyze).also(pending::add) }
-        if (!flight.abandoned) flight.idleWork = true
+        if (flight.abandoned) {
+            // The runner removes this flight before completing its result.
+            return@synchronized flight.result.exceptionallyCompose { offerIdle(key, analyze) }
+        }
+        flight.idleWork = true
         monitor.notifyAll()
         flight.result
     }
