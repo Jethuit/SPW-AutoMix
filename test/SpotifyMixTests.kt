@@ -19,6 +19,8 @@ import javax.sound.sampled.AudioFileFormat
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioInputStream
 import javax.sound.sampled.AudioSystem
+import javax.sound.sampled.BooleanControl
+import javax.sound.sampled.FloatControl
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlin.math.PI
 import kotlin.math.abs
@@ -30,6 +32,8 @@ import kotlin.random.Random
 fun main(args: Array<String>) {
     val (outgoing, outgoingFeatures) = fixture(120.0, "9B")
     val (incoming, incomingFeatures) = fixture(125.0, "10B")
+    checkBinaryAnalysis(outgoing)
+    checkPreviewMasterVolume()
     val comparison = SpotifyMixPlanning.transition(outgoing, incoming, outgoingFeatures, incomingFeatures)
     val plan = comparison.plan
     check(plan.valid() && plan.window(120_000, 120_000)?.durationMs == 8000L) { comparison }
@@ -62,6 +66,7 @@ fun main(args: Array<String>) {
     checkDirectedEdges()
     checkOriginalQueueAnchor()
     checkQueueReordering()
+    checkPhraseAndForegroundSeparation()
     println("PASS harmonic sequencing, duplicate tracks, and unavailable entries")
     checkIdleAnalysisAfterCancellation()
 
@@ -72,6 +77,7 @@ fun main(args: Array<String>) {
         checkAuditionLoudness(root)
         val a = synthesize(root.resolve("outgoing.wav"), 120.0, doubleArrayOf(196.0, 247.0, 294.0))
         val b = synthesize(root.resolve("incoming.wav"), 125.0, doubleArrayOf(294.0, 370.0, 440.0))
+        checkDataLifecycle(root, a, plan)
         validateCache(root.resolve("cache"), a.toString(), b.toString())
         if (Worker::class.java.getResource("/automix-runtime.zip") != null) {
             verifyProgressiveBeats(root.resolve("ai"), a.toString(), b.toString())
@@ -121,6 +127,24 @@ private fun checkIdleAnalysisAfterCancellation() {
         }
     }
     println("PASS idle analysis retries an abandoned decode and shares its replacement")
+}
+
+private fun checkPreviewMasterVolume() {
+    val gain = object : FloatControl(FloatControl.Type.MASTER_GAIN, -80f, 6f, 0.01f, -1, 0f, "dB") {}
+    val mute = object : BooleanControl(BooleanControl.Type.MUTE, false) {}
+    applyPreviewVolume(gain, mute, 0f)
+    check(mute.value)
+    applyPreviewVolume(gain, mute, 0.5f)
+    check(!mute.value && abs(gain.value + 6.0206f) < 0.001f)
+    applyPreviewVolume(gain, mute, 0.1f)
+    check(!mute.value && abs(gain.value + 20f) < 0.001f)
+    applyPreviewVolume(gain, mute, 0f)
+    check(mute.value)
+    applyPreviewVolume(gain, mute, 1f)
+    check(!mute.value && gain.value == 0f)
+    applyPreviewVolume(gain, mute, Float.NaN)
+    check(mute.value)
+    println("PASS preview starts muted at zero, follows volume changes and safely unmutes")
 }
 
 private fun checkAuditionLoudness(root: Path) {
@@ -175,6 +199,8 @@ private fun checkAuditionLoudness(root: Path) {
 private fun checkNativeQueueBatch() = runBlocking {
     val loader = HostPlayback::class.java.classLoader
     val symbols = HostSymbols.read(HostSymbols.source(loader), loader)
+    val config = symbols.resolve(symbols.named("com.xuncorp.voxzen.util.AppConfig"))
+    check(config.getMethod("getVolume").returnType == Float::class.javaPrimitiveType)
     val queue = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueue")
     val item = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueueItem")
     val state = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueueState")
@@ -228,7 +254,86 @@ private fun checkDirectedEdges() {
     }
     val ordered = SpotifyMixPlanning.sequence(summaries, anchorFirst = true)
     check(ordered.all == listOf(0, 2, 1) && ordered.weakLinks == 0) { ordered }
-    println("PASS directed G sequencing uses each outgoing tail and incoming intro")
+
+    val originalOrdered = DspPlanning.sequence(listOf(outgoing, third, second), anchorFirst = true)
+    check(originalOrdered.all == listOf(0, 2, 1) && originalOrdered.weakLinks == 0) { originalOrdered }
+
+    check(Plan.canAlignBeatMatch(70.0, 140.0, 4) && Plan.canAlignBeatMatch(120.0, 60.0, 4))
+    check(!Plan.canAlignBeatMatch(120.0, 93.0, 4))
+    val halfDoublePair = listOf(legacy.copy(outroBpm = 70.0, outroKey = key("8B")),
+        legacy.copy(introBpm = 140.0, introKey = key("8B"))).mapIndexed { i, p ->
+        SpotifyMixPlanning.sequenceTrack(i, p, null)
+    }
+    check(SpotifyMixPlanning.sequence(halfDoublePair, anchorFirst = true).weakLinks == 0)
+    println("PASS directed G/J sequencing uses each outgoing tail and incoming intro, including half/double beat alignment")
+}
+
+private fun checkPhraseAndForegroundSeparation() {
+    val rate = 22_050
+    val bpm = 120.0
+    val period = 60.0 / bpm
+    val totalBeats = 80 // 20 bars (40 s)
+    val totalSamples = (totalBeats * period * rate).toInt()
+    val beats = DoubleArray(totalBeats) { it * period }
+    val downbeats = beats.filterIndexed { index, _ -> index % 4 == 0 }.toDoubleArray()
+    val random = Random(29)
+
+    // Bars 0..7 (beats 0..31): drum groove + repeating low chord intro (minor 1-bar fill at beat 15).
+    // Bars 8..11 (beats 32..47): major section change + repeating chord + modulated non-repeating vocal-like lead.
+    // Bars 12..19 (beats 48..79): same section chord + drum groove without the vocal-like lead.
+    val drumAndMusic = FloatArray(totalSamples)
+    val smoothPadOnly = FloatArray(totalSamples)
+    var leadPhase = 0.0
+    for (s in 0 until totalSamples) {
+        val time = s.toDouble() / rate
+        val beat = (time / period).toInt().coerceIn(0, totalBeats - 1)
+        val bar = beat / 4
+        val phase = time - beat * period
+
+        val kick = 0.48 * sin(2 * PI * (58 * phase + 0.8 * (1 - exp(-32 * phase)))) * exp(-38 * phase)
+        val snare = if (beat % 2 == 1) (random.nextDouble() * 2 - 1) * exp(-70 * phase) * 0.24 else 0.0
+        val fill = if (beat == 15) (random.nextDouble() * 2 - 1) * exp(-45 * phase) * 0.14 else 0.0
+
+        val chordFreqs = if (bar < 8) doubleArrayOf(130.81, 164.81, 196.0) else doubleArrayOf(220.0, 277.18, 329.63)
+        val chordAmp = if (bar < 8) 0.06 else 0.11
+        val chord = chordAmp * (sin(2 * PI * chordFreqs[0] * time) +
+            0.8 * sin(2 * PI * chordFreqs[1] * time) +
+            0.7 * sin(2 * PI * chordFreqs[2] * time))
+
+        val lead = if (bar in 8..11) {
+            val syllabic = 0.55 + 0.45 * sin(2 * PI * 5.4 * time)
+            val melodyHz = 520.0 + 95.0 * sin(2 * PI * 0.42 * time) + 9.0 * sin(2 * PI * 5.8 * time)
+            leadPhase += 2 * PI * melodyHz / rate
+            0.16 * syllabic * (sin(leadPhase) + 0.55 * sin(2 * leadPhase))
+        } else 0.0
+
+        drumAndMusic[s] = (kick + snare + fill + chord + lead).coerceIn(-0.98, 0.98).toFloat()
+        smoothPadOnly[s] = (0.14 * (sin(2 * PI * 220.0 * time) + sin(2 * PI * 329.63 * time))).toFloat()
+    }
+
+    val baseProfile = DspProfile(
+        duration = totalBeats * period, bpm = bpm, bpmConfidence = 0.95,
+        beats = beats, downbeats = downbeats, keyName = "A minor", camelot = "8A",
+        lufs = -14.0, lufs2s = DoubleArray(20) { -14.0 }, lowRatio1s = DoubleArray(40) { 0.35 },
+        lowRatioHead = 0.35, lowRatioTail = 0.30
+    )
+    val loudness = FloatArray(totalBeats * 5) { -14f }
+    val mix = DspMixAnalysis.extract(DspMixAnalysis.describe(drumAndMusic), baseProfile, loudness)
+    val padMix = DspMixAnalysis.extract(DspMixAnalysis.describe(smoothPadOnly), baseProfile, loudness)
+
+    // Major 8-bar section transition (beat 32) outweighs the 1-bar mid-intro fill (beat 16).
+    check(mix.phraseBoundaries[32] > mix.phraseBoundaries[16] + 0.10f) {
+        "Phrase boundary at bar 9 (${mix.phraseBoundaries[32]}) did not exceed bar 5 fill (${mix.phraseBoundaries[16]})"
+    }
+    // Percussive descriptor distinguishes drum groove from smooth harmonic pad.
+    val drumPerc = mix.featureMean(DspMixFeatures.PERC, 4.0, 36.0)
+    val padPerc = padMix.featureMean(DspMixFeatures.PERC, 4.0, 36.0)
+    check(drumPerc > padPerc + 0.12 && padPerc < 0.12) { "PERC drum=$drumPerc vs pad=$padPerc" }
+    // Foreground vocal proxy highlights modulated non-repeating lead (16..24s) over repeating accompaniment (26..36s).
+    val leadVoice = mix.featureMean(DspMixFeatures.VOICE, 16.5, 23.5)
+    val accompVoice = mix.featureMean(DspMixFeatures.VOICE, 26.0, 36.0)
+    check(leadVoice > accompVoice * 1.35) { "VOICE lead=$leadVoice vs repeating accompaniment=$accompVoice" }
+    println("PASS multi-scale 8-bar phrase boundary, HPSS percussive separation, and REPET-SIM vocal foreground")
 }
 
 private fun verifyProgressiveBeats(root: Path, a: String, b: String) = runBlocking {
@@ -488,4 +593,98 @@ private fun validateCache(root: Path, a: String, b: String) {
     check(clip.size == 10_000 && full.size == 108_000)
     check(clip.indices.all { abs(clip[it] - full[2 * 48_411 + it]) < 0.001f })
     println("PASS BASS frame seeking and rendering, priority and SingleFlight, SQLite BLOB and metadata, and source invalidation")
+}
+
+private fun checkDataLifecycle(root: Path, audio: Path, plan: Plan) {
+    val library = PlanLibrary(root.resolve("library.sqlite3"))
+    val key = pairKey("old-a", "old-b")
+    val pair = SavedPairTracks(SavedTrack("a", "A", "artist"), SavedTrack("b", "B", "artist"))
+    val original = mapOf(key to SavedTransition(plan, pair))
+    val loaded = library.load { original }
+    PluginDatabase.open(root.resolve("library.sqlite3")).use { db ->
+        db.execute("INSERT INTO transitions VALUES ('1:XY','{'), ('1:YZ','{}')")
+    }
+    var invalid = 0
+    check(library.load(onInvalid = { invalid = it }) { error("Repeated legacy import") } == loaded)
+    check(invalid == 2)
+    PluginDatabase.open(root.resolve("library.sqlite3")).use { db ->
+        check(db.number("SELECT count(*) FROM invalid_transitions WHERE data IN ('{','{}')") == 2L)
+    }
+    val backup = root.resolve("plans.json")
+    PlanLibrary.export(backup, loaded)
+    check(PlanLibrary.readExport(backup) == loaded)
+    check(runCatching { PlanLibrary.export(backup, emptyMap()) }.isFailure)
+    val cacheRoot = root.resolve("storage")
+    val legacy = Files.createDirectories(cacheRoot.resolve("analysis"))
+    val orphan = Files.writeString(legacy.resolve("a".repeat(64) + ".json"), "{}")
+    val unrelated = Files.writeString(legacy.resolve("notes.json"), "{}")
+    val database = cacheRoot.resolve("cache/analysis.sqlite3")
+    DspTrackCache(database.parent, legacyCache = legacy).use { cache ->
+        val profile = cache.profile(audio.toString())
+        PluginDatabase.open(database).use { db ->
+            check(db.number("SELECT count(*) FROM mix_features") == 0L)
+        }
+        check(cache.mix(audio.toString()).first === profile)
+        cache.pruneAnalysisCache()
+        check(Files.notExists(orphan) && Files.exists(unrelated))
+        val wal = database.resolveSibling("analysis.sqlite3-wal")
+        check(Files.notExists(wal) || Files.size(wal) == 0L)
+    }
+    val archive = database.resolveSibling("legacy.sqlite3")
+    LegacyAnalysisArchive(legacy, archive).use { history ->
+        val name = orphan.fileName.toString()
+        check(history.read(name, 1024)?.decodeToString() == "{}")
+        Files.writeString(orphan, "conflicting copy")
+        history.archive()
+        check(Files.readString(orphan) == "conflicting copy")
+        Files.writeString(orphan, "{}")
+        history.archive()
+        check(Files.notExists(orphan) && history.read(name, 1024)?.decodeToString() == "{}")
+    }
+    DspTrackCache(database.parent, legacyCache = legacy).use { cache ->
+        cache.clearAnalysis()
+        check(cache.trackCount() == 0L && cache.cachedProfile(audio.toString()) == null)
+        check(Files.notExists(orphan) && Files.exists(unrelated))
+        PluginDatabase.open(database).use { db ->
+            for (table in listOf("beat_analysis", "waveforms", "audio_features", "mix_features")) {
+                check(db.number("SELECT count(*) FROM $table") == 0L)
+            }
+        }
+    }
+    LegacyAnalysisArchive(legacy, archive).use { check(it.isEmpty()) }
+    check(library.load { error("Repeated legacy import") } == loaded)
+    library.update(emptyMap(), setOf(key))
+    check(library.load { error("Deleted pair resurrected") }.isEmpty())
+    println("PASS isolated plan persistence, cache clearing, orphan retention and lazy descriptors")
+}
+
+private fun checkBinaryAnalysis(source: DspProfile) {
+    val profile = source.copy(
+        beats = doubleArrayOf(0.0, 0.521, 0.999842, 1.507, 90.123, 90.624),
+        downbeats = doubleArrayOf(0.0, 90.123),
+        lowRatio1s = doubleArrayOf(0.123456789, 0.0, 1.0)
+    )
+    val audio = AnalysisProfileCodec.audio(profile)
+    val timing = AnalysisProfileCodec.beats(profile)
+    val fields = LegacyAnalysisJson.restore(profile, null, scope = true, analyzer = true)
+    val commonKeys = setOf("duration", "lufs", "lufs_2s", "key", "intro_key", "outro_key")
+    val common = kotlinx.serialization.json.JsonObject(fields.filterKeys { it in commonKeys }).toString().encodeToByteArray()
+    val beats = kotlinx.serialization.json.JsonObject(fields.filterKeys { it !in commonKeys }).toString().encodeToByteArray()
+    for ((a, b) in listOf(audio to beats, common to timing)) {
+        val mixed = checkNotNull(AnalysisProfileCodec.decode(a, b))
+        check(LegacyAnalysisJson.restore(mixed, null, scope = true, analyzer = true) == fields)
+    }
+    val decoded = checkNotNull(AnalysisProfileCodec.decode(audio, timing))
+    check(profile.beats.contentEquals(decoded.beats) && profile.downbeats.contentEquals(decoded.downbeats))
+    check(profile.lowRatio1s.contentEquals(decoded.lowRatio1s) && profile.lufs2s.contentEquals(decoded.lufs2s))
+    check(profile == decoded.copy(beats = profile.beats, downbeats = profile.downbeats,
+        lowRatio1s = profile.lowRatio1s, lufs2s = profile.lufs2s))
+    val wave = ByteArray(4096) { it.toByte() }
+    val packed = AnalysisBlock.WAVE.pack(wave)
+    check(packed.size < wave.size && wave.contentEquals(AnalysisBlock.WAVE.unpack(packed)))
+    check(AnalysisBlock.MIX.unpack(packed) == null)
+    check(AnalysisBlock.WAVE.unpack(packed.copyOf(packed.size - 1)) == null)
+    packed[10] = (packed[10].toInt() xor 1).toByte()
+    check(AnalysisBlock.WAVE.unpack(packed) == null)
+    println("PASS exact beat deltas, long gaps, floating point arrays and corrupted block rejection")
 }

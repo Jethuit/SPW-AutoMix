@@ -40,7 +40,8 @@ internal data class PreparedAutoMix(
     val key: String,
     val plan: Plan,
     val algorithm: MixAlgorithm,
-    val analysis: AnalysisAlgorithm = AnalysisAlgorithm.Legacy
+    val analysis: AnalysisAlgorithm = AnalysisAlgorithm.Legacy,
+    val revision: Int = 0
 )
 
 internal class HostPlayback(symbols: HostSymbols) {
@@ -52,6 +53,17 @@ internal class HostPlayback(symbols: HostSymbols) {
     private val playlistReader = runCatching { HostPlaylistReader(symbols) }
     private val reschedule = runCatching { HostRescheduleTargets(symbols, mix.getOrNull()?.schedule) }
     val replayGain = runCatching { HostReplayGain(symbols) }.getOrNull()
+    private val volumeReader = runCatching {
+        val config = symbols.resolve(symbols.named("com.xuncorp.voxzen.util.AppConfig"))
+        val instance = config.getField("INSTANCE")
+        val getter = config.getMethod("getVolume")
+        val read: () -> Float = { getter.invoke(instance.get(null)) as Float }
+        read
+    }.getOrNull()
+
+    // AppConfig exposes the same Compose float state used by the slider and volume hotkeys.
+    fun masterVolume(): Float? = runCatching { volumeReader?.invoke() }.getOrNull()?.takeIf(Float::isFinite)
+
     val liveHighPass = MutableStateFlow(false)
     val liveThreeBand = MutableStateFlow(false)
     val liveReverb = MutableStateFlow(false)
@@ -511,7 +523,7 @@ internal class HostPlayback(symbols: HostSymbols) {
             val carrierKnots = window.effectKnots(p.effect).map { (u, _) -> u to 0.0 }
             add(0, "low_shelf_gain_db", carrierKnots)
         }
-        val name = if (p.snap && Plan.canAlign(p.bpmA, p.bpmB, p.bars)) "BEAT_ALIGNED" else "ENERGY_CROSSFADE"
+        val name = if (p.snap && Plan.canAlignBeatMatch(p.bpmA, p.bpmB, p.bars)) "BEAT_ALIGNED" else "ENERGY_CROSSFADE"
         val scene = when {
             (applyEcho || applyLiveReverb) && !applyEq -> "ECHO_RELEASE"
             applyEq -> "SPECTRAL_HANDOFF"

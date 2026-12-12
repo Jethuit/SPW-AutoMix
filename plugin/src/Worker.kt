@@ -9,9 +9,12 @@ import kotlinx.coroutines.runInterruptible
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.nio.file.Path
+import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
 import javax.sound.sampled.AudioSystem
+import javax.sound.sampled.BooleanControl
 import javax.sound.sampled.Clip
+import javax.sound.sampled.FloatControl
 import javax.sound.sampled.LineEvent
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
@@ -37,6 +40,7 @@ internal data class TrackAnalysisMetadata(val bpm: Double?, val keyName: String?
 internal data class PlaylistScanResult(
     val analyzed: Int,
     val firstTrackError: String?,
+    val mode: AnalysisAlgorithm,
     val summaries: Map<Int, PlaylistTrackSummary>
 )
 
@@ -70,9 +74,22 @@ internal data class PairAnalysis(
     }
 }
 
+internal data class StorageInfo(
+    val tracks: Long,
+    val database: Long,
+    val journal: Long,
+    val history: Long,
+    val hostIndex: Long,
+    val runtime: Long
+) {
+    val total get() = database + journal + history + hostIndex + runtime
+}
+
 internal class Worker(
     private val cache: Path,
     private val analysisMode: () -> AnalysisAlgorithm = { AnalysisAlgorithm.Legacy },
+    legacyCache: Path? = null,
+    private val masterVolume: () -> Float? = { null },
     private val autoPauseHost: () -> Unit = {}
 ) {
     private var previewThread: Thread? = null
@@ -80,16 +97,10 @@ internal class Worker(
     private var closed = false
     private var hostPlaying: Boolean? = null
     private var audition = 0L
-    private val runtimeDir: Path by lazy {
-        try {
-            PortableRuntime.prepare(cache.resolveSibling("runtime"))
-        } catch (e: IOException) {
-            checkDspInterrupted()
-            throw AudioRuntimeException("无法准备内置音频运行环境 · ${e.message}", e)
-        }
+    private val beatModels = AnalysisPriority.entries.associateWith {
+        BeatModelWorker(cache.resolveSibling("runtime"))
     }
-    private val beatModels = AnalysisPriority.entries.associateWith { BeatModelWorker { runtimeDir } }
-    private val tracks = DspTrackCache(cache, beatModels::get, analysisMode)
+    private val tracks = DspTrackCache(cache, beatModels::get, analysisMode, legacyCache)
 
     private data class RecommendationKey(
         val a: DspProfile, val b: DspProfile, val algorithm: MixAlgorithm,
@@ -97,8 +108,8 @@ internal class Worker(
     )
 
     // Profile identities change when a source file changes.
-    private val recommendations = object : LinkedHashMap<RecommendationKey, DspRecommendation>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RecommendationKey, DspRecommendation>) = size > 12
+    private val recommendations = object : LinkedHashMap<RecommendationKey, DspRecommendation>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RecommendationKey, DspRecommendation>) = size > 64
     }
 
     private data class PreviewKey(
@@ -132,6 +143,8 @@ internal class Worker(
 
     @Synchronized fun seekSeconds(sec: Double): Boolean {
         val c = clip?.takeIf { it.isOpen } ?: return false
+        syncPreviewVolume()
+        if (clip !== c) return false
         c.seekTo(sec)
         if (!c.isRunning) c.start()
         return true
@@ -139,6 +152,26 @@ internal class Worker(
 
     private fun Clip.seekTo(sec: Double) {
         microsecondPosition = (sec * 1_000_000.0).toLong().coerceIn(0L, (microsecondLength - 1).coerceAtLeast(0L))
+    }
+
+    private fun Clip.syncVolume() {
+        val level = checkNotNull(masterVolume()) { "无法读取 SPW 主音量，已停止试听" }
+        check(isControlSupported(FloatControl.Type.MASTER_GAIN) && isControlSupported(BooleanControl.Type.MUTE)) {
+            "当前音频设备不支持试听音量或静音控制"
+        }
+        val gain = getControl(FloatControl.Type.MASTER_GAIN) as FloatControl
+        val mute = getControl(BooleanControl.Type.MUTE) as BooleanControl
+        applyPreviewVolume(gain, mute, level)
+    }
+
+    @Synchronized fun syncPreviewVolume() {
+        val current = clip ?: return
+        try {
+            current.syncVolume()
+        } catch (failure: Exception) {
+            stopPreview()
+            System.err.println("AutoMix 试听音量同步失败 · ${failure.message}")
+        }
     }
 
     @Synchronized private fun listen(wavBytes: ByteArray, key: PreviewKey, ticket: Long, position: () -> Double?) {
@@ -155,6 +188,8 @@ internal class Worker(
                 }
             }
             position()?.let { next.seekTo(it) }
+            // Read after rendering, even on a cache hit, and before pausing the host or starting the clip.
+            next.syncVolume()
             // A plugin enabled during playback may not have received an initial playback event yet.
             if (hostPlaying != false) autoPauseHost()
             clip = next
@@ -169,35 +204,38 @@ internal class Worker(
     }
 
     suspend fun planPair(a: String, b: String, algorithm: MixAlgorithm): Plan = coroutineScope {
+        val mode = analysisMode()
         val pendingA = async {
-            runInterruptible(Dispatchers.IO) { profile(a, algorithm, AnalysisPriority.Playback, BeatCoverage.Outro) }
+            runInterruptible(Dispatchers.IO) { profile(a, algorithm, AnalysisPriority.Playback, BeatCoverage.Outro, mode) }
         }
         val pendingB = async {
-            runInterruptible(Dispatchers.IO) { profile(b, algorithm, AnalysisPriority.Playback, BeatCoverage.Intro) }
+            runInterruptible(Dispatchers.IO) { profile(b, algorithm, AnalysisPriority.Playback, BeatCoverage.Intro, mode) }
         }
         val first = pendingA.await()
         val second = pendingB.await()
         runInterruptible(Dispatchers.IO) {
             val plan = recommend(first, second, algorithm).plan
-            queueCompletion(a, first.first)
-            queueCompletion(b, second.first)
+            queueCompletion(a, first.first, algorithm)
+            queueCompletion(b, second.first, algorithm)
             plan
         }
     }
 
     suspend fun analyzePair(a: String, b: String, algorithm: MixAlgorithm): PairAnalysis = coroutineScope {
-        val pendingA = async { runInterruptible(Dispatchers.IO) { tracks.trackAndMix(a, BeatCoverage.Outro) } }
-        val pendingB = async { runInterruptible(Dispatchers.IO) { tracks.trackAndMix(b, BeatCoverage.Intro) } }
+        val mode = analysisMode()
+        val needMix = algorithm == MixAlgorithm.Spotify
+        val pendingA = async { runInterruptible(Dispatchers.IO) { tracks.trackAndMix(a, BeatCoverage.Outro, needMix, mode) } }
+        val pendingB = async { runInterruptible(Dispatchers.IO) { tracks.trackAndMix(b, BeatCoverage.Intro, needMix, mode) } }
         val (first, featuresA) = pendingA.await()
         val (second, featuresB) = pendingB.await()
         runInterruptible(Dispatchers.IO) {
             val recommendation = recommend(first.profile to featuresA, second.profile to featuresB, algorithm)
-            PairAnalysis(first, second, recommendation, queueCompletion(a, first.profile), queueCompletion(b, second.profile))
+            PairAnalysis(first, second, recommendation, queueCompletion(a, first.profile, algorithm), queueCompletion(b, second.profile, algorithm))
         }
     }
 
-    private fun queueCompletion(path: String, profile: DspProfile): CompletableFuture<DspTrackAnalysis>? =
-        if (profile.beatCoverage == BeatCoverage.Full) null else runCatching { tracks.finishInBackground(path, profile) }.getOrNull()
+    private fun queueCompletion(path: String, profile: DspProfile, algorithm: MixAlgorithm): CompletableFuture<DspTrackAnalysis>? =
+        if (profile.beatCoverage == BeatCoverage.Full) null else runCatching { tracks.finishInBackground(path, profile, algorithm == MixAlgorithm.Spotify) }.getOrNull()
 
     private fun recommend(
         a: Pair<DspProfile, DspMixFeatures?>, b: Pair<DspProfile, DspMixFeatures?>, algorithm: MixAlgorithm
@@ -217,18 +255,19 @@ internal class Worker(
     }
 
     private fun profile(
-        path: String, algorithm: MixAlgorithm, priority: AnalysisPriority, coverage: BeatCoverage = BeatCoverage.Full
+        path: String, algorithm: MixAlgorithm, priority: AnalysisPriority, coverage: BeatCoverage = BeatCoverage.Full,
+        mode: AnalysisAlgorithm = analysisMode()
     ): Pair<DspProfile, DspMixFeatures?> {
-        if (algorithm == MixAlgorithm.Original) return tracks.profile(path, priority, coverage) to null
+        if (algorithm == MixAlgorithm.Original) return tracks.profile(path, priority, coverage, mode) to null
         return try {
-            tracks.mix(path, priority, coverage)
+            tracks.mix(path, priority, coverage, mode)
         } catch (e: IOException) {
             checkDspInterrupted()
             if (e is AudioRuntimeException) throw e
-            tracks.cachedMix(path) ?: throw e
+            tracks.cachedMix(path, mode) ?: throw e
         } catch (e: IllegalArgumentException) {
             // Older cached results can still supply tempo and cues if fresh analysis fails.
-            tracks.cachedMix(path) ?: throw e
+            tracks.cachedMix(path, mode) ?: throw e
         }
     }
 
@@ -240,17 +279,20 @@ internal class Worker(
     suspend fun scanPlaylist(
         paths: List<String?>, algorithm: MixAlgorithm, forSequence: Boolean, onProgress: (Int) -> Unit
     ): PlaylistScanResult {
+        val mode = analysisMode()
+        val revision = analysisRevision.value
         var firstError: String? = null
         var analyzed = 0
         val summaries = HashMap<Int, PlaylistTrackSummary>()
         val byPath = HashMap<String, PlaylistTrackSummary?>()
         for ((index, path) in paths.withIndex()) {
             coroutineContext.ensureActive()
+            if (analysisRevision.value != revision) throw kotlinx.coroutines.CancellationException("分析缓存已清空")
             if (path != null) {
                 try {
                     if (path !in byPath) {
                         byPath[path] = runInterruptible(Dispatchers.IO) {
-                            val (profile, features) = profile(path, algorithm, AnalysisPriority.Background)
+                            val (profile, features) = profile(path, algorithm, AnalysisPriority.Background, mode = mode)
                             if (!forSequence) null else when (algorithm) {
                                 MixAlgorithm.Spotify -> SpotifyMixPlanning.sequenceTrack(index, profile, features)
                                 MixAlgorithm.Original -> DspPlanning.sequenceTrack(profile)
@@ -269,20 +311,21 @@ internal class Worker(
             }
             onProgress(index + 1)
         }
-        return PlaylistScanResult(analyzed, firstError, summaries)
+        return PlaylistScanResult(analyzed, firstError, mode, summaries)
     }
 
     suspend fun sequenceTracks(
         paths: List<String?>,
         algorithm: MixAlgorithm,
         anchorFirst: Boolean,
-        scanned: Map<Int, PlaylistTrackSummary> = emptyMap()
+        scanned: Map<Int, PlaylistTrackSummary> = emptyMap(),
+        mode: AnalysisAlgorithm = analysisMode()
     ): PlaylistSequenceResult {
         val result = runInterruptible(Dispatchers.IO) {
             if (algorithm == MixAlgorithm.Spotify) {
                 val input = paths.mapIndexed { index, path ->
                     (scanned[index] as? SpotifyMixPlanning.Track)?.copy(index = index)
-                        ?: path?.let(tracks::cachedMix)?.let { (profile, features) ->
+                        ?: path?.let { tracks.cachedMix(it, mode) }?.let { (profile, features) ->
                             SpotifyMixPlanning.sequenceTrack(index, profile, features)
                         }
                 }
@@ -290,7 +333,7 @@ internal class Worker(
             } else {
                 val input = paths.mapIndexed { index, path ->
                     scanned[index] as? DspPlanning.SequenceTrack
-                        ?: path?.let(tracks::cachedProfile)?.let(DspPlanning::sequenceTrack)
+                        ?: path?.let { tracks.cachedProfile(it, mode) }?.let(DspPlanning::sequenceTrack)
                 }
                 DspPlanning.sequenceSummaries(input, anchorFirst)
             }
@@ -303,6 +346,55 @@ internal class Worker(
 
     suspend fun cachedTrackMetadata(paths: List<String>): Map<String, TrackAnalysisMetadata> = runInterruptible(Dispatchers.IO) {
         tracks.cachedTrackMetadata(paths)
+    }
+
+    suspend fun pruneAnalysisCache(force: Boolean = false) = runInterruptible(Dispatchers.IO) {
+        runCatching { PortableRuntime.pruneIdle(cache.resolveSibling("runtime")) }
+            .onFailure {
+                if (force) throw it
+                System.err.println("AutoMix 运行环境回收失败 · ${it.message}")
+            }
+        checkDspInterrupted()
+        tracks.pruneAnalysisCache(force)
+    }
+
+    fun checkpointIfIdle() = tracks.checkpointIfIdle()
+
+    val analysisRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    fun clearAnalysis() {
+        stopPreview()
+        tracks.clearAnalysis()
+        synchronized(recommendations) { recommendations.clear() }
+        synchronized(this) {
+            cachedKey = null
+            cachedWav = null
+            analysisRevision.value++
+        }
+    }
+
+    fun storageInfo(): StorageInfo {
+        val count = tracks.trackCount()
+        fun bytes(path: Path): Long = try {
+            if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.size(path) else 0L
+        } catch (_: java.nio.file.NoSuchFileException) {
+            // SQLite may remove a sidecar between the directory lookup and the size check.
+            0L
+        }
+        fun journals(name: String) = listOf("-wal", "-shm", "-journal").sumOf { bytes(cache.resolve(name + it)) }
+        val runtime = cache.resolveSibling("runtime")
+        val runtimeBytes = if (Files.isDirectory(runtime)) {
+            Files.walk(runtime).use { files -> files.mapToLong { bytes(it) }.sum() }
+        } else 0L
+        val analysis = tracks.databaseName
+        return StorageInfo(
+            tracks = count,
+            database = bytes(cache.resolve(analysis)),
+            journal = journals(analysis) + journals("legacy.sqlite3"),
+            history = bytes(cache.resolve("legacy.sqlite3")) + tracks.looseSize(),
+            hostIndex = bytes(cache.resolve("host-symbols.gz")),
+            runtime = runtimeBytes
+        )
     }
 
     suspend fun preview(

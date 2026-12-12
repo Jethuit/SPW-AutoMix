@@ -40,7 +40,8 @@ internal data class PairSnapshotKey(
     val pathA: String,
     val pathB: String,
     val mode: MixAlgorithm,
-    val analysis: AnalysisAlgorithm = AnalysisAlgorithm.Legacy
+    val analysis: AnalysisAlgorithm = AnalysisAlgorithm.Legacy,
+    val revision: Int = 0
 )
 
 internal data class EditorPair(
@@ -71,14 +72,54 @@ internal class AutoMixUiCache {
     var playlistTab: String = "queue"
     var initialized: Boolean = false
     val covers = PlaylistCoverStore()
-    val trackMetadata = mutableStateMapOf<String, TrackAnalysisMetadata>()
+    private val metadata = mutableStateMapOf<String, TrackAnalysisMetadata>()
+    private val metadataOrder = LinkedHashSet<String>()
+    val trackMetadata: Map<String, TrackAnalysisMetadata> get() = metadata
     val pairCache = object : LinkedHashMap<PairSnapshotKey, PairAnalysisSnapshot>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PairSnapshotKey, PairAnalysisSnapshot>) = size > 12
     }
-    val editHistories = mutableMapOf<String, TransitionEditHistory>()
+    val editHistories = object : LinkedHashMap<String, TransitionEditHistory>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TransitionEditHistory>) = size > 64
+    }
+    val drafts = mutableStateMapOf<String, Plan>()
+
+    fun putTrackMetadata(path: String, value: TrackAnalysisMetadata?) {
+        metadataOrder.remove(path)
+        if (value == null) {
+            metadata.remove(path)
+            return
+        }
+        metadataOrder.add(path)
+        if (metadata[path] != value) metadata[path] = value
+        if (metadataOrder.size > 1024) {
+            val oldest = metadataOrder.first()
+            metadataOrder.remove(oldest)
+            metadata.remove(oldest)
+        }
+    }
+
+    fun clearMetadata() {
+        metadata.clear()
+        metadataOrder.clear()
+    }
+
+    var analysisRevision by mutableStateOf(0)
+        private set
+
+    fun clearAnalysis() {
+        analysisRevision++
+        pairCache.clear()
+        clearMetadata()
+    }
+
+    fun clearEdits() {
+        drafts.clear()
+        editHistories.clear()
+        clearAnalysis()
+    }
 }
 
-private fun normPathStr(p: String): String = p.trim().replace('/', '\\').lowercase()
+internal fun normPathStr(p: String): String = p.trim().replace('/', '\\').lowercase()
 
 
 internal enum class PlanWrite { Save, Delete }
@@ -133,6 +174,8 @@ internal class EditorLibraryState(
     var playlistTab by mutableStateOf(cache.playlistTab)
         private set
     val trackMetadata get() = cache.trackMetadata
+    fun putTrackMetadata(path: String, value: TrackAnalysisMetadata) = cache.putTrackMetadata(path, value)
+    val savedPairLibraryReady get() = cache.initialized && !refreshing
     val covers get() = cache.covers
     private var metadataRevision by mutableStateOf(0)
     var message by mutableStateOf(if (cache.initialized) "" else "正在读取队列与曲库…")
@@ -225,9 +268,16 @@ internal class EditorLibraryState(
     private suspend fun refreshLists(deferCommit: Boolean = false) {
         if (!cache.initialized || !deferCommit) refreshing = true
         try {
+            val activeWorker = plugin.worker
             val tracks = withContext(Dispatchers.IO) {
                 WorkshopApi.library.getAllTracks().toCompletableFuture().get()
                     .filter { it.path.isNotBlank() && it.id.isNotBlank() }
+            }
+            try {
+                withContext(Dispatchers.IO) { plugin.recoverSavedPairs(tracks, activeWorker) }
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                WorkshopApi.ui.toast("部分曲对关联未能保存", WorkshopApi.Ui.ToastType.Warning)
             }
             if (deferCommit) awaitMotionSettled()
             library = tracks
@@ -243,14 +293,46 @@ internal class EditorLibraryState(
         }
     }
 
-    fun removeSavedPair(from: MediaItem, to: MediaItem) {
-        val key = pairKey(from.id, to.id)
+    fun savedPairLabel(key: String): String {
+        val tracks = plugin.savedTracks(key)
+        if (tracks == null) {
+            val ids = splitPairKey(key) ?: return key
+            return "${ids.first} → ${ids.second}"
+        }
+        fun name(track: SavedTrack) = listOf(track.title, track.artist).filter(String::isNotBlank)
+            .joinToString(" · ").ifBlank { track.path }
+        return "${name(tracks.outgoing)} → ${name(tracks.incoming)}"
+    }
+
+    fun savedTracks(key: String) = plugin.savedTracks(key)
+
+    fun confirmPair(key: String, a: MediaItem, b: MediaItem) {
+        val expected = plugin.plans.value[key] ?: return
+        val target = pairKey(a.id, b.id)
+        if (key in writingPlans || target in writingPlans) return
+        writingPlans[key] = PlanWrite.Save
+        writingPlans[target] = PlanWrite.Save
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { plugin.confirmPair(key, expected, a, b) }
+                WorkshopApi.ui.toast("曲对已关联", WorkshopApi.Ui.ToastType.Success)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                WorkshopApi.ui.toast(failure.message ?: "关联失败", WorkshopApi.Ui.ToastType.Error)
+            } finally {
+                writingPlans.remove(key)
+                writingPlans.remove(target)
+            }
+        }
+    }
+
+    fun removeSavedPair(key: String) {
         val saved = plugin.plans.value[key] ?: return
         if (key in writingPlans) return
         writingPlans[key] = PlanWrite.Delete
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { plugin.remove(from.id, to.id) }
+                withContext(Dispatchers.IO) { plugin.remove(key) }
                 if (plugin.drafts[key] == saved) plugin.drafts.remove(key)
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
@@ -369,7 +451,8 @@ internal class EditorLibraryState(
                     paths,
                     scanAlgorithm,
                     anchorFirst = anchored,
-                    scanned = scan.summaries
+                    scanned = scan.summaries,
+                    mode = scan.mode
                 )
                 if (result.analyzed < 2) {
                     report("可分析的歌曲不足两首")
@@ -480,7 +563,7 @@ internal class EditorLibraryState(
         LaunchedEffect(analysisAlgorithm) {
             if (analysisAlgorithm != lastAnalysisMode) {
                 lastAnalysisMode = analysisAlgorithm
-                trackMetadata.clear()
+                cache.clearMetadata()
                 metadataRevision++
             }
         }
@@ -510,7 +593,8 @@ internal class EditorLibraryState(
         }
         val metadataRequest by rememberUpdatedState(Triple(metadataRevision, playlistScroll, metadataPathsByKey))
         val selectedMetadataPaths by rememberUpdatedState(listOfNotNull(displayedPair.outgoing?.path, displayedPair.incoming?.path))
-        LaunchedEffect(plugin) {
+        val revision = cache.analysisRevision
+        LaunchedEffect(plugin, revision) {
             snapshotFlow<Pair<Int, Set<String>>?> {
                 if (!canCommitState.value) return@snapshotFlow null
                 val (revision, scroll, pathsByKey) = metadataRequest
@@ -532,21 +616,13 @@ internal class EditorLibraryState(
                         break
                     }
                     awaitMotionSettled()
-                    val toPut = mutableMapOf<String, TrackAnalysisMetadata>()
-                    val toRemove = mutableListOf<String>()
+                    if (cache.analysisRevision != revision) return@collect
                     for (path in batch) {
                         // A pair can finish analysis while the cache lookup is in progress.
                         if (trackMetadata[path] === before[path]) {
-                            val value = cached[path]
-                            if (value == null) {
-                                if (path in trackMetadata) toRemove += path
-                            } else if (trackMetadata[path] != value) {
-                                toPut[path] = value
-                            }
+                            cache.putTrackMetadata(path, cached[path])
                         }
                     }
-                    if (toPut.isNotEmpty()) trackMetadata.putAll(toPut)
-                    for (path in toRemove) trackMetadata.remove(path)
                 }
             }
         }

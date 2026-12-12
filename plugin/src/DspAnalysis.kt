@@ -38,7 +38,7 @@ internal data class DspProfile(
 
 internal data class DspWaveform(val peaks: IntArray, val low: IntArray, val mid: IntArray, val high: IntArray)
 
-internal data class DspTrackAnalysis(val profile: DspProfile, val waveform: DspWaveform, val mix: DspMixFeatures)
+internal data class DspTrackAnalysis(val profile: DspProfile, val waveform: DspWaveform, val mix: DspMixFeatures?)
 
 internal enum class BeatCoverage {
     Full, Intro, Outro;
@@ -105,12 +105,13 @@ internal object DspAnalysis {
 
     fun analyze(
         input: Prepared, beatModel: BeatModelWorker?, coverage: BeatCoverage = BeatCoverage.Full,
-        cachedEdges: Map<BeatCoverage, DspProfile> = emptyMap()
+        cachedEdges: Map<BeatCoverage, DspProfile> = emptyMap(), needMix: Boolean = true
     ): DspTrackAnalysis {
         require(input.samples.isNotEmpty()) { "未解码出可分析的音频" }
         val profile = buildProfile(input, beatModel, coverage, cachedEdges)
         require(profile.duration > 0.0) { "未解码出可分析的音频" }
-        return DspTrackAnalysis(profile, input.waveform, DspMixAnalysis.extract(input.spectrum, profile, input.transitionLoudness))
+        val mix = if (needMix) DspMixAnalysis.extract(input.spectrum, profile, input.transitionLoudness) else null
+        return DspTrackAnalysis(profile, input.waveform, mix)
     }
 
     fun profile(samples: FloatArray, beatModel: BeatModelWorker? = null): DspProfile =

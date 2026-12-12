@@ -27,6 +27,20 @@ internal object SpotifySpectralHandoff {
                 this[DspMixFeatures.BASS] = bass.coerceIn(0.0, 1.0)
             }
         }
+
+        fun phraseBoundaryNear(time: Double): Double {
+            val f = features ?: return 0.0
+            if (f.times.isEmpty()) return 0.0
+            val found = f.times.binarySearch(time)
+            val center = (if (found >= 0) found else -found - 1).coerceIn(f.times.indices)
+            var best = 0.0
+            for (idx in (center - 1).coerceAtLeast(0)..(center + 1).coerceAtMost(f.times.lastIndex)) {
+                if (abs(f.times[idx] - time) <= 0.35) {
+                    best = maxOf(best, f.phraseBoundaries[idx].toDouble())
+                }
+            }
+            return best
+        }
     }
 
     private data class Window(
@@ -35,7 +49,8 @@ internal object SpotifySpectralHandoff {
         val power: DoubleArray,
         val context: Double,
         val skippedProgram: Double,
-        val normalization: Double
+        val normalization: Double,
+        val phraseEdge: Double
     )
 
     private data class Choice(
@@ -111,7 +126,8 @@ internal object SpotifySpectralHandoff {
             val context = track.loudness.contextPower(contextAt)
             val skipped = if (outgoing) track.loudness.programBetween(cue + seconds, track.profile.duration)
                 else track.loudness.programBetween(0.0, cue)
-            Window(cue, samples, power, context, skipped, normalization)
+            val phraseEdge = 0.45 * track.phraseBoundaryNear(cue) + 0.55 * track.phraseBoundaryNear(cue + seconds)
+            Window(cue, samples, power, context, skipped, normalization, phraseEdge)
         }
     }
 
@@ -120,11 +136,13 @@ internal object SpotifySpectralHandoff {
         var chroma = 0.0
         var bass = 0.0
         var vocal = 0.0
+        var perc = 0.0
         for (i in 0 until SAMPLES) {
             val x = a.samples[i]
             val y = b.samples[i]
             bass += x[DspMixFeatures.BASS] * y[DspMixFeatures.BASS]
             vocal += x[DspMixFeatures.VOICE] * y[DspMixFeatures.VOICE]
+            perc += x[DspMixFeatures.PERC] * y[DspMixFeatures.PERC]
             if (!fullSpectrum) continue
             for (band in 0 until DspMixFeatures.BANDS) {
                 val t = x[band] - y[band]
@@ -135,16 +153,18 @@ internal object SpotifySpectralHandoff {
         }
         bass /= SAMPLES
         vocal /= SAMPLES
-        // Prefer a similar-sounding cue closer to the edge when two windows mix comparably.
+        perc /= SAMPLES
+        // Prefer a similar-sounding cue closer to the edge and aligned with major phrase boundaries.
         val trim = 0.045 * (a.skippedProgram / 5.0).coerceAtMost(2.0) +
             0.048 * (b.skippedProgram / 6.0).coerceAtMost(2.0)
-        val fixedCost = trim + 0.08 * sqrt(timbre / SAMPLES) + 0.08 * sqrt(chroma / SAMPLES) + 0.07 * (bars - 1)
+        val phraseBonus = if (fullSpectrum) 0.035 * (a.phraseEdge + b.phraseEdge) * 0.5 else 0.0
+        val fixedCost = trim - phraseBonus + 0.08 * sqrt(timbre / SAMPLES) + 0.08 * sqrt(chroma / SAMPLES) + 0.07 * (bars - 1)
         var bestCost = Double.POSITIVE_INFINITY
         var bestPivot = 0.5
         var focus = false
         for (focused in listOf(false, true)) {
-            // Reserve concentrated handoffs for actual evidence of crowded voices or bass.
-            if (focused && (!fullSpectrum || vocal < 0.10 && bass < 0.20)) continue
+            // Reserve concentrated handoffs for actual evidence of crowded voices, bass, or clashing unaligned drums.
+            if (focused && (!fullSpectrum || vocal < 0.10 && bass < 0.20 && perc < 0.18)) continue
             for (pivot in listOf(0.5, 0.36, 0.64)) {
                 var cost = 0.0
                 for (i in 0 until SAMPLES) {
@@ -159,7 +179,13 @@ internal object SpotifySpectralHandoff {
                         targetA * a.normalization + targetB * b.normalization)
                     val collision = 2 * sqrt(incoming * (1.0 - incoming))
                     val coexistence = 2 * sqrt(a.power[i] * b.power[i]) / (a.power[i] + b.power[i] + 1e-12)
-                    cost += 0.04 * (raw + normalized) + collision * coexistence * (0.28 * vocal + 0.16 * bass)
+                    val xa = a.samples[i]
+                    val yb = b.samples[i]
+                    val vocalStep = xa[DspMixFeatures.VOICE] * yb[DspMixFeatures.VOICE]
+                    val bassStep = xa[DspMixFeatures.BASS] * yb[DspMixFeatures.BASS]
+                    val drumClash = xa[DspMixFeatures.PERC] * yb[DspMixFeatures.PERC]
+                    cost += 0.04 * (raw + normalized) +
+                        collision * coexistence * (0.28 * vocalStep + 0.16 * bassStep + 0.34 * drumClash)
                 }
                 cost = fixedCost + cost / SAMPLES + 0.08 * abs(pivot - 0.5) + if (focused) 0.015 else 0.0
                 if (cost < bestCost) {

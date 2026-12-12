@@ -195,7 +195,7 @@ private fun AutoMixAboutDialog(
 }
 
 @Composable
-private fun AboutActionButton(label: String, enabled: Boolean = true, primary: Boolean = false, link: Boolean = false, onClick: () -> Unit) {
+internal fun AboutActionButton(label: String, enabled: Boolean = true, primary: Boolean = false, link: Boolean = false, onClick: () -> Unit) {
     val skin = LocalSkin.current
     var hovered by remember { mutableStateOf(false) }
     val bg = when {

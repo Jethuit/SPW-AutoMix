@@ -43,7 +43,11 @@ internal object DspPlanning {
         val introDb: Double,
         val outroDb: Double,
         val introBass: Double,
-        val outroBass: Double
+        val outroBass: Double,
+        val introBpm: Double = bpm,
+        val outroBpm: Double = bpm,
+        val introCamelot: String? = camelot,
+        val outroCamelot: String? = camelot
     ) : PlaylistTrackSummary
     private data class Edge(val cost: Double, val from: Int, val to: Int)
     private data class Chain(val indices: List<Int>, val cost: Double)
@@ -155,17 +159,30 @@ internal object DspPlanning {
     fun sequenceSummaries(tracks: List<SequenceTrack?>, anchorFirst: Boolean): PlaylistSequenceResult {
         val anchor = 0.takeIf { anchorFirst && tracks.isNotEmpty() }
         val tempos = tracks.indices.filter { tracks[it]?.reliable == true }
-            .sortedWith(compareBy({ requireNotNull(tracks[it]).bpm }, { it }))
+            .sortedWith(compareBy({ requireNotNull(tracks[it]).introBpm }, { it }))
+        val introBpms = DoubleArray(tempos.size) { requireNotNull(tracks[tempos[it]]).introBpm }
         val edges = buildList {
-            for ((position, outgoing) in tempos.withIndex()) {
+            for (outgoing in tempos) {
                 checkInterrupted()
                 val a = requireNotNull(tracks[outgoing])
-                // Limit candidates to the same tempo neighborhood used in the existing analysis.
-                for (j in position + 1 until minOf(position + 25, tempos.size)) {
-                    val incoming = tempos[j]
+                val minIntro = a.outroBpm * 0.96
+                val maxIntro = a.outroBpm * 1.04
+                var cursor = introBpms.binarySearch(minIntro).let { if (it >= 0) it else -it - 1 }
+                while (cursor > 0 && introBpms[cursor - 1] >= minIntro) cursor--
+                val candidates = ArrayList<Edge>()
+                while (cursor < tempos.size && introBpms[cursor] <= maxIntro) {
+                    val incoming = tempos[cursor++]
+                    if (incoming == outgoing) continue
                     val b = requireNotNull(tracks[incoming])
-                    if (Plan.canAlign(a.bpm, b.bpm, 4)) add(Edge(sequenceCost(a, b), outgoing, incoming))
-                    if (Plan.canAlign(b.bpm, a.bpm, 4)) add(Edge(sequenceCost(b, a), incoming, outgoing))
+                    if (Plan.canAlign(a.outroBpm, b.introBpm, 4)) {
+                        candidates += Edge(sequenceCost(a, b), outgoing, incoming)
+                    }
+                }
+                if (candidates.size <= 25) {
+                    addAll(candidates)
+                } else {
+                    candidates.sortWith(compareBy(Edge::cost, Edge::to))
+                    addAll(candidates.subList(0, 25))
                 }
             }
         }
@@ -221,7 +238,7 @@ internal object DspPlanning {
         val weakLinks = ordered.zipWithNext().count { (from, to) ->
             val a = tracks[from]
             val b = tracks[to]
-            a == null || b == null || !a.reliable || !b.reliable || !Plan.canAlign(a.bpm, b.bpm, 4)
+            a == null || b == null || !a.reliable || !b.reliable || !Plan.canAlign(a.outroBpm, b.introBpm, 4)
         }
         return PlaylistSequenceResult(matched, ordered, tracks.count { it != null }, weakLinks)
     }
@@ -383,11 +400,18 @@ internal object DspPlanning {
             val index = (start / 2.0).toInt()
             return if (index in track.lufs2s.indices) mean(track.lufs2s, index, index + 4) - track.lufs else 0.0
         }
+        val introBpm = track.introBpm ?: track.bpm
+        val outroBpm = track.outroBpm ?: track.bpm
+        val introCamelot = track.introKey?.camelot ?: track.camelot
+        val outroCamelot = track.outroKey?.camelot ?: track.camelot
+        val reliable = introBpm in 30.0..300.0 && outroBpm in 30.0..300.0 &&
+            track.bpmConfidence >= 0.35 && track.downbeats.isNotEmpty()
         return SequenceTrack(
-            track.bpm, track.bpm in 30.0..300.0 && track.bpmConfidence >= 0.35 && track.downbeats.isNotEmpty(),
-            track.camelot, level(introStart), level(outroStart),
+            track.bpm, reliable, track.camelot, level(introStart), level(outroStart),
             mean(track.lowRatio1s, introStart.toInt(), introStart.toInt() + 8),
-            mean(track.lowRatio1s, outroStart.toInt(), outroStart.toInt() + 8)
+            mean(track.lowRatio1s, outroStart.toInt(), outroStart.toInt() + 8),
+            introBpm = introBpm, outroBpm = outroBpm,
+            introCamelot = introCamelot, outroCamelot = outroCamelot
         )
     }
 
@@ -401,10 +425,10 @@ internal object DspPlanning {
             return if (delta == 0 || first.last() == second.last() && (delta == 1 || delta == 11)) 0.15 else 1.0
         }
 
-        val tempo = minOf(1.0, abs(ln(b.bpm / a.bpm)) / 0.12)
+        val tempo = minOf(1.0, abs(ln(b.introBpm / a.outroBpm)) / 0.12)
         val level = minOf(1.0, abs(a.outroDb - b.introDb) / 12.0)
         val bass = minOf(1.0, minOf(a.outroBass, b.introBass) / 0.45)
-        return 0.58 * tempo + 0.24 * keyCost(a.camelot, b.camelot) + 0.12 * level + 0.06 * bass
+        return 0.58 * tempo + 0.24 * keyCost(a.outroCamelot, b.introCamelot) + 0.12 * level + 0.06 * bass
     }
 
     private fun sample(values: DoubleArray, seconds: Double, step: Double): Double {

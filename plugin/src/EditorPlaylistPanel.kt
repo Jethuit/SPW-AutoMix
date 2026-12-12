@@ -64,16 +64,8 @@ private fun resolveSavedPairs(library: List<MediaItem>, keys: Set<String>): List
     val tracksById = library.associateBy { it.id }
     val incomingByOutgoingId = HashMap<String, MutableList<MediaItem>>()
     for (key in keys) {
-        val separator = key.indexOf(':')
-        if (separator <= 0) continue
-        val lengthText = key.substring(0, separator)
-        val outgoingLength = lengthText.toIntOrNull() ?: continue
-        val outgoingStart = separator + 1
-        if (outgoingLength !in 0..(key.length - outgoingStart) || outgoingLength.toString() != lengthText) continue
-
-        val incomingStart = outgoingStart + outgoingLength
-        val incoming = tracksById[key.substring(incomingStart)] ?: continue
-        val outgoingId = key.substring(outgoingStart, incomingStart)
+        val (outgoingId, incomingId) = splitPairKey(key) ?: continue
+        val incoming = tracksById[incomingId] ?: continue
         incomingByOutgoingId.getOrPut(outgoingId) { mutableListOf() }.add(incoming)
     }
 
@@ -89,7 +81,7 @@ private fun resolveSavedPairs(library: List<MediaItem>, keys: Set<String>): List
 @Composable
 internal fun EditorLibraryState.PlaylistPanel(
     modifier: Modifier, removeCurrentPair: (() -> Unit)?, host: HostPlayback?,
-    savedPlans: Map<String, Plan>, playlistScroll: LazyListState, locateButton: HostLocateButton?
+    savedPlans: Map<String, Plan>, allKeys: Set<String>, playlistScroll: LazyListState, locateButton: HostLocateButton?
 ) {
     val skin = LocalSkin.current
     val pair = displayedPair
@@ -101,6 +93,18 @@ internal fun EditorLibraryState.PlaylistPanel(
     val libraryTracks = library
     val savedPairs by remember(savedPlans, libraryTracks) {
         lazy(LazyThreadSafetyMode.NONE) { resolveSavedPairs(libraryTracks, savedPlans.keys) }
+    }
+    val canShowLostPairs = savedPairLibraryReady
+    val lostPairs by remember(savedPlans, allKeys, libraryTracks, canShowLostPairs) {
+        lazy(LazyThreadSafetyMode.NONE) {
+            if (!canShowLostPairs) return@lazy emptyList()
+            val visible = savedPairs.mapTo(HashSet()) { (a, b) -> pairKey(a.id, b.id) }
+            allKeys.filter { it !in visible }
+        }
+    }
+
+    val candidateIndex by remember(libraryTracks) {
+        lazy(LazyThreadSafetyMode.NONE) { SavedPairLibrary(libraryTracks) }
     }
 
     fun resolveHighlightedPair(
@@ -282,7 +286,9 @@ internal fun EditorLibraryState.PlaylistPanel(
                     val t1 = track
                     val t2 = tracks[nextIdx]
                     val transitionKey = pairKey(t1.id, t2.id)
-                    val savedPlan = savedPlans[transitionKey]
+                    val savedPlan = savedPlans[transitionKey]?.takeIf {
+                        savedTracks(transitionKey)?.matchesPaths(t1.path, t2.path) == true
+                    }
                     val unsaved = hasUnsavedDraft(transitionKey, savedPlan)
                     val isEditing = idx == highlightIdxA && nextIdx == highlightIdxB
                     val emphasized = isEditing || savedPlan != null || unsaved
@@ -403,7 +409,8 @@ internal fun EditorLibraryState.PlaylistPanel(
             val savedCount = adjacentSaved + wrapSaved
             if (savedCount == 0) posText else "$posText · 已自定义 $savedCount 处"
         }
-        "saved" -> "${savedPairs.size} 组已保存过渡"
+        "saved" -> if (lostPairs.isEmpty()) "${savedPairs.size} 组已保存过渡"
+            else "${savedPairs.size} 组已保存 · ${lostPairs.size} 组待关联"
         else -> null
     }
 
@@ -592,7 +599,7 @@ internal fun EditorLibraryState.PlaylistPanel(
                     }
                 }
                 "saved" -> {
-                    if (savedPairs.isEmpty()) {
+                    if (savedPairs.isEmpty() && lostPairs.isEmpty()) {
                         item("saved-empty") { Label("暂无已保存的曲对过渡", small = true) }
                     } else {
                         items(savedPairs.size, key = { index ->
@@ -643,11 +650,62 @@ internal fun EditorLibraryState.PlaylistPanel(
                                         })
                                         if (canRemove) add(MenuCommand("删除") {
                                             if (isSel && removeCurrentPair != null) removeCurrentPair()
-                                            else removeSavedPair(sA, sB)
+                                            else removeSavedPair(key)
                                         })
                                     }
                                 )
                             }
+                        }
+                    }
+                    items(lostPairs.size, key = { index -> "lost:" + lostPairs[index] }) { index ->
+                        val key = lostPairs[index]
+                        val ids = splitPairKey(key)
+                        val refs = savedTracks(key)
+                        val outgoing = remember(key, refs, libraryTracks) {
+                            ids?.let { candidateIndex.candidates(it.first, refs?.outgoing) }.orEmpty()
+                        }
+                        val incoming = remember(key, refs, libraryTracks) {
+                            ids?.let { candidateIndex.candidates(it.second, refs?.incoming) }.orEmpty()
+                        }
+                        var first by remember(outgoing) { mutableStateOf(0) }
+                        var second by remember(incoming) { mutableStateOf(0) }
+                        val from = outgoing.getOrNull(first)
+                        val to = incoming.getOrNull(second)
+                        var confirming by remember(key, from, to) { mutableStateOf(false) }
+                        Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Label(savedPairLabel(key), small = true)
+                            if (from == null || to == null) {
+                                Label("曲目未找到，原方案已保留", small = true)
+                            } else {
+                                Label("候选 A · ${from.path}", small = true)
+                                Label("候选 B · ${to.path}", small = true)
+                                if (outgoing.size > 1 || incoming.size > 1) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (outgoing.size > 1) Chip("切换 A ${first + 1}/${outgoing.size}", compact = true) {
+                                            first = (first + 1) % outgoing.size
+                                        }
+                                        if (incoming.size > 1) Chip("切换 B ${second + 1}/${incoming.size}", compact = true) {
+                                            second = (second + 1) % incoming.size
+                                        }
+                                    }
+                                }
+                                val target = pairKey(from.id, to.id)
+                                when {
+                                    target != key && target in allKeys -> Label("候选曲对已有方案", small = true)
+                                    from.id == to.id && ids?.first != ids?.second -> Label("请为两首歌选择不同音源", small = true)
+                                    confirming -> {
+                                        Label("确认将原方案关联到以上曲目？", small = true)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Chip("取消", compact = true) { confirming = false }
+                                            Chip("确认关联", compact = true, enabled = key !in writingPlans && target !in writingPlans) {
+                                                confirmPair(key, from, to)
+                                            }
+                                        }
+                                    }
+                                    else -> Chip("关联候选曲目", compact = true) { confirming = true }
+                                }
+                            }
+                            if (!confirming) Chip("删除", compact = true, enabled = key !in writingPlans) { removeSavedPair(key) }
                         }
                     }
                 }

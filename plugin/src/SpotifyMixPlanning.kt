@@ -269,7 +269,8 @@ internal object SpotifyMixPlanning {
             val i = from.start + offset * ratio.strideA
             val j = to.start + offset * ratio.strideB
             val voice = x.value(i, DspMixFeatures.VOICE) + y.value(j, DspMixFeatures.VOICE)
-            val novelty = x.boundaries[i] + y.boundaries[j]
+            val novelty = 0.55 * (x.boundaries[i] + y.boundaries[j]) +
+                0.45 * (x.phraseBoundaries[i] + y.phraseBoundaries[j])
             val phase = (x.times[i] - from.time) / duration
             val levelGap = if (out.levels.detailed && into.levels.detailed)
                 abs(out.levels.level(x.times[i]) - into.levels.level(y.times[j])).coerceAtMost(18.0) / 18 else 0.0
@@ -290,11 +291,15 @@ internal object SpotifyMixPlanning {
         val avgBassChange = if (count > 1) bassChange / (count - 1) else 0.0
         val tail = ((x.audibleEnd - x.times[from.end]) / 60).coerceIn(0.0, 1.0)
         val head = ((to.time - y.audibleStart) / 60).coerceIn(0.0, 1.0)
+        val startPhrase = 0.35 * x.phraseBoundaries[from.start] + 0.65 * y.phraseBoundaries[to.start]
+        val endPhrase = 0.45 * x.phraseBoundaries[from.end] + 0.55 * y.phraseBoundaries[to.end]
+        val phraseAlignment = (0.45 * startPhrase + 0.55 * endPhrase).coerceIn(0.0, 1.0)
+        val dropAlignment = (0.35 * x.drops[from.end] + 0.65 * y.drops[to.end]).coerceIn(0.0, 1.0)
         val costs = doubleArrayOf(
             sqrt(timbre / (2 * power)), sqrt(chroma / (2 * power)), quiet / count,
             0.65 * vocals / count + 0.35 * vocalOverlap / power,
-            1.0 - (x.drops[from.end] + y.drops[to.end]) / 2.0,
-            1.0 - (x.boundaries[from.end] + y.boundaries[to.end]) / 2.0,
+            1.0 - dropAlignment,
+            1.0 - phraseAlignment,
             drift / driftLimit, (tail + head) / 2
         )
         // The paper's matrix remains the primary objective. Check loudness under the intended fade
@@ -323,7 +328,13 @@ internal object SpotifyMixPlanning {
         )
     }
 
-    data class EdgeProfile(val bpm: Double, val key: String?, val timbre: DoubleArray?, val energy: Double)
+    data class EdgeProfile(
+        val bpm: Double,
+        val key: String?,
+        val timbre: DoubleArray?,
+        val energy: Double,
+        val voice: Double = 0.0
+    )
 
     data class Track(val index: Int, val reliable: Boolean, val intro: EdgeProfile, val outro: EdgeProfile) :
         PlaylistTrackSummary
@@ -335,8 +346,9 @@ internal object SpotifyMixPlanning {
         val span = ((end - start) * 0.25).coerceIn(3.0, 24.0)
         fun edge(from: Double, to: Double, bpm: Double?, key: DspTonality.Key?): EdgeProfile {
             val energy = (0..8).sumOf { MixLoudness.power(levels.level(from + (to - from) * it / 8)) } / 9
+            val voice = features?.featureMean(DspMixFeatures.VOICE, from, to) ?: 0.0
             return EdgeProfile(bpm ?: profile.bpm, key?.camelot ?: profile.camelot,
-                features?.timbreMean(from, to), MixLoudness.decibels(energy))
+                features?.timbreMean(from, to), MixLoudness.decibels(energy), voice)
         }
         val intro = edge(start, minOf(start + span, end), profile.introBpm, profile.introKey)
         val outro = edge(maxOf(start, end - span), end, profile.outroBpm, profile.outroKey)
@@ -410,7 +422,7 @@ internal object SpotifyMixPlanning {
     }
 
     private fun strong(a: Track, b: Track): Boolean =
-        a.reliable && b.reliable && Plan.canAlign(a.outro.bpm, b.intro.bpm, 2) &&
+        a.reliable && b.reliable && Plan.canAlignBeatMatch(a.outro.bpm, b.intro.bpm, 2) &&
             keyDistance(a.outro.key, b.intro.key) <= 0.6
 
     private fun edgeCost(a: Track, b: Track): Double {
@@ -427,7 +439,11 @@ internal object SpotifyMixPlanning {
             x.indices.sumOf { (x[it] - y[it]) * (x[it] - y[it]) } * 0.5
         } else 0.12
         val energy = (abs(from.energy - to.energy) / 18.0).coerceAtMost(1.0)
-        return sqrt(0.50 * tempo * tempo + 0.30 * key * key + 0.10 * timbre + 0.10 * energy * energy)
+        val vocalClash = from.voice * to.voice
+        return sqrt(
+            0.50 * tempo * tempo + 0.30 * key * key + 0.10 * timbre +
+                0.10 * energy * energy + 0.08 * vocalClash * vocalClash
+        )
     }
 
     private fun keyDistance(a: String?, b: String?): Double {

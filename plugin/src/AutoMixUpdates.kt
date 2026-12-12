@@ -74,15 +74,17 @@ internal class AutoMixUpdates(
     @Synchronized private fun initialize() {
         if (state.value.ready) return
         val loaded = runCatching {
-            lastAttempt = settings.get("lastAttempt", "0").toLongOrNull() ?: 0L
-            retryNotBefore = settings.get("retryNotBefore", "0").toLongOrNull() ?: 0L
-            lastRelease = settings.get("lastRelease", "").takeIf(String::isNotEmpty)
-            lastSeenVersion = settings.get("lastSeenVersion", "")
-            val checkedAt = settings.get("checkedAt", "0").toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-            val result = lastRelease?.let { AutoMixReleaseUpdate.compareTag(version, it) }
-                ?.takeUnless { it is AutoMixReleaseCheck.Failed }
-                ?: AutoMixReleaseCheck.NoRelease.takeIf { checkedAt > 0L }
-            AutoMixUpdateNotice(enabled = settings.get("enabled", true), ready = true, checkedAt = checkedAt, result = result)
+            synchronized(settings) {
+                lastAttempt = settings.get("updates.lastAttempt", "0").toLongOrNull() ?: 0L
+                retryNotBefore = settings.get("updates.retryNotBefore", "0").toLongOrNull() ?: 0L
+                lastRelease = settings.get("updates.lastRelease", "").takeIf(String::isNotEmpty)
+                lastSeenVersion = settings.get("updates.lastSeenVersion", "")
+                val checkedAt = settings.get("updates.checkedAt", "0").toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                val result = lastRelease?.let { AutoMixReleaseUpdate.compareTag(version, it) }
+                    ?.takeUnless { it is AutoMixReleaseCheck.Failed }
+                    ?: AutoMixReleaseCheck.NoRelease.takeIf { checkedAt > 0L }
+                AutoMixUpdateNotice(enabled = settings.get("updates.enabled", true), ready = true, checkedAt = checkedAt, result = result)
+            }
         }.getOrElse { AutoMixUpdateNotice(enabled = false, ready = true, preferenceError = true) }
         state.value = loaded
     }
@@ -139,13 +141,22 @@ internal class AutoMixUpdates(
     }
 
     private fun persist(enabled: Boolean): Boolean = runCatching {
-        settings.set("enabled", enabled)
-        settings.set("lastAttempt", lastAttempt.toString())
-        settings.set("retryNotBefore", retryNotBefore.toString())
-        settings.set("checkedAt", state.value.checkedAt.toString())
-        settings.set("lastRelease", lastRelease.orEmpty())
-        settings.set("lastSeenVersion", lastSeenVersion)
-        settings.save()
+        synchronized(settings) {
+            try {
+                settings.set("updates.enabled", enabled)
+                settings.set("updates.lastAttempt", lastAttempt.toString())
+                settings.set("updates.retryNotBefore", retryNotBefore.toString())
+                settings.set("updates.checkedAt", state.value.checkedAt.toString())
+                settings.set("updates.lastRelease", lastRelease.orEmpty())
+                settings.set("updates.lastSeenVersion", lastSeenVersion)
+                kotlin.check(settings.save())
+                true
+            } catch (failure: Exception) {
+                // Avoid flushing an unsuccessful update change on the next unrelated preference save.
+                settings.reload()
+                throw failure
+            }
+        }
     }.getOrDefault(false)
 
     private companion object {

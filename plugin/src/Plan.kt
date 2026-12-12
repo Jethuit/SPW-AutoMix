@@ -535,6 +535,21 @@ internal data class Plan(
         fun canAlign(bpmA: Double, bpmB: Double, bars: Int): Boolean =
             bars * 2.0 * abs(bpmB - bpmA) / bpmA <= 0.25
 
+        // Includes 1:1 and G-algorithm's 1:2 / 2:1 half-double beat ratios within its 0.35-beat drift bound.
+        fun canAlignBeatMatch(bpmA: Double, bpmB: Double, bars: Int): Boolean {
+            if (bpmA <= 0.0 || bpmB <= 0.0 || bars <= 0) return false
+            val ratio = bpmB / bpmA
+            val (strideA, strideB) = when {
+                ratio in 1.75..2.25 -> 1 to 2
+                ratio in 0.44..0.57 -> 2 to 1
+                else -> 1 to 1
+            }
+            val spanA = 4.0 * bars * 60.0 / bpmA
+            val spanB = (4.0 * bars * strideB / strideA) * 60.0 / bpmB
+            val shorterBeat = 60.0 / maxOf(bpmA, bpmB)
+            return abs(spanB - spanA) * 0.5 <= 0.35 * shorterBeat + 1e-6
+        }
+
         val filters = linkedMapOf(
             "none" to "无滤波",
             "low-out" to "低通滤波切出",

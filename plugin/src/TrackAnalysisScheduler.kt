@@ -64,7 +64,9 @@ internal class TrackAnalysisScheduler<K, V> : AutoCloseable {
         val flight = flights.getOrPut(key) { Flight(key, AnalysisPriority.Background, analyze).also(pending::add) }
         if (flight.abandoned) {
             // The runner removes this flight before completing its result.
-            return@synchronized flight.result.exceptionallyCompose { offerIdle(key, analyze) }
+            return@synchronized flight.result.exceptionallyCompose { failure ->
+                if (flight.abandoned) offerIdle(key, analyze) else CompletableFuture.failedFuture(failure)
+            }
         }
         flight.idleWork = true
         monitor.notifyAll()
@@ -102,16 +104,20 @@ internal class TrackAnalysisScheduler<K, V> : AutoCloseable {
         }
     }
 
-    override fun close() {
-        synchronized(monitor) {
-            closed = true
-            for (flight in flights.values) {
-                flight.result.completeExceptionally(InterruptedException("插件已停用"))
-                flight.runner?.interrupt()
-            }
-            flights.clear()
-            pending.clear()
-            monitor.notifyAll()
+    fun cancelAll() = synchronized(monitor) {
+        val cancelled = flights.values.toList()
+        flights.clear()
+        pending.clear()
+        for (flight in cancelled) {
+            flight.abandoned = false
+            flight.runner?.interrupt()
+            flight.result.completeExceptionally(InterruptedException(if (closed) "插件已停用" else "正在清空分析缓存"))
         }
+        monitor.notifyAll()
+    }
+
+    override fun close() = synchronized(monitor) {
+        closed = true
+        cancelAll()
     }
 }

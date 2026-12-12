@@ -65,12 +65,13 @@ internal fun PairWorkspace(
     val history = remember(plugin.uiCache, planKey) {
         plugin.uiCache.editHistories[planKey] ?: TransitionEditHistory()
     }
-    val snapshotKey = PairSnapshotKey(planKey, a.path, b.path, algorithm, analysisAlgorithm)
-    val cachedPair = remember(plugin.uiCache, snapshotKey) { plugin.uiCache.pairCache[snapshotKey] }
+    val cache = plugin.uiCache
+    val snapshotKey = PairSnapshotKey(planKey, a.path, b.path, algorithm, analysisAlgorithm, cache.analysisRevision)
+    val cachedPair = remember(plugin.uiCache, snapshotKey) { cache.pairCache[snapshotKey] }
     var analyzing by remember(snapshotKey) { mutableStateOf(cachedPair == null) }
     var rendering by remember { mutableStateOf(false) }
-    var waveA by remember(planKey) { mutableStateOf(cachedPair?.waveA) }
-    var waveB by remember(planKey) { mutableStateOf(cachedPair?.waveB) }
+    var waveA by remember(snapshotKey) { mutableStateOf(cachedPair?.waveA) }
+    var waveB by remember(snapshotKey) { mutableStateOf(cachedPair?.waveB) }
     var autoPlan by remember(snapshotKey) { mutableStateOf(cachedPair?.autoPlan) }
     var reasons by remember(snapshotKey) { mutableStateOf(cachedPair?.reasons.orEmpty()) }
     var openParam by remember { mutableStateOf<TransitionParameter?>(null) }
@@ -103,8 +104,12 @@ internal fun PairWorkspace(
         openParam = parameter
     }
 
+    fun currentSavedPlan() = plugin.activePlans.value[planKey]?.takeIf {
+        plugin.savedTracks(planKey)?.matchesPaths(a.path, b.path) == true
+    }
+
     fun currentEdit(): TransitionEdit {
-        val plan = plugin.drafts[planKey] ?: plugin.plans.value[planKey] ?: autoPlan
+        val plan = plugin.drafts[planKey] ?: currentSavedPlan() ?: autoPlan
         return TransitionEdit(plan, history.selection)
     }
 
@@ -154,7 +159,8 @@ internal fun PairWorkspace(
             val nextWaveB = data.b.displayWave(outgoing = false)
             val snapshot = PairAnalysisSnapshot(nextWaveA, nextWaveB, data.recommendation.plan, data.recommendation.reasons)
             if (!canCommitState) snapshotFlow { canCommitState }.first { it }
-            plugin.uiCache.pairCache[snapshotKey] = snapshot
+            if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
+            cache.pairCache[snapshotKey] = snapshot
             waveA = nextWaveA
             waveB = nextWaveB
             autoPlan = snapshot.autoPlan
@@ -164,14 +170,22 @@ internal fun PairWorkspace(
             analyzing = false
             if (data.hasPendingBeats) {
                 val (completeA, completeB) = data.completedTracks()
+                if (completeA === data.a && completeB === data.b) return@LaunchedEffect
+                if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
+                val completed = plugin.worker.analyzePair(a.path, b.path, algorithm)
+                val updated = completed.recommendation
                 if (!canCommitState) snapshotFlow { canCommitState }.first { it }
-                val completedWaveA = completeA.displayWave(outgoing = true)
-                val completedWaveB = completeB.displayWave(outgoing = false)
+                if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
+                val completedWaveA = completed.a.displayWave(outgoing = true)
+                val completedWaveB = completed.b.displayWave(outgoing = false)
                 waveA = completedWaveA
                 waveB = completedWaveB
-                onTrackAnalyzed(a.path, TrackAnalysisMetadata(completeA.profile))
-                onTrackAnalyzed(b.path, TrackAnalysisMetadata(completeB.profile))
-                plugin.uiCache.pairCache[snapshotKey] = snapshot.copy(waveA = completedWaveA, waveB = completedWaveB)
+                onTrackAnalyzed(a.path, TrackAnalysisMetadata(completed.a.profile))
+                onTrackAnalyzed(b.path, TrackAnalysisMetadata(completed.b.profile))
+                // Update the automatic baseline only. A manual draft or saved transition still takes priority.
+                autoPlan = updated.plan
+                reasons = updated.reasons
+                cache.pairCache[snapshotKey] = PairAnalysisSnapshot(completedWaveA, completedWaveB, updated.plan, updated.reasons)
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -215,7 +229,7 @@ internal fun PairWorkspace(
     val isCustom = editingCustom || (!isAutoSelected && activePresetId == null)
 
     fun updateDraft(next: Plan?, saving: Boolean = false) {
-        val baseline = plugin.plans.value[planKey] ?: autoPlan.takeIf {
+        val baseline = currentSavedPlan() ?: autoPlan.takeIf {
             plugin.algorithm.value == algorithm && plugin.analysisAlgorithm.value == analysisAlgorithm
         }
         val draft = transitionDraft(next, baseline, saving)
@@ -312,7 +326,7 @@ internal fun PairWorkspace(
                 writingPlans[planKey] = PlanWrite.Save
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
-                        withContext(Dispatchers.IO) { plugin.save(a.id, b.id, p) }
+                        withContext(Dispatchers.IO) { plugin.save(a, b, p) }
                         editError = null
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
@@ -362,7 +376,7 @@ internal fun PairWorkspace(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val beforeDelete = currentEdit()
-                withContext(Dispatchers.IO) { plugin.remove(a.id, b.id) }
+                withContext(Dispatchers.IO) { plugin.remove(planKey) }
                 val remainingDraft = plugin.drafts[planKey]?.takeUnless { it == saved }
                 if (remainingDraft != null && remainingDraft != autoPlan) {
                     applyPlan(remainingDraft)
@@ -447,7 +461,14 @@ internal fun PairWorkspace(
                             onCommitWaveColor = { band, rgb ->
                                 val next = plugin.waveformColors.value.withBand(skin.isDark, band, rgb)
                                 plugin.previewWaveformColors(next)
-                                scope.launch(Dispatchers.IO) { plugin.persistWaveformColors() }
+                                scope.launch {
+                                    try {
+                                        withContext(Dispatchers.IO) { plugin.persistWaveformColors(next) }
+                                    } catch (failure: Exception) {
+                                        if (failure is CancellationException) throw failure
+                                        WorkshopApi.ui.toast("波形配色保存失败，已恢复上次配色", WorkshopApi.Ui.ToastType.Error)
+                                    }
+                                }
                             },
                             editActions = editActions
                         )

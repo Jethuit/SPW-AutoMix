@@ -1,6 +1,7 @@
 """Assemble the pinned Windows x64 Beat This! small0 ONNX worker for AutoMix."""
 
 import hashlib
+from io import BytesIO
 import os
 from pathlib import Path
 import shutil
@@ -128,12 +129,14 @@ Upstream: https://github.com/CPJKU/beat_this
 Verified ONNX with FP16 weight storage: {BEAT_MODEL_SHA256}
 License: licenses/beat-this/LICENSE
 """
-    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:
+    # The ZIP digest identifies the installed runtime, so every entry needs stable metadata.
+    with zipfile.ZipFile(output, "w") as bundle:
         with beat_worker.open("rb") as binary:
             write_entry(bundle, "automix-beat.exe", binary)
         with beat_model.open("rb") as model_file:
             write_entry(bundle, BEAT_MODEL_NAME, model_file)
         if BEAT_LICENSE_FILE.is_file():
-            bundle.write(BEAT_LICENSE_FILE, "licenses/beat-this/LICENSE")
-        bundle.writestr("licenses/THIRD_PARTY.txt", notice)
+            with BEAT_LICENSE_FILE.open("rb") as license_file:
+                write_entry(bundle, "licenses/beat-this/LICENSE", license_file)
+        write_entry(bundle, "licenses/THIRD_PARTY.txt", BytesIO(notice.encode("utf-8")))
     return sha256(output)

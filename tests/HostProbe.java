@@ -683,7 +683,7 @@ class HostProbe {
 
         var recommendedPlan = new Plan(147., 2., 100., 100., 4, "overlap", true, .5,
             "low-out", TransitionEffect.None, "bass-swap", true, false);
-        var recommendation = new PreparedAutoMix("1:AB", recommendedPlan, MixAlgorithm.Spotify, AnalysisAlgorithm.Legacy);
+        var recommendation = new PreparedAutoMix("1:AB", recommendedPlan, MixAlgorithm.Spotify, AnalysisAlgorithm.Legacy, 0);
         call.args[1] = track("B");
         call.result = arranged(baseline);
         var applied = bridge.apply(call, Map.of(), recommendation);
@@ -719,7 +719,7 @@ class HostProbe {
             throw new AssertionError("Automatic playback replaced an explicit host override");
 
         call.result = arranged(baseline);
-        bridge.apply(call, Map.of(), new PreparedAutoMix("1:AC", recommendedPlan, MixAlgorithm.Spotify, AnalysisAlgorithm.Legacy));
+        bridge.apply(call, Map.of(), new PreparedAutoMix("1:AC", recommendedPlan, MixAlgorithm.Spotify, AnalysisAlgorithm.Legacy, 0));
         if (targets.getCueA().get(transitionFrom(call.result)).equals(147000L))
             throw new AssertionError("A recommendation was applied to a different pair");
         call.result = arranged(nativeMatched);

@@ -1,6 +1,6 @@
 package automix
 
-import kotlinx.serialization.json.*
+import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -17,21 +17,25 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
-import kotlin.math.ceil
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 internal data class DspTrack(val profile: DspProfile, val waveform: DspWaveform)
 
 internal class DspTrackCache(
-    private val directory: Path,
+    cache: Path,
     private val beatModel: (AnalysisPriority) -> BeatModelWorker? = { null },
     private val analysisMode: () -> AnalysisAlgorithm = { AnalysisAlgorithm.Legacy },
+    legacyCache: Path? = null,
     private val decode: (String) -> FloatArray = { DspPcm.read(it, DspLogMel.SAMPLE_RATE, 1) }
 ) : AutoCloseable {
     private data class CacheKey(
         val source: Source, val mode: AnalysisAlgorithm, val coverage: BeatCoverage = BeatCoverage.Full
-    ) {
-        val slot get() = "${mode.name}.v2.${coverage.name}"
-    }
+    )
+
+    private val legacy = LegacyAnalysisArchive(legacyCache ?: cache, cache.resolve("legacy.sqlite3"))
+    private val cacheLock = ReentrantReadWriteLock(true)
 
     data class Source(val path: Path, val size: Long, val modifiedNanos: Long) {
         fun key(version: String): String {
@@ -48,13 +52,14 @@ internal class DspTrackCache(
         }
     }
 
-    private val database = TrackAnalysisDatabase(directory.resolve("tracks.sqlite3"))
-    private val hasLegacyProfiles by lazy {
-        Files.isDirectory(directory) && Files.newDirectoryStream(directory, "*.json").use { it.iterator().hasNext() }
-    }
+    val databaseName = if (legacyCache == null) "tracks.sqlite3" else "analysis.sqlite3"
+    private val database = TrackAnalysisDatabase(
+        cache.resolve(databaseName),
+        legacyCache?.resolve("tracks.sqlite3"), ::validLegacy
+    )
     private val scheduler = TrackAnalysisScheduler<CacheKey, DspTrackAnalysis>()
-    private val recent = object : LinkedHashMap<CacheKey, DspTrackAnalysis>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, DspTrackAnalysis>) = size > 12
+    private val recent = object : LinkedHashMap<CacheKey, DspTrackAnalysis>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<CacheKey, DspTrackAnalysis>) = size > RECENT_CACHE_LIMIT
     }
 
     private val preparing = ConcurrentHashMap<Source, FutureTask<DspAnalysis.Prepared>>()
@@ -77,66 +82,59 @@ internal class DspTrackCache(
         null
     }
 
-    private fun key(path: String, coverage: BeatCoverage): CacheKey {
-        val mode = analysisMode()
-        return CacheKey(source(path), mode, if (mode == AnalysisAlgorithm.Ai) coverage else BeatCoverage.Full)
-    }
+    private fun key(path: String, coverage: BeatCoverage, mode: AnalysisAlgorithm): CacheKey =
+        CacheKey(source(path), mode, if (mode == AnalysisAlgorithm.Ai) coverage else BeatCoverage.Full)
 
     fun profile(
-        path: String, priority: AnalysisPriority = AnalysisPriority.Editor, coverage: BeatCoverage = BeatCoverage.Full
+        path: String, priority: AnalysisPriority = AnalysisPriority.Editor, coverage: BeatCoverage = BeatCoverage.Full,
+        mode: AnalysisAlgorithm = analysisMode()
     ): DspProfile {
-        val key = key(path, coverage)
+        val key = key(path, coverage, mode)
         return try {
-            full(key, priority).profile
+            full(key, priority, needMix = false).profile
         } catch (failure: IOException) {
             if (failure is AudioRuntimeException) throw failure
-            cachedProfile(key) ?: throw failure
+            cachedProfile(path, mode) ?: throw failure
         }
     }
 
-    fun cachedProfile(path: String): DspProfile? =
-        sourceOrNull(path)?.let { cachedProfile(CacheKey(it, analysisMode())) }
-
-    private fun cachedProfile(key: CacheKey): DspProfile? {
-        val root = key.copy(coverage = BeatCoverage.Full)
-        return synchronized(recent) { recent[root]?.profile ?: recent[key]?.profile }
-            ?: parseProfile(database.profile(root.source, root.slot))
-            ?: parseProfile(database.profile(key.source, key.mode.name))
-            ?: legacyProfile(key)
+    fun cachedProfile(path: String, mode: AnalysisAlgorithm = analysisMode()): DspProfile? {
+        val key = CacheKey(sourceOrNull(path) ?: return null, mode)
+        return readCached(key, needMix = false)?.profile ?: legacyProfile(key)
     }
 
     fun mix(
-        path: String, priority: AnalysisPriority = AnalysisPriority.Editor, coverage: BeatCoverage = BeatCoverage.Full
+        path: String, priority: AnalysisPriority = AnalysisPriority.Editor, coverage: BeatCoverage = BeatCoverage.Full,
+        mode: AnalysisAlgorithm = analysisMode()
     ): Pair<DspProfile, DspMixFeatures> {
-        val result = full(key(path, coverage), priority)
-        return result.profile to result.mix
+        val result = full(key(path, coverage, mode), priority, needMix = true)
+        return result.profile to checkNotNull(result.mix)
     }
 
-    fun trackAndMix(path: String, coverage: BeatCoverage = BeatCoverage.Full): Pair<DspTrack, DspMixFeatures?> {
-        val key = key(path, coverage)
+    fun trackAndMix(
+        path: String, coverage: BeatCoverage = BeatCoverage.Full, needMix: Boolean = true,
+        mode: AnalysisAlgorithm = analysisMode()
+    ): Pair<DspTrack, DspMixFeatures?> {
+        val key = key(path, coverage, mode)
         try {
-            val result = full(key, AnalysisPriority.Editor)
+            val result = full(key, AnalysisPriority.Editor, needMix)
             return DspTrack(result.profile, result.waveform) to result.mix
         } catch (failure: IOException) {
             if (failure is AudioRuntimeException) throw failure
-            val profile = cachedProfile(key) ?: throw failure
-            val wave = database.entry(key.source, key.mode.name)?.waveform?.let(::decodeWaveform)
-                ?: legacyWaveform(key.source) ?: throw failure
-            return DspTrack(profile, wave) to cachedMix(key)?.second
+            val root = key.copy(coverage = BeatCoverage.Full)
+            val cached = readCached(root, needMix, allowOld = true) ?: readCached(key, needMix, allowOld = true)
+            if (cached != null) return DspTrack(cached.profile, cached.waveform) to cached.mix
+            val profile = legacyProfile(key) ?: throw failure
+            val wave = legacyWaveform(key.source) ?: throw failure
+            return DspTrack(profile, wave) to if (needMix) legacyMix(key, profile) else null
         }
     }
 
-    fun cachedMix(path: String): Pair<DspProfile, DspMixFeatures?>? =
-        sourceOrNull(path)?.let { cachedMix(CacheKey(it, analysisMode())) }
-
-    private fun cachedMix(key: CacheKey): Pair<DspProfile, DspMixFeatures?>? {
-        val root = key.copy(coverage = BeatCoverage.Full)
-        readCached(root)?.let { return it.profile to it.mix }
-        val stored = database.entry(key.source, key.mode.name)
-        val profile = parseProfile(stored?.profile) ?: legacyProfile(key) ?: return null
-        val features = stored?.mix?.let { readMix(it, profile, withLoudness = true) }
-            ?: legacyMix(key, profile, allowOld = true)
-        return profile to features
+    fun cachedMix(path: String, mode: AnalysisAlgorithm = analysisMode()): Pair<DspProfile, DspMixFeatures?>? {
+        val key = CacheKey(sourceOrNull(path) ?: return null, mode)
+        readCached(key, needMix = true, allowOld = true)?.let { return it.profile to it.mix }
+        val profile = legacyProfile(key) ?: return null
+        return profile to legacyMix(key, profile)
     }
 
     fun cachedTrackMetadata(paths: List<String>): Map<String, TrackAnalysisMetadata> {
@@ -147,18 +145,9 @@ internal class DspTrackCache(
         if (sources.isEmpty()) return emptyMap()
         val mode = analysisMode()
         return buildMap {
-            val scopes = if (mode == AnalysisAlgorithm.Ai) BeatCoverage.entries else listOf(BeatCoverage.Full)
-            for (scope in scopes) {
-                val remaining = sources.filter { (path, _) -> path !in this }
-                if (remaining.isNotEmpty()) {
-                    val slot = CacheKey(remaining.first().second, mode, scope).slot
-                    putAll(database.metadata(remaining, slot, includeBpm = scope == BeatCoverage.Full))
-                }
-            }
-            val remaining = sources.filter { (path, _) -> path !in this }
-            if (remaining.isNotEmpty()) putAll(database.metadata(remaining, mode.name))
-            if (hasLegacyProfiles) {
-                for ((path, source) in remaining) {
+            putAll(database.metadata(sources, mode))
+            if (!legacy.isEmpty()) {
+                for ((path, source) in sources) {
                     if (path in this) continue
                     val profile = legacyProfile(CacheKey(source, mode)) ?: continue
                     put(path, TrackAnalysisMetadata(profile))
@@ -167,55 +156,159 @@ internal class DspTrackCache(
         }
     }
 
-    fun finishInBackground(path: String, partial: DspProfile): CompletableFuture<DspTrackAnalysis>? {
-        val key = key(path, BeatCoverage.Full)
-        if (key.mode != AnalysisAlgorithm.Ai) return null
-        val edgeKey = key.copy(coverage = partial.beatCoverage)
-        if (synchronized(recent) { recent[edgeKey]?.profile } !== partial) return null
-        synchronized(recent) { recent[key] }?.let { return CompletableFuture.completedFuture(it) }
-        return scheduler.offerIdle(key) { lane -> analyze(key, lane) }
-    }
-
-    private fun full(key: CacheKey, priority: AnalysisPriority): DspTrackAnalysis {
-        return scheduler.await(key, priority) { lane -> analyze(key, lane) }
-    }
-
-    private fun analyze(key: CacheKey, lane: AnalysisPriority): DspTrackAnalysis {
-        val root = key.copy(coverage = BeatCoverage.Full)
-        readCached(root)?.let { return it }
-        if (key != root) readCached(key)?.let { return it }
-
-        val worker = if (key.mode == AnalysisAlgorithm.Ai) beatModel(lane) else null
-        val edges = if (worker != null && key.coverage == BeatCoverage.Full) {
-            listOf(BeatCoverage.Intro, BeatCoverage.Outro).mapNotNull { scope ->
-                val edge = root.copy(coverage = scope)
-                val profile = synchronized(recent) { recent[edge]?.profile }
-                    ?: parseProfile(database.profile(edge.source, edge.slot))
-                profile?.let { scope to it }
-            }.toMap()
-        } else emptyMap()
-        val result = DspAnalysis.analyze(prepare(key.source), worker, key.coverage, edges)
-        if (key.mode != AnalysisAlgorithm.Ai || result.profile.analyzer != "dsp") {
-            val destination = if (result.profile.beatCoverage == BeatCoverage.Full) root else key
-            val entry = TrackAnalysisDatabase.Entry(result.profile.json().toString(),
-                encodeWaveform(result.waveform), encodeMix(result.mix))
-            database.write(destination.source, destination.slot, result.profile, entry) {
-                checkDspInterrupted()
-                require(source(key.source.path.toString()) == key.source) { "分析期间音频文件已改变" }
-            }
-            synchronized(recent) { recent[destination] = result }
+    fun finishInBackground(
+        path: String, partial: DspProfile, needMix: Boolean
+    ): CompletableFuture<DspTrackAnalysis>? = cacheLock.read {
+        if (partial.analyzer != "beat-this-small0") return null
+        val root = CacheKey(source(path), AnalysisAlgorithm.Ai)
+        val edge = root.copy(coverage = partial.beatCoverage)
+        synchronized(recent) {
+            recent[root]?.let { return CompletableFuture.completedFuture(it) }
+            if (recent[edge]?.profile !== partial) return null
         }
-        return result
+        return scheduler.offerIdle(root) { lane -> analyze(root, lane, needMix) }
     }
 
-    private fun readCached(key: CacheKey): DspTrackAnalysis? {
-        synchronized(recent) { recent[key] }?.let { return it }
-        val stored = database.entry(key.source, key.slot) ?: return null
-        val profile = parseProfile(stored.profile) ?: return null
-        val wave = stored.waveform?.let(::decodeWaveform) ?: return null
-        val mix = stored.mix?.let { readMix(it, profile, withLoudness = true) } ?: return null
-        val result = DspTrackAnalysis(profile, wave, mix)
-        return synchronized(recent) { recent.getOrPut(key) { result } }
+    private fun full(key: CacheKey, priority: AnalysisPriority, needMix: Boolean): DspTrackAnalysis {
+        val first = scheduler.await(key, priority) { lane -> analyze(key, lane, needMix) }
+        // A G request can join a J flight. Only the missing descriptors need an additional pass.
+        if (needMix && first.mix == null) {
+            return scheduler.await(key, priority) { lane -> analyze(key, lane, needMix = true) }
+        }
+        return first
+    }
+
+    private fun analyze(key: CacheKey, lane: AnalysisPriority, needMix: Boolean): DspTrackAnalysis = cacheLock.read {
+        // A reset may interrupt a worker that was already waiting on the read lock.
+        checkDspInterrupted()
+        val root = key.copy(coverage = BeatCoverage.Full)
+        val cached = readCached(root, needMix) ?: if (key != root) readCached(key, needMix) else null
+        if (cached != null && (!needMix || cached.mix != null)) return cached
+        val input = prepare(key.source)
+        val result = if (cached != null) {
+            cached.copy(mix = DspMixAnalysis.extract(input.spectrum, cached.profile, input.transitionLoudness))
+        } else {
+            val worker = if (key.mode == AnalysisAlgorithm.Ai) beatModel(lane) else null
+            val edges = if (worker != null && key.coverage == BeatCoverage.Full) {
+                listOf(BeatCoverage.Intro, BeatCoverage.Outro).mapNotNull { scope ->
+                    readCached(root.copy(coverage = scope), needMix = false)?.let { scope to it.profile }
+                }.toMap()
+            } else emptyMap()
+            DspAnalysis.analyze(input, worker, key.coverage, edges, needMix)
+        }
+        if (key.mode == AnalysisAlgorithm.Ai && result.profile.analyzer == "dsp") return result
+        val destination = key.copy(coverage = result.profile.beatCoverage)
+        val entry = TrackAnalysisDatabase.Entry(result.profile,
+            AnalysisProfileCodec.encodeWaveform(result.waveform), result.mix?.let(::encodeMix))
+        checkDspInterrupted()
+        require(source(key.source.path.toString()) == key.source) { "分析期间音频文件已改变" }
+        if (!database.write(key.source, key.mode, destination.coverage, entry)) {
+            return readCached(root, needMix) ?: result
+        }
+        if (destination == root && validLegacy(entry, root.mode, BeatCoverage.Full)) {
+            try {
+                if (!removeCoveredLegacy(root, result.mix != null)) database.markCompleted(LEGACY_TASK, 0L)
+            } catch (failure: Exception) {
+                checkDspInterrupted()
+                System.err.println("AutoMix 历史缓存清理失败 · ${failure.message}")
+            }
+        }
+        synchronized(recent) {
+            if (destination == root) {
+                recent.remove(root.copy(coverage = BeatCoverage.Intro))
+                recent.remove(root.copy(coverage = BeatCoverage.Outro))
+            }
+            recent[destination] = result
+        }
+        result
+    }
+
+    private fun readCached(key: CacheKey, needMix: Boolean, allowOld: Boolean = false): DspTrackAnalysis? = cacheLock.read {
+        val current = synchronized(recent) { recent[key] }
+        if (current != null && (!needMix || current.mix != null)) return current
+        val entry = database.entry(key.source, key.mode, key.coverage, needMix) ?: return current
+        val profile = current?.profile ?: entry.profile
+        val wave = current?.waveform ?: AnalysisProfileCodec.decodeWaveform(entry.waveform) ?: return null
+        if (profile.beatCoverage != key.coverage) return null
+        val old = entry.mixVersion == 2
+        val features = when {
+            entry.mix == null -> null
+            entry.mixVersion == TrackAnalysisDatabase.MIX_VERSION -> readMix(entry.mix, profile, withLoudness = true)
+            old && allowOld -> readMix(entry.mix, profile, withLoudness = true, oldFormat = true)
+            else -> null
+        }
+        val result = DspTrackAnalysis(profile, wave, features)
+        if (old && features != null) return result
+        return synchronized(recent) {
+            val existing = recent[key]
+            if (existing != null && (existing.mix != null || features == null)) existing
+            else result.also { recent[key] = it }
+        }
+    }
+
+    private fun validLegacy(entry: TrackAnalysisDatabase.Entry, mode: AnalysisAlgorithm, scope: BeatCoverage): Boolean {
+        val profile = entry.profile
+        return profile.beatCoverage == scope && (mode != AnalysisAlgorithm.Ai || profile.analyzer != "dsp") &&
+            entry.waveform.size in 4..MAX_CACHED_WAVEFORM_BUCKETS * 4 && entry.waveform.size % 4 == 0
+    }
+
+    fun pruneAnalysisCache(force: Boolean = false) = cacheLock.read {
+        val checked = database.completed(LEGACY_TASK) != 0L
+        val imported = legacy.archive()
+        if (!legacy.isEmpty() && (force || imported || !checked)) {
+            var complete = true
+            for ((source, mode) in database.fullSources()) {
+                checkDspInterrupted()
+                val entry = database.entry(source, mode, BeatCoverage.Full, true) ?: continue
+                if (!validLegacy(entry, mode, BeatCoverage.Full)) continue
+                val profile = entry.profile
+                val hasMix = entry.mixVersion == TrackAnalysisDatabase.MIX_VERSION &&
+                    entry.mix?.let { readMix(it, profile, withLoudness = true) } != null
+                if (!removeCoveredLegacy(CacheKey(source, mode), hasMix)) complete = false
+            }
+            if (complete) database.markCompleted(LEGACY_TASK, System.currentTimeMillis())
+        }
+        legacy.compact()
+        database.compact()
+    }
+
+    fun checkpointIfIdle() = database.checkpointIfIdle()
+    fun looseSize() = legacy.looseSize()
+    fun trackCount() = database.count()
+
+    fun clearAnalysis() = cacheLock.write {
+        scheduler.cancelAll()
+        database.clear()
+        synchronized(recent) { recent.clear() }
+        synchronized(prepared) { prepared.clear() }
+        legacy.clear()
+    }
+
+    private fun removeCoveredLegacy(key: CacheKey, hasMix: Boolean): Boolean {
+        if (legacy.isEmpty()) return true
+        val profiles = if (key.mode == AnalysisAlgorithm.Ai) listOf(AI_PROFILE_VERSION)
+            else listOf(LEGACY_PROFILE_VERSION, "analysis-wave-v4")
+        val mixes = if (key.mode == AnalysisAlgorithm.Ai) listOf(AI_MIX_VERSION, "mix-features-v4")
+            else listOf(LEGACY_MIX_VERSION, "mix-features-v2", "mix-features-v1")
+        val names = buildList {
+            for (version in profiles) {
+                add(legacyName(key.source, version, "json"))
+                add(legacyName(key.source, version, "profile.json"))
+            }
+            if (key.mode == AnalysisAlgorithm.Ai) {
+                add(legacyName(key.source, "analysis-wave-v6", "json"))
+                add(legacyName(key.source, "analysis-wave-v6", "profile.json"))
+            }
+            if (hasMix) for (version in mixes) add(legacyName(key.source, version, "mix"))
+        }
+        return try {
+            legacy.remove(names)
+            true
+        } catch (failure: IOException) {
+            checkDspInterrupted()
+            System.err.println("AutoMix 旧缓存暂未回收 · ${failure.message}")
+            false
+        }
     }
 
     private fun prepare(source: Source): DspAnalysis.Prepared {
@@ -241,35 +334,35 @@ internal class DspTrackCache(
         }
     }
 
-    private fun legacyFile(source: Source, version: String, suffix: String) =
-        directory.resolve("${source.key(version)}.$suffix")
+    private fun legacyName(source: Source, version: String, suffix: String) =
+        "${source.key(version)}.$suffix"
 
     private fun legacyProfile(key: CacheKey): DspProfile? {
-        if (!hasLegacyProfiles) return null
-        val versions = if (key.mode == AnalysisAlgorithm.Ai) listOf(AI_PROFILE_VERSION)
+        if (legacy.isEmpty()) return null
+        val versions = if (key.mode == AnalysisAlgorithm.Ai) listOf(AI_PROFILE_VERSION, "analysis-wave-v6")
             else listOf(LEGACY_PROFILE_VERSION, "analysis-wave-v4")
         for (version in versions) {
             val source = key.source
-            val profile = readProfile(readJson(legacyFile(source, version, "profile.json"), PROFILE_CACHE_BYTES))
-                ?: readProfile(readJson(legacyFile(source, version, "json"), WAVEFORM_CACHE_BYTES)?.get("analysis") as? JsonObject)
+            val profile = legacy.profile(legacyName(source, version, "profile.json"), PROFILE_CACHE_BYTES)
+                ?: legacy.profile(legacyName(source, version, "json"), WAVEFORM_CACHE_BYTES)
             if (profile != null && (key.mode != AnalysisAlgorithm.Ai || profile.analyzer != "dsp")) return profile
         }
         return null
     }
 
     private fun legacyWaveform(source: Source): DspWaveform? {
-        if (!hasLegacyProfiles) return null
+        if (legacy.isEmpty()) return null
         for (version in listOf(AI_PROFILE_VERSION, "analysis-wave-v6", LEGACY_PROFILE_VERSION, "analysis-wave-v4")) {
-            readJson(legacyFile(source, version, "json"), WAVEFORM_CACHE_BYTES)?.let(::readWaveform)?.let { return it }
+            legacy.waveform(legacyName(source, version, "json"), WAVEFORM_CACHE_BYTES)?.let { return it }
         }
         return null
     }
 
-    private fun legacyMix(key: CacheKey, profile: DspProfile, allowOld: Boolean): DspMixFeatures? {
-        fun read(version: String, withLoudness: Boolean): DspMixFeatures? {
-            val path = legacyFile(key.source, version, "mix")
+    private fun legacyMix(key: CacheKey, profile: DspProfile): DspMixFeatures? {
+        fun read(version: String, withLoudness: Boolean, oldFormat: Boolean = false): DspMixFeatures? {
             return try {
-                Files.newInputStream(path).use { readMix(it.readNBytes(1024 * 1024 + 1), profile, withLoudness) }
+                val bytes = legacy.read(legacyName(key.source, version, "mix"), 1024 * 1024) ?: return null
+                readMix(bytes, profile, withLoudness, oldFormat)
             } catch (_: IOException) {
                 checkDspInterrupted()
                 null
@@ -277,26 +370,9 @@ internal class DspTrackCache(
         }
         val version = if (key.mode == AnalysisAlgorithm.Ai) AI_MIX_VERSION else LEGACY_MIX_VERSION
         return read(version, withLoudness = true)
-            ?: if (allowOld && key.mode == AnalysisAlgorithm.Legacy) read("mix-features-v1", withLoudness = false) else null
-    }
-
-    private fun parseProfile(value: String?): DspProfile? = try {
-        value?.let { readProfile(Json.parseToJsonElement(it) as? JsonObject) }
-    } catch (_: IllegalArgumentException) {
-        null
-    }
-
-    private fun decodeWaveform(blob: ByteArray): DspWaveform? {
-        val size = blob.size / 4
-        if (size !in 1..MAX_CACHED_WAVEFORM_BUCKETS || blob.size != size * 4) return null
-        fun band(index: Int) = IntArray(size) { blob[index * size + it].toInt() and 0xff }
-        return DspWaveform(band(0), band(1), band(2), band(3))
-    }
-
-    private fun encodeWaveform(wave: DspWaveform): ByteArray {
-        val bands = arrayOf(wave.peaks, wave.low, wave.mid, wave.high)
-        val size = wave.peaks.size
-        return ByteArray(size * bands.size) { bands[it / size][it % size].toByte() }
+            ?: read(if (key.mode == AnalysisAlgorithm.Ai) "mix-features-v4" else "mix-features-v2",
+                withLoudness = true, oldFormat = true)
+            ?: if (key.mode == AnalysisAlgorithm.Legacy) read("mix-features-v1", withLoudness = false, oldFormat = true) else null
     }
 
     private fun encodeMix(features: DspMixFeatures): ByteArray {
@@ -309,6 +385,7 @@ internal class DspTrackCache(
             features.descriptors.forEach(output::writeFloat)
             features.boundaries.forEach(output::writeFloat)
             features.drops.forEach(output::writeFloat)
+            features.phraseBoundaries.forEach(output::writeFloat)
             val levels = checkNotNull(features.loudness100ms)
             output.writeInt(levels.size)
             levels.forEach(output::writeFloat)
@@ -316,9 +393,16 @@ internal class DspTrackCache(
         return bytes.toByteArray()
     }
 
-    override fun close() = scheduler.close()
+    override fun close() {
+        scheduler.close()
+        try {
+            database.close()
+        } finally {
+            legacy.close()
+        }
+    }
 
-    private fun readMix(blob: ByteArray, profile: DspProfile, withLoudness: Boolean): DspMixFeatures? {
+    private fun readMix(blob: ByteArray, profile: DspProfile, withLoudness: Boolean, oldFormat: Boolean = false): DspMixFeatures? {
         return try {
             checkDspInterrupted()
             val bytes = blob.size.toLong()
@@ -327,7 +411,8 @@ internal class DspTrackCache(
                 val count = input.readInt()
                 val width = DspMixFeatures.WIDTH
                 if (count !in 1..MAX_CACHED_PROFILE_SECONDS * 6) return null
-                val baseBytes = 20L + count * (8 + 4 * (width + 2))
+                val stride = if (oldFormat) 124 else 8 + 4 * (width + 3)
+                val baseBytes = 20L + count * stride
                 if (withLoudness && bytes < baseBytes + 8 || !withLoudness && bytes != baseBytes) return null
                 val first = input.readDouble()
                 val last = input.readDouble()
@@ -337,16 +422,23 @@ internal class DspTrackCache(
                         it > 0 && times[it] <= times[it - 1] }) return null
                 if (profile.beats.size >= 2 && !DspMixAnalysis.featureGrid(profile).contentEquals(times)) return null
                 fun values(size: Int) = FloatArray(size) { input.readFloat().also { require(it in 0f..1.001f) } }
-                val descriptors = values(count * width)
+                // v2 lacks the percussion channel and separate phrase scores. Use it only as a fallback.
+                val descriptors = if (oldFormat) {
+                    val old = values(count * 27)
+                    FloatArray(count * width).also { expanded ->
+                        for (i in 0 until count) old.copyInto(expanded, i * width, i * 27, (i + 1) * 27)
+                    }
+                } else values(count * width)
                 val boundaries = values(count)
                 val drops = values(count)
+                val phraseBoundaries = if (oldFormat) boundaries else values(count)
                 val levels = if (withLoudness) {
                     val size = input.readInt()
                     if (size !in 1..(DspPcm.TRACK_LIMIT_SECONDS * 10 + 1) || bytes != baseBytes + 4 + size * 4L ||
                         kotlin.math.abs(size - profile.duration * 10) > 1.02) return null
                     FloatArray(size) { input.readFloat().also { require(it in -125f..48f) } }
                 } else null
-                DspMixFeatures(times, descriptors, boundaries, drops, first, last, levels)
+                DspMixFeatures(times, descriptors, boundaries, drops, first, last, levels, phraseBoundaries)
             }
         } catch (_: IOException) {
             checkDspInterrupted()
@@ -354,130 +446,16 @@ internal class DspTrackCache(
         } catch (_: IllegalArgumentException) {
             null
         }
-    }
-
-    private fun readJson(path: Path, maxBytes: Int): JsonObject? {
-        return try {
-            checkDspInterrupted()
-            if (Files.size(path) > maxBytes) return null
-            val data = Files.newInputStream(path).use { it.readNBytes(maxBytes + 1) }
-            if (data.size > maxBytes) return null
-            checkDspInterrupted()
-            Json.parseToJsonElement(data.toString(Charsets.UTF_8)) as? JsonObject
-        } catch (_: IOException) {
-            checkDspInterrupted()
-            null
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-    }
-
-    private fun readProfile(json: JsonObject?): DspProfile? {
-        if (json == null) return null
-        return try {
-            fun number(key: String) = json.getValue(key).jsonPrimitive.double.also { require(it.isFinite()) }
-            fun doubles(key: String, maxSize: Int): DoubleArray {
-                val array = json.getValue(key).jsonArray
-                require(array.size <= maxSize)
-                return DoubleArray(array.size) { index ->
-                    array[index].jsonPrimitive.double.also { require(it.isFinite()) }
-                }
-            }
-            val duration = number("duration").takeIf { it > 0.0 && it <= MAX_CACHED_PROFILE_SECONDS } ?: return null
-            val bpm = number("bpm").takeIf { it in 30.0..300.0 } ?: return null
-            val loudness = doubles("lufs_2s", MAX_CACHED_PROFILE_SECONDS / 2 + 1)
-            // Refresh incomplete older profiles when a full analysis fits the current decode limit.
-            if (duration > 1.0 && duration <= DspPcm.TRACK_LIMIT_SECONDS && loudness.size < ceil(duration / 2.0).toInt()) {
-                return null
-            }
-            fun key(label: String): DspTonality.Key? {
-                val fields = json[label] as? JsonObject ?: return null
-                val name = fields["name"]?.jsonPrimitive?.contentOrNull ?: return null
-                val camelot = fields["camelot"]?.jsonPrimitive?.contentOrNull ?: return null
-                return DspTonality.Key(name, camelot)
-            }
-            val globalKey = key("key")
-            val introBpm = (json["intro_bpm"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it in 30.0..300.0 }
-            val outroBpm = (json["outro_bpm"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() && it in 30.0..300.0 }
-            val analyzer = (json["analyzer"] as? JsonPrimitive)?.contentOrNull ?: "dsp"
-            DspProfile(
-                duration, bpm, number("bpm_confidence"), doubles("beats", MAX_CACHED_PROFILE_SECONDS * 5 + 1),
-                doubles("downbeats", MAX_CACHED_PROFILE_SECONDS * 5 + 1),
-                globalKey?.name, globalKey?.camelot,
-                number("lufs"), loudness,
-                doubles("low_ratio_1s", MAX_CACHED_PROFILE_SECONDS + 1),
-                number("low_ratio_head"), number("low_ratio_tail"),
-                introBpm = introBpm, outroBpm = outroBpm, analyzer = analyzer,
-                introKey = key("intro_key"), outroKey = key("outro_key"),
-                beatCoverage = BeatCoverage.entries.firstOrNull {
-                    it.name == (json["beat_scope"] as? JsonPrimitive)?.contentOrNull
-                } ?: BeatCoverage.Full
-            )
-        } catch (_: IllegalArgumentException) {
-            null
-        } catch (_: NoSuchElementException) {
-            null
-        }
-    }
-
-    private fun readWaveform(json: JsonObject): DspWaveform? {
-        fun ints(key: String): IntArray? {
-            val array = json[key] as? JsonArray ?: return null
-            if (array.size > MAX_CACHED_WAVEFORM_BUCKETS) return null
-            val values = IntArray(array.size)
-            for ((i, item) in array.withIndex()) {
-                values[i] = (item as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..255 } ?: return null
-            }
-            return values
-        }
-        val peaks = ints("peaks")?.takeIf { it.isNotEmpty() } ?: return null
-        val low = ints("low") ?: return null
-        val mid = ints("mid") ?: return null
-        val high = ints("high") ?: return null
-        if (low.size != peaks.size || mid.size != peaks.size || high.size != peaks.size) return null
-        return DspWaveform(peaks, low, mid, high)
-    }
-
-    private fun DoubleArray.json() = JsonArray(map(::JsonPrimitive))
-
-    private fun DspProfile.json() = buildJsonObject {
-        put("duration", duration)
-        put("bpm", bpm)
-        put("bpm_confidence", bpmConfidence)
-        put("beats", beats.json())
-        put("downbeats", downbeats.json())
-        put("key", if (keyName == null || camelot == null) JsonNull else buildJsonObject {
-            put("name", keyName)
-            put("camelot", camelot)
-        })
-        put("lufs", lufs)
-        put("lufs_2s", lufs2s.json())
-        put("low_ratio_1s", lowRatio1s.json())
-        put("low_ratio_head", lowRatioHead)
-        put("low_ratio_tail", lowRatioTail)
-        introKey?.let { key -> put("intro_key", buildJsonObject {
-            put("name", key.name)
-            put("camelot", key.camelot)
-        }) }
-        outroKey?.let { key -> put("outro_key", buildJsonObject {
-            put("name", key.name)
-            put("camelot", key.camelot)
-        }) }
-        put("beat_scope", beatCoverage.name)
-        introBpm?.let { put("intro_bpm", it) }
-        outroBpm?.let { put("outro_bpm", it) }
-        put("analyzer", analyzer)
     }
 
     private companion object {
+        const val LEGACY_TASK = "legacy-files-v2"
+        const val RECENT_CACHE_LIMIT = 96
         const val AI_PROFILE_VERSION = "analysis-wave-v7"
         const val LEGACY_PROFILE_VERSION = "analysis-wave-v5"
-        const val AI_MIX_VERSION = "mix-features-v4"
-        const val LEGACY_MIX_VERSION = "mix-features-v2"
+        const val AI_MIX_VERSION = "mix-features-v5"
+        const val LEGACY_MIX_VERSION = "mix-features-v3"
         const val PROFILE_CACHE_BYTES = 512 * 1024
         const val WAVEFORM_CACHE_BYTES = 2 * 1024 * 1024
-        // Retain valid larger legacy entries while bounding parsed arrays before reusing them.
-        const val MAX_CACHED_PROFILE_SECONDS = 2 * 60 * 60
-        const val MAX_CACHED_WAVEFORM_BUCKETS = 2 * DspPcm.TRACK_LIMIT_SECONDS * 50
     }
 }

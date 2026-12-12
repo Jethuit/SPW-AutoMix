@@ -1,6 +1,21 @@
 package automix
 
 import java.util.Locale
+import javax.sound.sampled.BooleanControl
+import javax.sound.sampled.FloatControl
+import kotlin.math.log10
+
+// Master volume belongs to the output line. ReplayGain and the limiter are already in the cached WAV.
+internal fun applyPreviewVolume(gain: FloatControl, mute: BooleanControl, volume: Float) {
+    if (!volume.isFinite() || volume <= 0f) {
+        mute.value = true
+        return
+    }
+    val decibels = 20f * log10(volume.coerceAtMost(1f))
+    // Set gain before unmuting so the previous level cannot leak into the first frame.
+    gain.value = decibels.coerceIn(gain.minimum, gain.maximum)
+    if (mute.value) mute.value = false
+}
 
 internal data class PreviewGains(val aDb: Float = 0f, val bDb: Float = 0f)
 

@@ -138,6 +138,7 @@ internal fun EditorHeaderActions(
             selected = analysisAlgorithm,
             onSelect = { next -> runCatching { plugin.selectAnalysisAlgorithm(next) } }
         )
+        DataManagementAction(plugin)
         plugin.updates?.let { AutoMixAboutAction(plugin.pluginContext.pluginVersion, it) }
     }
 }

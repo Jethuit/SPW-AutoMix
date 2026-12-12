@@ -8,7 +8,6 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -23,7 +22,7 @@ import java.util.concurrent.TimeoutException
  * model cold-start overhead, auto-exits after IDLE_TIMEOUT_SECONDS to return 100% of RAM, and
  * forcibly terminates on thread interruption or plugin shutdown so SPW is never blocked or destabilized.
  */
-internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
+internal class BeatModelWorker(private val runtimeRoot: Path) {
     data class Logits(val beat: FloatArray, val downbeat: FloatArray)
 
     private val lock = Any()
@@ -48,24 +47,13 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
     fun predict(spectrogram: DspLogMel.Spectrogram): Logits? {
         if (spectrogram.frames <= 0) return null
         checkDspInterrupted()
-        val dir = try {
-            runtimeDir()
-        } catch (e: InterruptedException) {
-            throw e
-        } catch (_: Exception) {
-            return null
-        } ?: return null
-
-        val exe = dir.resolve(EXECUTABLE)
-        val model = dir.resolve(MODEL_FILE)
-        if (!Files.isRegularFile(exe) || !Files.isRegularFile(model)) return null
 
         synchronized(lock) {
             if (closed) return null
             cancelIdleShutdownLocked()
             while (true) {
                 try {
-                    val proc = ensureStartedLocked(exe, model)
+                    val proc = ensureStartedLocked()
                     val result = inferLocked(proc, spectrogram)
                     if (result != null) {
                         scheduleIdleShutdownLocked()
@@ -122,16 +110,22 @@ internal class BeatModelWorker(private val runtimeDir: () -> Path?) {
         idleTimer.shutdownNow()
     }
 
-    private fun ensureStartedLocked(exe: Path, model: Path): Process {
+    private fun ensureStartedLocked(): Process {
         val existing = process
         if (existing != null && existing.isAlive && stdin != null && stdout != null) {
             return existing
         }
         killProcessLocked()
         val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
-        val command = mutableListOf(exe.toString(), model.toString(), resources.toString(), threads.toString())
-        if (cpuOnly) command += "--cpu"
-        val proc = ProcessBuilder(command).directory(exe.parent.toFile()).start()
+        val hostResources = resources.toString()
+        val proc = PortableRuntime.start(runtimeRoot) { directory ->
+            val command = mutableListOf(
+                directory.resolve(EXECUTABLE).toString(), directory.resolve(MODEL_FILE).toString(),
+                hostResources, threads.toString()
+            )
+            if (cpuOnly) command += "--cpu"
+            ProcessBuilder(command).directory(directory.toFile()).start()
+        }
         process = proc
         if (closed) throw InterruptedException("Beat worker closed during startup")
         checkDspInterrupted()

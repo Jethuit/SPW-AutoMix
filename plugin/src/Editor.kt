@@ -23,7 +23,8 @@ import com.moriafly.salt.ui.screen.BasicScreen
 @Composable
 internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLocateButton?, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val savedPlans by plugin.plans.collectAsState()
+    val allPlans by plugin.plans.collectAsState()
+    val savedPlans by plugin.activePlans.collectAsState()
     val host by plugin.hosts.collectAsState()
     val saltColors = remember(skin) { skin.toSaltColors() }
     val saltTextStyles = remember(skin) {
@@ -66,7 +67,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
             }
             state.Observe(host, analysisAlgorithm, playlistScroll)
             val panelContent = rememberUpdatedState<@Composable (Modifier, (() -> Unit)?) -> Unit>({ modifier, removeCurrent ->
-                state.PlaylistPanel(modifier, removeCurrent, host, savedPlans, playlistScroll, locateButton)
+                state.PlaylistPanel(modifier, removeCurrent, host, savedPlans, allPlans.keys, playlistScroll, locateButton)
             })
             // Keep the list's scroll, focus and search state when the editor switches to another pair.
             val playlistPanel = remember {
@@ -93,12 +94,15 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                         val incoming = pair.incoming
                         if (outgoing != null && incoming != null) {
                             key(outgoing.id, incoming.id) {
+                                val planKey = pairKey(outgoing.id, incoming.id)
                                 PairWorkspace(
                                     plugin = plugin,
                                     a = outgoing,
                                     b = incoming,
                                     covers = state.covers,
-                                    savedPlan = savedPlans[pairKey(outgoing.id, incoming.id)],
+                                    savedPlan = savedPlans[planKey]?.takeIf {
+                                        plugin.savedTracks(planKey)?.matchesPaths(outgoing.path, incoming.path) == true
+                                    },
                                     algorithm = algorithm,
                                     analysisAlgorithm = analysisAlgorithm,
                                     writingPlans = state.writingPlans,
@@ -106,7 +110,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                                     onPinPair = { if (state.following) state.showPair(pair) },
                                     onTrackAnalyzed = { path, metadata ->
                                         if (metadata.bpm != null || state.trackMetadata[path]?.bpm == null) {
-                                            state.trackMetadata[path] = metadata
+                                            state.putTrackMetadata(path, metadata)
                                         }
                                     },
                                     playlistPanel = { removeCurrent -> playlistPanel(playlistModifier, removeCurrent) }
