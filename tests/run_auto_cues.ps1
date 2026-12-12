@@ -1,6 +1,6 @@
 <#
 .EXAMPLE
-& .\tests\run_auto_cues.ps1 -Package .\build\libs\SPW-AutoMix-v1.0.3.spmod
+& .\tests\run_auto_cues.ps1 -Package .\build\libs\SPW-AutoMix-v1.1.0.spmod
 #>
 param(
     [Parameter(Mandatory)][string]$Package,
