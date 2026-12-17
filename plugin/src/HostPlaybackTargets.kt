@@ -90,6 +90,12 @@ internal class HostMixTargets(symbols: HostSymbols) {
     val duration = symbols.dataField(planType, "durationMs", "J")
     val speedA = symbols.dataField(planType, "outgoingPlaybackRate", "D")
     val speedB = symbols.dataField(planType, "incomingPlaybackRate", "D")
+    private val pitchPreserving = runCatching {
+        symbols.dataField(capabilitiesType, "pitchPreservingTimeStretch", "Z")
+    }.getOrNull()
+
+    fun supportsTempo(capabilities: Any?) =
+        capabilities != null && pitchPreserving?.getBoolean(capabilities) == true
     val active = symbols.method(planType.method("过渡启用状态") {
         it.isPublic && !it.isStatic && it.symbol.descriptor == "()Z"
     }.symbol)
@@ -431,7 +437,7 @@ internal class HostRescheduleTargets(symbols: HostSymbols, schedule: HostMethod?
 
     fun canRefresh(): Boolean = enqueueOutput.isSuccess && replanning.isSuccess
 
-    fun refresh(affectedKey: String? = null): Boolean {
+    fun refresh(affectedKey: String? = null, expectedSession: Any? = null): Boolean {
         val actualPlayer = currentPlayer() ?: return false
         if (!bassPlayerClass.isInstance(actualPlayer) || enabled.invoke(actualPlayer) != true) return false
         val enqueue = enqueueOutput.getOrNull() ?: return false
@@ -439,7 +445,7 @@ internal class HostRescheduleTargets(symbols: HostSymbols, schedule: HostMethod?
         val operation: suspend () -> Unit = operation@{
             if (currentPlayer() !== actualPlayer || enabled.invoke(actualPlayer) != true) return@operation
             val state = if (automixController == null) actualPlayer else automixController.get(actualPlayer) ?: return@operation
-            if (!canInvalidate(actualPlayer, state, affectedKey)) return@operation
+            if (!canInvalidate(actualPlayer, state, affectedKey, expectedSession)) return@operation
             if (await != null) {
                 suspendCoroutineUninterceptedOrReturn { continuation: Continuation<Unit> ->
                     try {
@@ -459,10 +465,11 @@ internal class HostRescheduleTargets(symbols: HostSymbols, schedule: HostMethod?
         return true
     }
 
-    private fun canInvalidate(actualPlayer: Any, state: Any, affectedKey: String?): Boolean {
+    private fun canInvalidate(actualPlayer: Any, state: Any, affectedKey: String?, expectedSession: Any?): Boolean {
         // This runs on Pisces's output queue, alongside its own transition state updates.
         if (activeAutomix.get(state) != null) return false
         val prepared = preparedAutomix.get(state)
+        if (expectedSession != null && prepared !== expectedSession) return false
         if (prepared != null) {
             val started = if (nativeStart != null) (nativeStart.get(prepared) as AtomicInteger).get() != 0
                 else preparedFlags.any { (it.get(prepared) as AtomicBoolean).get() }
