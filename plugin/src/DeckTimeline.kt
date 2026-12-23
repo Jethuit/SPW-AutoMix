@@ -123,7 +123,7 @@ internal fun StackedTimelineMinimap(
                     val display = if (outgoing) tHit else tHit - (p.cueA - p.cueB)
                     val source = DeckClock(p, outgoing).sourceTime(display)
                     // A manual jump clears the tempo map. Center the resulting original-speed window.
-                    val halfDur = p.bars * 120.0 / p.bpmA
+                    val halfDur = p.originalDuration * 0.5
                     mover(if (outgoing) 0 else 1, source - halfDur, true)
                 }
             }

@@ -314,7 +314,7 @@ internal fun DeckStage(
                                 activeSnapMsg = snapMsg
                                 setter(curPlan.copy(swap = rawSwap))
                             } else {
-                                val curSpan = curPlan.duration / 0.76
+                                val curSpan = curPlan.originalDuration / 0.76
                                 val bounds = curPlan.cueBounds(idx, lengthA, lengthB)
                                 val minC = bounds.start
                                 val maxC = bounds.endInclusive
@@ -322,7 +322,7 @@ internal fun DeckStage(
                                 var finalCue = rawCue
                                 var snapMsg: String? = null
                                 if (snapOn) {
-                                    val secondsPerPixel = curPlan.duration / mixWidth
+                                    val secondsPerPixel = curPlan.originalDuration / mixWidth
                                     val dbTol = minOf(6.dp.toPx() * secondsPerPixel, maxDownbeatSnapSeconds)
                                     val bTol = minOf(3.dp.toPx() * secondsPerPixel, maxBeatSnapSeconds)
                                     val hit = snapCue(idx, rawCue, minC, maxC, curPlan, waveA, waveB, dbTol, bTol)

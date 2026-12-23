@@ -354,7 +354,8 @@ internal data class Plan @JvmOverloads constructor(
     val tempo: MixTempo? = null
 ) {
     val beatTempo get() = tempo?.takeIf { it.matches(this) }
-    val duration get() = beatTempo?.duration ?: (bars * 240.0 / bpmA)
+    val originalDuration get() = bars * 240.0 / bpmA
+    val duration get() = beatTempo?.duration ?: originalDuration
 
     fun tempoFor(window: TransitionWindow) = beatTempo?.takeIf {
         window.leadMs == 0L && window.durationMs == window.nominalMs
@@ -488,12 +489,13 @@ internal data class Plan @JvmOverloads constructor(
         val start = (cueA * 1000.0).roundToLong() + lead
         if (start !in 0 until lengthA) return null
         val effectiveEntry = max(0L, entry)
+        beatTempo?.let {
+            // A complete beat map consumes different source lengths on the two decks.
+            if (!it.fitsSources(lengthA - start, lengthB - effectiveEntry)) return null
+            return TransitionWindow(start, effectiveEntry, nominal, lead, nominal)
+        }
         val available = minOf(nominal - lead, lengthA - start, lengthB - effectiveEntry)
         if (available < MIN_OVERLAP_MS) return null
-        beatTempo?.let {
-            if (available < nominal || start + (it.sourceSeconds(true) * 1000).roundToLong() > lengthA ||
-                entry + (it.sourceSeconds(false) * 1000).roundToLong() > lengthB) return null
-        }
         return TransitionWindow(start, effectiveEntry, available, lead, nominal)
     }
 
@@ -502,7 +504,8 @@ internal data class Plan @JvmOverloads constructor(
             val lead = (-(cueB * 1000.0).roundToLong()).coerceAtLeast(0L)
             return 0.0..((lengthA - lead - MIN_OVERLAP_MS).coerceAtLeast(0L) / 1000.0)
         }
-        val nominal = (duration * 1000.0).roundToLong()
+        // Moving a cue clears the beat map, so the new window will play at original speed.
+        val nominal = (originalDuration * 1000.0).roundToLong()
         val remainingA = lengthA - (cueA * 1000.0).roundToLong()
         val lead = (minOf(nominal, remainingA) - MIN_OVERLAP_MS).coerceAtLeast(0L)
         return (-lead / 1000.0)..((lengthB - MIN_OVERLAP_MS).coerceAtLeast(0L) / 1000.0)

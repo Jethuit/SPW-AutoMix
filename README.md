@@ -11,7 +11,7 @@
 ![Host](https://img.shields.io/badge/Salt%20Player-1.20.0%20tested-0284C7?style=flat-square)
 [![License](https://img.shields.io/badge/License-MIT-0F766E?style=flat-square)](LICENSE)
 
-[**下载安装包（.spmod）**](https://github.com/Jethuit/SPW-AutoMix/releases) · [v1.1.0 更新说明](docs/releases/v1.1.0.md) · [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)
+[**下载安装包（.spmod）**](https://github.com/Jethuit/SPW-AutoMix/releases) · [v1.1.1 更新说明](docs/releases/v1.1.1.md) · [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)
 
 </div>
 
@@ -36,7 +36,7 @@
 
 ## 安装与启用
 
-> 运行环境为 **Windows x64** 上的 Salt Player for Windows，v1.1.0 的验证基线为 **SPW 1.20.0**。插件通过宿主 BASS 解码，安装包包含 `Beat This! small0` 模型和 Worker，由 SPW 的 ONNX Runtime 执行。
+> 运行环境为 **Windows x64** 上的 Salt Player for Windows，v1.1.1 的验证基线为 **SPW 1.20.0**。插件通过宿主 BASS 解码，安装包包含 `Beat This! small0` 模型和 Worker，由 SPW 的 ONNX Runtime 执行。
 
 1. 前往 [Releases](https://github.com/Jethuit/SPW-AutoMix/releases) 下载 `SPW-AutoMix-v*.spmod`，在 SPW 的 **创意工坊** 中导入。
 2. 授予两项权限并启用插件：
@@ -74,7 +74,7 @@
 - **部分歌曲在扫描时被跳过？**
   单曲首次音频分析上限为 15 分钟，超长音频会自动跳过；已有的有效分析缓存仍会正常复用。
 - **分析缓存保存在哪里？**
-  v1.1.0 将分析结果保存在插件数据目录的 `cache/analysis.sqlite3`。从 v1.0.2 升级时会自动迁移 `analysis/tracks.sqlite3`，按需补算混音特征。
+  从 v1.1.0 起，分析结果保存在插件数据目录的 `cache/analysis.sqlite3`。从 v1.0.2 升级时会自动迁移 `analysis/tracks.sqlite3`，按需补算混音特征。
 
 ### 数据管理
 
@@ -130,7 +130,7 @@ docs/                                     展示截图与各版本发布说明
 
 ## 致谢
 
-- 特别感谢 [@GaBoron](https://github.com/GaBoron) 通过 [PR #1](https://github.com/Jethuit/SPW-AutoMix/pull/1) 贡献 Spotify Mix 风格规划算法（G算法）、队列智能重排与跟随播放等核心能力。
+- 感谢 [@GaBoron](https://github.com/GaBoron) 通过 [PR #1](https://github.com/Jethuit/SPW-AutoMix/pull/1) 和 [PR #2](https://github.com/Jethuit/SPW-AutoMix/pull/2) 贡献 G 算法、逐拍保调变速、队列智能重排与跟随播放等功能。
 - 宿主界面接入方式参考了 [SPW Listen Stats](plugin/resources/META-INF/LICENSE-SPW-Listen-Stats)，部分结构规则源自 [SPW-Lyrics](plugin/resources/META-INF/LICENSE-SPW-Lyrics)，两者均为 MIT 许可并随安装包提供。
 
 ## 许可证

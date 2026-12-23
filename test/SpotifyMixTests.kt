@@ -44,6 +44,7 @@ fun main(args: Array<String>) {
     check(plan.withBars(2, 120_000, 120_000).beatTempo == null)
     check(plan.originalSpeed().duration == 8.0 && plan.originalSpeed().beatTempo == null)
     checkBeatClocks(tempo)
+    checkTempoWindowEdges(plan)
     checkTimeStretch(tempo)
     check(plan.cueA + plan.duration in 90.0..119.7 && plan.cueB in 0.0..24.0)
     check(comparison.reasons.first().contains("强拍窗口"))
@@ -414,6 +415,33 @@ private fun checkBeatClocks(tempo: MixTempo) {
     val reverse = checkNotNull(MixTempo.create((0..16).map { it * 480 }, regular))
     check(reverse.rateB(0.0) > 1.0 && reverse.rateA(1.0) < 1.0)
     println("PASS tempo clocks align all 16 beats in both directions and reject unstable grids")
+}
+
+private fun checkTempoWindowEdges(forward: Plan) {
+    // 120 -> 125 BPM: the incoming track only needs 7.68 s for 7.83 s of playback.
+    val fastEntry = forward.copy(cueA = 0.0, cueB = 0.0)
+    check(fastEntry.window(8_000, 7_680)?.durationMs == 7_830L)
+    check(fastEntry.window(8_000, 7_679) == null)
+    check(fastEntry.window(7_999, 7_680) == null)
+
+    // Force the four-bar candidate to end exactly on the last beat of the faster track.
+    val (outgoing, featuresA) = fixture(125.0, "9B")
+    val (incoming, featuresB) = fixture(120.0, "9B")
+    val start = outgoing.beats[outgoing.beats.lastIndex - 16]
+    val tail = outgoing.copy(duration = outgoing.beats.last(), downbeats = doubleArrayOf(start))
+    val plan = SpotifyMixPlanning.transition(tail, incoming, featuresA, featuresB).plan
+    check(plan.bars == 4 && plan.beatTempo != null && plan.cueA == start) { plan }
+    check(plan.window(119_520, 120_000)?.durationMs == 7_850L)
+    check(plan.window(119_519, 120_000) == null)
+
+    // Moving the cue removes the map. Both directions must still leave 200 ms of overlap.
+    for (mapped in listOf(forward, plan)) {
+        val earliest = mapped.cueBounds(1, 180_000, 180_000).start
+        val dragged = mapped.copy(cueB = earliest, tempo = null)
+        check(dragged.window(180_000, 180_000)?.durationMs == Plan.MIN_OVERLAP_MS)
+        check(dragged.copy(cueB = earliest - 0.001).window(180_000, 180_000) == null)
+    }
+    println("PASS tempo source limits and original-speed cue bounds in both directions")
 }
 
 private fun checkBeatSearch(outgoing: DspProfile, features: DspMixFeatures) {

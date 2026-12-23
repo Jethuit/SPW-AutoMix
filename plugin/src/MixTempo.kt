@@ -21,6 +21,9 @@ internal class MixTempo private constructor(
 ) {
     val duration get() = output.last() / 1000.0
     fun sourceSeconds(outgoing: Boolean) = (if (outgoing) a else b).last() / 1000.0
+    fun fitsSources(remainingAms: Long, remainingBms: Long) =
+        remainingAms >= a.last() && remainingBms >= b.last()
+
     fun beatPhase(index: Int) = output[index] / output.last()
 
     private fun segment(ms: Double): Int {

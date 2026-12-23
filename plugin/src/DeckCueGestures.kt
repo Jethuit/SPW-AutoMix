@@ -51,7 +51,7 @@ private fun snapAlignedCue(
     beatTolSec: Double
 ): CueAlignment? {
     // Moving either cue invalidates the analyzed beat map.
-    val dur = plan.bars * 240.0 / plan.bpmA
+    val dur = plan.originalDuration
     val moving = if (movingIdx == 0) waveA else waveB
     val fixed = if (movingIdx == 0) waveB else waveA
     val fixedCue = if (movingIdx == 0) plan.cueB else plan.cueA

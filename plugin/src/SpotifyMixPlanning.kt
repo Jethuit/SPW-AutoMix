@@ -4,6 +4,7 @@ import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -21,7 +22,7 @@ internal object SpotifyMixPlanning {
         val straight get() = strideA == strideB
     }
 
-    private data class Span(val start: Int, val end: Int, val time: Double, val duration: Double) {
+    private data class Span(val start: Int, val end: Int, val time: Double, val duration: Double, val remainingMs: Long) {
         val bpm = (end - start) * 60.0 / duration
     }
 
@@ -137,6 +138,7 @@ internal object SpotifyMixPlanning {
         val last = deck.last
         val earliestEnd = deck.profile.duration * 0.75
         val latestStart = deck.profile.duration * 0.20
+        val lengthMs = (deck.profile.duration * 1000).roundToLong()
         val realBeats = deck.profile.beats
         val points = if (grid == Grid.Downbeat) deck.profile.downbeats else realBeats
         val windows = points.asIterable().mapNotNull { time ->
@@ -152,7 +154,7 @@ internal object SpotifyMixPlanning {
             val audible = if (outgoing) times[end] in earliestEnd..deck.beforeFadeOut
                 else time in deck.afterFadeIn..latestStart
             if (!audible || time < first || times[end] > last) return@mapNotNull null
-            val span = Span(start, end, time, times[end] - time)
+            val span = Span(start, end, time, times[end] - time, lengthMs - cueMillis(time))
             val period = span.duration / beats
             span.takeIf {
                 it.bpm in 30.0..300.0 &&
@@ -186,8 +188,8 @@ internal object SpotifyMixPlanning {
             maxOf(abs(low), abs(high)) >= 0.024 && abs(to.duration / from.duration - 1.0) < 0.076) {
             fun offsets(f: DspMixFeatures, span: Span) =
                 (span.start..span.end).map { ((f.times[it] - span.time) * 1000).roundToInt() }
-            MixTempo.fit(offsets(x, from), offsets(y, to))?.takeIf {
-                from.time + it.duration <= a.duration && to.time + it.duration <= b.duration
+            MixTempo.fit(offsets(x, from), offsets(y, to))?.takeIf { map ->
+                map.fitsSources(from.remainingMs, to.remainingMs)
             }
         } else null
         val duration = tempo?.duration ?: from.duration
@@ -305,7 +307,7 @@ internal object SpotifyMixPlanning {
                 if (mask > 0.020) "low-out" else "none")
         }
         val plan = Plan(
-            milliseconds(from.time), milliseconds(cueB), from.bpm, to.bpm, bars, volume,
+            cueMillis(from.time) / 1000.0, cueMillis(cueB) / 1000.0, from.bpm, to.bpm, bars, volume,
             bassMode != "none", pivot, filter, eq = bassMode, snap = true, tempo = tempo
         )
         val endA = from.time + from.duration
@@ -360,5 +362,5 @@ internal object SpotifyMixPlanning {
     fun sequence(input: List<Track?>, anchorFirst: Boolean = false): PlaylistSequenceResult =
         SpotifySequencing.sequence(input, anchorFirst)
 
-    private fun milliseconds(value: Double) = kotlin.math.round(value * 1000.0) / 1000.0
+    private fun cueMillis(seconds: Double) = kotlin.math.round(seconds * 1000.0).toLong()
 }
