@@ -902,9 +902,11 @@ class HostProbe {
         var randomPair = EditorPair.Companion.displayed(shuffle, null);
         if (!current.getOutgoing().getId().equals("A") || !current.getIncoming().getId().equals("B") ||
             !advanced.getOutgoing().getId().equals("B") || !advanced.getIncoming().getId().equals("C") ||
-            exhausted.getOutgoing() != null || exhausted.getIncoming() != null ||
             !randomPair.getOutgoing().getId().equals("A") || !randomPair.getIncoming().getId().equals("C"))
-            throw new AssertionError("The following editor did not update or clear its active pair with the host queue");
+            throw new AssertionError("The following editor did not update its active pair with the host queue");
+        if (exhausted.getOutgoing() == null || !exhausted.getOutgoing().getId().equals("C") ||
+            exhausted.getIncoming() != null || exhausted.getRowKeys() != null)
+            throw new AssertionError("Expected the current track to remain available for recommendations at queue end");
         var pinned = new EditorPair(library.get(0), library.get(1), new kotlin.Pair<>("10", "12"));
         var incomplete = new EditorPair(library.get(1), null, null);
         var repeatedPair = EditorPair.Companion.displayed(bridge.queueView(repeated, library), null);
@@ -921,7 +923,7 @@ class HostProbe {
             throw new AssertionError("A host update replaced a manually selected editor pair");
 
         System.out.println("PASS Workshop binding, original-speed saved/automatic plans, short fade, host mode and queue modes");
-        System.out.println("PASS editor follows queue advances, clears at queue end, and preserves manual selections");
+        System.out.println("PASS editor follows queue advances, retains the last track, and preserves manual selections");
 
         var smoothPlan = new Plan(10., 0., 120., 120., 4, "smooth", false, .5, "none", TransitionEffect.None, "none", false, false);
         var smoothWindow = smoothPlan.window(180000L, 180000L);

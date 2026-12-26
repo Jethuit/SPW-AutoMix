@@ -59,6 +59,7 @@ internal fun fmtEdgeTime(sec: Double): String {
 @Composable
 internal fun DeckStage(
     trackA: MediaItem,
+    onPickStart: () -> Unit,
     trackB: MediaItem,
     covers: PlaylistCoverStore,
     waveA: TrackWaves,
@@ -134,14 +135,18 @@ internal fun DeckStage(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                Modifier.weight(1f),
+                Modifier.weight(1f).then(
+                    if (idx == 0) Modifier.clip(skin.smallShape)
+                        .clickable(onClickLabel = "更换起始歌曲", onClick = onPickStart)
+                    else Modifier
+                ),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 PlaylistCover(track.id, covers, playlistCoverSize)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     BasicText(
-                        track.title,
+                        if (idx == 0) "${track.title}  ▾" else track.title,
                         style = skin.sub.copy(color = skin.text, fontWeight = FontWeight.Medium),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

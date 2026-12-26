@@ -57,7 +57,7 @@ internal data class EditorPair(
     companion object {
         fun displayed(queue: QueueView, pinned: EditorPair?) =
             pinned ?: EditorPair(
-                queue.nextPair?.first,
+                queue.nextPair?.first ?: queue.entries.firstOrNull { it.displayIndex == queue.currentIndex }?.item,
                 queue.nextPair?.second,
                 queue.nextPairQueueIds?.let { (a, b) -> a.toString() to b.toString() }
             )
@@ -70,7 +70,6 @@ internal class AutoMixUiCache {
     var playlists: List<SpwPlaylist> = emptyList()
     var selectedPlaylistId: String? = null
     var pinnedPair: EditorPair? = null
-    var playlistTab: String = "queue"
     var initialized: Boolean = false
     val covers = PlaylistCoverStore()
     private val metadata = mutableStateMapOf<String, TrackAnalysisMetadata>()
@@ -172,10 +171,36 @@ internal class EditorLibraryState(
     val writingPlans = mutableStateMapOf<String, PlanWrite>()
     val following get() = pinnedPair == null
     val displayedPair get() = EditorPair.displayed(queue, pinnedPair)
-    var playlistTab by mutableStateOf(cache.playlistTab)
+    var playlistTab by mutableStateOf("recommend")
         private set
     val trackMetadata get() = cache.trackMetadata
-    val matchingWorker get() = plugin.worker
+    var query by mutableStateOf("")
+    var choosingStart by mutableStateOf(false)
+        private set
+    val pickingStart get() = choosingStart || displayedPair.outgoing == null
+    val panelView get() = when {
+        query.isNotBlank() -> "search"
+        playlistTab == "recommend" && pickingStart -> "library"
+        else -> playlistTab
+    }
+
+    fun openStartPicker() {
+        query = ""
+        choosingStart = true
+        selectTab("recommend")
+    }
+
+    fun chooseTrack(track: MediaItem, asStart: Boolean = pickingStart) {
+        val pair = displayedPair
+        if (asStart) {
+            showPair(EditorPair(track, pair.incoming?.takeUnless { it.id == track.id }))
+            query = ""
+            selectTab("recommend")
+        } else if (track.id != pair.outgoing?.id) {
+            showPair(EditorPair(pair.outgoing, track))
+        }
+    }
+
     fun putTrackMetadata(path: String, value: TrackAnalysisMetadata) = cache.putTrackMetadata(path, value)
     val savedPairLibraryReady get() = cache.initialized && !refreshing
     val covers get() = cache.covers
@@ -198,12 +223,13 @@ internal class EditorLibraryState(
     private val queueEntries get() = queue.entries
 
     fun showPair(selection: EditorPair?) {
+        choosingStart = false
         pinnedPair = selection
         cache.pinnedPair = selection
     }
 
     fun selectPair(selection: EditorPair) {
-        if (pinnedPair == null && selection.isSameSelection(displayedPair)) return
+        if (!choosingStart && pinnedPair == null && selection.isSameSelection(displayedPair)) return
         showPair(selection)
     }
 
@@ -212,7 +238,6 @@ internal class EditorLibraryState(
 
     fun selectTab(tab: String) {
         playlistTab = tab
-        cache.playlistTab = tab
     }
 
     private suspend fun awaitMotionSettled() {
@@ -550,11 +575,15 @@ internal class EditorLibraryState(
         playlistNote = ""
     }
 
+    var libraryRefresh by mutableStateOf(0)
+        private set
+
     fun refreshFromPanel() {
         refreshing = true
         queueNote = ""
         scope.launch {
             refreshLists()
+            libraryRefresh++
             metadataRevision++
         }
     }
@@ -586,10 +615,12 @@ internal class EditorLibraryState(
             }
         }
 
-        val metadataPathsByKey = remember(playlistTab, queueEntries, activePlaylist) {
-            when (playlistTab) {
+        val libraryPaths = remember(library) { library.associate { playlistRowKey(it.id) to it.path } }
+        val metadataPathsByKey = remember(panelView, queueEntries, activePlaylist, libraryPaths) {
+            when (panelView) {
                 "queue" -> queueEntries.associate { playlistRowKey(it.queueId.toString()) to it.item.path }
                 "playlists" -> activePlaylist?.tracks.orEmpty().associate { playlistRowKey(it.rowKey) to it.item.path }
+                "search", "library", "recommend" -> libraryPaths
                 else -> emptyMap()
             }
         }

@@ -16,7 +16,7 @@ internal class EmbeddingIndex private constructor(
 ) {
     class Clip(val source: DspTrackCache.Source, val startMs: Long, val endMs: Long) {
         val id = source.key("${EmbeddingAudio.CACHE_ID}:$DIMENSIONS:$startMs:$endMs")
-        var vector: FloatArray? = null
+        @Volatile var vector: FloatArray? = null
 
         fun request(): ByteArray {
             val mp3 = EmbeddingAudio.encode(source.path.toString(), startMs / 1000.0, endMs / 1000.0)
@@ -45,8 +45,8 @@ internal class EmbeddingIndex private constructor(
         .flatMap { sequenceOf(it.head, it.tail) }.filter { it.vector == null }.distinctBy { it.id }.toList()
 
     /** Rank tail → head. For discovery keep the best successor for each source before sorting. */
-    fun rank(all: Boolean, size: Int): List<Match> {
-        require(size in listOf(768, 1536, DIMENSIONS))
+    fun rank(all: Boolean, size: Int, limit: Int = 12): List<Match> {
+        require(size in sizes)
         val heads = songs.mapNotNull { song ->
             if (!song.ready) return@mapNotNull null
             val vector = song.head.vector ?: return@mapNotNull null
@@ -67,11 +67,12 @@ internal class EmbeddingIndex private constructor(
             }
             if (best != null) matches.add(best)
         }
-        return matches.sortedByDescending { it.similarity }.take(12)
+        return matches.sortedByDescending { it.similarity }.take(limit)
     }
 
     companion object {
         const val DIMENSIONS = 3072
+        val sizes = listOf(768, 1536, DIMENSIONS)
         private const val CLIP_MS = 20_000L
 
         fun load(

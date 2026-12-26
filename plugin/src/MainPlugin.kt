@@ -70,6 +70,8 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     internal val automaticStatus = automaticMessage.asStateFlow()
     private val songSettings = MutableStateFlow<SongSettings?>(null)
     internal val songSelection = songSettings.asStateFlow()
+    private val manualDimensions = MutableStateFlow(EmbeddingIndex.DIMENSIONS)
+    internal val recommendationDimensions = manualDimensions.asStateFlow()
     private val songMessage = MutableStateFlow("等待播放")
     internal val songStatus = songMessage.asStateFlow()
     private val selectedAnalysisAlgorithm = MutableStateFlow(AnalysisAlgorithm.Legacy)
@@ -275,6 +277,13 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         bridge?.rescheduleAutomix()
     }
 
+    @Synchronized internal fun selectRecommendationDimensions(size: Int) {
+        check(running)
+        require(size in EmbeddingIndex.sizes)
+        saveConfig("recommendationDimensions", size.toString(), "推荐设置写入失败")
+        manualDimensions.value = size
+    }
+
     @Synchronized internal fun selectSongs(next: SongSettings?) {
         check(running)
         if (next == songSelection.value) return
@@ -420,6 +429,8 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         }
         val storedAlgorithm = config.get("algorithm", "")
         automaticSettings.value = AutomaticSettings.read(storedAlgorithm)
+        manualDimensions.value = config.get("recommendationDimensions", "").toIntOrNull()
+            ?.takeIf { it in EmbeddingIndex.sizes } ?: EmbeddingIndex.DIMENSIONS
         songSettings.value = SongSettings.read(config.get("automaticSongSelection", "off"))
         selectedAlgorithm.value = if (automatic.value != null) MixAlgorithm.Fusion
             else MixAlgorithm.entries.firstOrNull { it.name == storedAlgorithm } ?: MixAlgorithm.Original

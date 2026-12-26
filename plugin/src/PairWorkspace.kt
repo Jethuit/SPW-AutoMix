@@ -47,6 +47,7 @@ internal fun PairWorkspace(
     writingPlans: MutableMap<String, PlanWrite>,
     titleBarInset: Dp,
     onPinPair: () -> Unit,
+    onPickStart: () -> Unit,
     onTrackAnalyzed: (String, TrackAnalysisMetadata) -> Unit,
     playlistPanel: @Composable (() -> Unit) -> Unit
 ) {
@@ -444,6 +445,9 @@ internal fun PairWorkspace(
                 val waveformColorOverrides by plugin.waveformColors.collectAsState()
                 val customWaveColors = waveformColorOverrides.forTheme(skin.isDark)
                 val palette = remember(skin, customWaveColors) { stagePalette(skin, customWaveColors) }
+                if (p == null || wA == null || wB == null || !p.hasOverlap) {
+                    PickerSong(a, covers, Modifier.fillMaxWidth().clickable(onClick = onPickStart).padding(6.dp))
+                }
                 if (p != null && wA != null && wB != null) {
                     // 1. Hero Panoramic Stage (Centered-box draggable minimap -> Track A -> Waveforms -> Track B).
                     if (p.useHost) {
@@ -457,6 +461,7 @@ internal fun PairWorkspace(
                             shown.cueB == p.cueB && shown.beatTempo == p.beatTempo
                         DeckStage(
                             trackA = a,
+                            onPickStart = onPickStart,
                             trackB = b,
                             covers = covers,
                             waveA = wA,
@@ -511,7 +516,7 @@ internal fun PairWorkspace(
                     }
                 } else {
                     val hint = editError ?: if (analyzing) "正在分析双轨…" else "暂无可用的转场方案"
-                    WaveformPlaceholder("${a.title}  →  ${b.title} · $hint")
+                    WaveformPlaceholder("下一首 · ${b.title} · $hint")
                 }
 
                 if (p != null && wA != null && wB != null) {

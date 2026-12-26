@@ -1,16 +1,30 @@
 package automix
 
+import androidx.sqlite.SQLiteConnection
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.LocalDate
 
 /** Cache only validated decision answers. Neither the request audio nor the API key is persisted. */
 internal class GeminiCache(private val path: Path) {
-    enum class Store(val table: String) {
-        Vector("embedding_vectors"), Pair("pair_assessments"), Automatic("automatic_transitions")
+    enum class Store(val table: String, val maxEntries: Int?) {
+        Vector("embedding_vectors", null),
+        // One directed transition can require up to four section comparisons.
+        Pair("pair_assessments", 80_000),
+        Automatic("automatic_transitions", 20_000)
     }
 
     private fun open() = PluginDatabase.open(path, wal = false)
+
+    private fun SQLiteConnection.trimAfterInsert(table: String, limit: Int) {
+        // SQLite assigns increasing rowids here. Replacing a key can leave gaps,
+        // so use the rowid only to skip counting while the table is still small.
+        if (number("SELECT last_insert_rowid()") <= limit) return
+        val excess = number("SELECT count(*) FROM $table") - limit
+        if (excess > 0) {
+            execute("DELETE FROM $table WHERE rowid IN (SELECT rowid FROM $table ORDER BY rowid LIMIT $excess)")
+        }
+    }
 
     // Reuse a single indexed lookup for the library. Never keep SQLite open during a network call.
     @Synchronized fun readBinary(store: Store, ids: Collection<String>, accept: (String, ByteArray) -> Unit) {
@@ -37,9 +51,7 @@ internal class GeminiCache(private val path: Path) {
                     it.bindBlob(2, bytes)
                     it.step()
                 }
-                if (store != Store.Vector) {
-                    db.execute("DELETE FROM ${store.table} WHERE rowid IN (SELECT rowid FROM ${store.table} ORDER BY rowid DESC LIMIT -1 OFFSET 1024)")
-                }
+                store.maxEntries?.let { db.trimAfterInsert(store.table, it) }
             }
         }
     }
@@ -64,7 +76,7 @@ internal class GeminiCache(private val path: Path) {
                     it.bindText(2, answer)
                     it.step()
                 }
-                db.execute("DELETE FROM decisions WHERE rowid IN (SELECT rowid FROM decisions ORDER BY rowid DESC LIMIT -1 OFFSET 512)")
+                db.trimAfterInsert("decisions", 10_000)
             }
         }
     }

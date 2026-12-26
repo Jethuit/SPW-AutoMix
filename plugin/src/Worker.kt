@@ -452,10 +452,8 @@ internal class Worker(
                     synchronized(decisions) {
                         if (index.revision != analysisRevision.value) throw GeminiFailure("分析缓存已清除。")
                         decisions.writeBinary(GeminiCache.Store.Vector, clip.id, EmbeddingIndex.pack(vector))
-                        if (automatic != null) {
-                            clip.vector = vector
-                            automaticIndexRevision.value++
-                        }
+                        clip.vector = vector
+                        if (automatic != null) automaticIndexRevision.value++
                     }
                     progress(i + 1)
                 }

@@ -58,20 +58,19 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
             val canCommitState = rememberUpdatedState(!pageEntering && !pageClosing)
             val state = remember(plugin, cache, scope) { EditorLibraryState(plugin, cache, scope, canCommitState) }
             val pair = state.displayedPair
-            val playlistTab = state.playlistTab
             val queueScroll = rememberLazyListState()
-            val playlistScroll = if (playlistTab == "queue") queueScroll else key(
-                playlistTab, state.selectedPlaylistId.takeIf { playlistTab == "playlists" }
-            ) {
-                rememberLazyListState()
+            val recommendationScroll = key(pair.outgoing?.id) { rememberLazyListState() }
+            val activeTabScroll = key(state.playlistTab, state.selectedPlaylistId) { rememberLazyListState() }
+            val playlistScroll = when (state.panelView) {
+                "queue" -> queueScroll
+                "recommend" -> recommendationScroll
+                "search" -> rememberLazyListState()
+                else -> activeTabScroll
             }
             state.Observe(host, analysisAlgorithm, playlistScroll)
-            fun openSongPicker() {
-                if (state.playlistTab == "custom") playlistScroll.requestScrollToItem(0)
-                state.selectTab("custom")
-            }
+            val recommendations = rememberRecommendations(state)
             val panelContent = rememberUpdatedState<@Composable (Modifier, (() -> Unit)?) -> Unit>({ modifier, removeCurrent ->
-                state.PlaylistPanel(modifier, removeCurrent, host, savedPlans, allPlans.keys, playlistScroll, locateButton)
+                state.PlaylistPanel(modifier, removeCurrent, host, savedPlans, allPlans.keys, playlistScroll, locateButton, recommendations)
             })
             // Keep the list's scroll, focus and search state when the editor switches to another pair.
             val playlistPanel = remember {
@@ -85,7 +84,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                     onBack = onBack,
                     modifier = Modifier.fillMaxSize().background(skin.pageBackground),
                     title = "AutoMix",
-                    toolButtons = { EditorHeaderActions(skin, plugin, algorithm, analysisAlgorithm) },
+                    toolButtons = { EditorHeaderActions(state, recommendations) },
                     contentPadding = PaddingValues(0.dp)
                 ) { insets ->
                     val titleBarInset = insets.calculateTopPadding()
@@ -111,6 +110,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                                     analysisAlgorithm = analysisAlgorithm,
                                     writingPlans = state.writingPlans,
                                     titleBarInset = titleBarInset,
+                                    onPickStart = state::openStartPicker,
                                     onPinPair = { if (state.following) state.showPair(pair) },
                                     onTrackAnalyzed = { path, metadata ->
                                         if (metadata.bpm != null || state.trackMetadata[path]?.bpm == null) {
@@ -135,9 +135,16 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         SaltCard {
-                                            Label(outgoing?.let { "为《${it.title}》找下一首" } ?: "先选一首喜欢的歌")
-                                            Label("可以手选下一首，也可以从已分析的歌曲里找。选好两首后就能设计和试听转场。", small = true)
-                                            Chip("去选歌", primary = true, compact = true, click = ::openSongPicker)
+                                            if (outgoing == null) {
+                                                Label("选择起始歌曲")
+                                                Label("从右侧曲库搜索歌曲，或从队列和歌单中选择。", small = true)
+                                            } else {
+                                                PickerSong(outgoing, state.covers, Modifier.fillMaxWidth()
+                                                    .clickable(onClickLabel = "更换起始歌曲", onClick = state::openStartPicker)
+                                                    .padding(6.dp))
+                                                Label("从右侧选一首歌，试听它和《${outgoing.title}》的转场。", small = true)
+                                                Chip("更换起始歌曲", compact = true, click = state::openStartPicker)
+                                            }
                                             val note = state.message.ifBlank { if (state.following) state.queue.nextPairNote else "" }
                                             if (note.isNotBlank()) Label(note, small = true)
                                         }

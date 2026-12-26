@@ -74,7 +74,7 @@ internal fun SongSelectionDialog(plugin: MainPlugin, current: SongSettings?, clo
                     MainPlugin.configureGemini()
                 }
             } else {
-                BasicText("仅在本机匹配。当前歌曲未建库时沿用队列，可在「选歌」页手动建库。", style = sub)
+                BasicText("仅在本机匹配。当前歌曲未建库时沿用队列，可点右上角「曲库」手动分析。", style = sub)
             }
             if (error) BasicText("设置保存失败，请重试。", style = skin.sub.copy(color = skin.error))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -41,7 +41,6 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,8 +51,6 @@ import com.moriafly.salt.ui.ButtonColors
 import com.moriafly.salt.ui.ControlSize
 import com.moriafly.salt.ui.SaltTheme
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
-import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
 import kotlin.math.*
 
 private val playlistHeaderActionWidth = 74.dp
@@ -81,16 +78,15 @@ private fun resolveSavedPairs(library: List<MediaItem>, keys: Set<String>): List
 @Composable
 internal fun EditorLibraryState.PlaylistPanel(
     modifier: Modifier, removeCurrentPair: (() -> Unit)?, host: HostPlayback?,
-    savedPlans: Map<String, Plan>, allKeys: Set<String>, playlistScroll: LazyListState, locateButton: HostLocateButton?
+    savedPlans: Map<String, Plan>, allKeys: Set<String>, playlistScroll: LazyListState, locateButton: HostLocateButton?,
+    recommendations: RecommendationState
 ) {
     val skin = LocalSkin.current
     val pair = displayedPair
-    val songSettings by plugin.songSelection.collectAsState()
-    val songStatus by plugin.songStatus.collectAsState()
-    var showSongSettings by remember { mutableStateOf(false) }
-    if (showSongSettings && !LocalAutoMixPageClosing.current) {
-        SongSelectionDialog(plugin, songSettings) { showSongSettings = false }
-    }
+    val view = panelView
+    val songList = if (view == "recommend" || view == "search" || view == "library") {
+        songListContent(recommendations, playlistScroll, host?.canQueueNext == true)
+    } else null
     val (a, b, selectedPairKeys) = pair
     val queueEntries = queue.entries
     val queueTracks = remember(queueEntries) { queueEntries.map { it.item } }
@@ -240,7 +236,6 @@ internal fun EditorLibraryState.PlaylistPanel(
             }
             val hasNext = idx + 1 < tracks.size && isAdjacent(idx) && track.id != tracks[idx + 1].id
             val hasWrap = wrapAround && idx == tracks.lastIndex && tracks.size > 1 && track.id != tracks.first().id
-            val hasPrevious = idx > 0 && isAdjacent(idx - 1) && track.id != tracks[idx - 1].id
             Column {
                 Row(
                     Modifier
@@ -256,13 +251,9 @@ internal fun EditorLibraryState.PlaylistPanel(
                         .background(rowBg)
                         .border(1.dp, rowBorder, rowShape)
                         .combinedClickable(
-                            enabled = (hasNext || hasWrap || hasPrevious || onPlay != null) && dragPosition == null,
+                            enabled = dragPosition == null,
                             onDoubleClick = onPlay?.let { play -> { play(idx) } },
-                            onClick = {
-                                if (hasNext) selectPair(track to tracks[idx + 1], rowKey to rowKeys[idx + 1])
-                                else if (hasWrap) selectPair(track to tracks.first(), rowKey to rowKeys.first())
-                                else if (hasPrevious) selectPair(tracks[idx - 1] to track, rowKeys[idx - 1] to rowKey)
-                            }
+                            onClick = { chooseTrack(track) }
                         )
                         .padding(horizontal = playlistRowPadding, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -389,7 +380,7 @@ internal fun EditorLibraryState.PlaylistPanel(
 
     val curQueueIdx = queueEntries.indexOfFirst { it.displayIndex == queue.currentIndex }
     val locateIndex = queueEntries.getOrNull(curQueueIdx)?.item?.id?.let { currentId ->
-        when (playlistTab) {
+        when (view) {
             "queue" -> curQueueIdx + 1 // Item 0 is the queue header.
             "playlists" -> activePlaylistItems.indexOfFirst { it.id == currentId }
             "saved" -> savedPairs.indexOfFirst { (outgoing, incoming) -> outgoing.id == currentId || incoming.id == currentId }
@@ -402,7 +393,7 @@ internal fun EditorLibraryState.PlaylistPanel(
         queueEntries.last().item.id != queueEntries.first().item.id &&
         queue.currentIndex == queue.order.lastIndex &&
         queue.nextPair?.let { it.first.id == queueEntries.last().item.id && it.second.id == queueEntries.first().item.id } == true
-    val cardSummary = when (playlistTab) {
+    val cardSummary = when (view) {
         "queue" -> {
             val posText = if (queue.currentIndex in queue.order.indices) {
                 "当前 ${queue.currentIndex + 1}/${queue.order.size}"
@@ -434,40 +425,46 @@ internal fun EditorLibraryState.PlaylistPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BasicText(
-                        if (playlistTab == "custom") "选择转场歌曲" else "播放列表",
+                        if (pickingStart) "选择起始歌曲" else "下一首",
                         modifier = Modifier.weight(1f),
                         style = skin.main.copy(color = skin.text, fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (playlistTab == "queue") {
-                        Chip("自动选歌", selected = songSettings != null, compact = true,
-                            enabled = host?.canReorderQueue == true || songSettings != null) {
-                            showSongSettings = true
+                    if (choosingStart && a != null) {
+                        Chip("取消", compact = true, quiet = true) {
+                            query = ""
+                            showPair(if (following) null else pair)
+                        }
+                    } else {
+                        MaterialSymbolButton(
+                            symbol = if (following) MaterialSymbol.Keep else MaterialSymbol.KeepOff,
+                            enabled = a != null,
+                            tint = if (following) skin.text else skin.muted,
+                            contentDesc = if (following) "固定当前曲对" else "恢复跟随播放"
+                        ) {
+                            showPair(if (following) pair else null)
                         }
                     }
-                    MaterialSymbolButton(
-                        symbol = if (following) MaterialSymbol.Keep else MaterialSymbol.KeepOff,
-                        enabled = true,
-                        tint = if (following) skin.text else skin.muted,
-                        contentDesc = if (following) "跟随播放（已开启）" else "跟随播放（已关闭）"
-                    ) {
-                        showPair(if (following) pair else null)
-                    }
-                    MaterialSymbolButton(MaterialSymbol.Refresh, enabled = !refreshing && !movingQueue && !movingPlaylist && scanJob == null) {
+                    val canRefresh = !refreshing && !movingQueue && !movingPlaylist &&
+                        scanJob == null && recommendations.running == null
+                    MaterialSymbolButton(MaterialSymbol.Refresh, enabled = canRefresh) {
                         refreshFromPanel()
                     }
                 }
-                SegmentedTabs(
-                    options = listOf("queue" to "队列", "playlists" to "歌单", "saved" to "已保存", "custom" to "选歌"),
-                    selected = playlistTab,
-                    onSelect = ::selectTab
-                )
-                if (playlistTab == "queue") {
-                    if (songSettings != null) {
-                        BasicText(songStatus, style = skin.sub.copy(color = skin.muted), maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                    }
+                SongSearch()
+                if (view != "recommend" && recommendations.running != null) {
+                    AnalysisProgress(recommendations)
+                }
+                if (view != "search") {
+                    val firstTab = if (pickingStart) "曲库" else "推荐"
+                    SegmentedTabs(
+                        options = listOf("recommend" to firstTab, "queue" to "队列", "playlists" to "歌单", "saved" to "已保存"),
+                        selected = playlistTab,
+                        onSelect = ::selectTab
+                    )
+                }
+                if (view == "queue") {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -504,7 +501,7 @@ internal fun EditorLibraryState.PlaylistPanel(
                 } else {
                     cardSummary?.let { Label(it, small = true) }
                 }
-                if (playlistTab == "playlists") {
+                if (view == "playlists") {
                     val pl = activePlaylist
                     if (playlists.isNotEmpty()) {
                         PlaylistToolbar(
@@ -542,20 +539,20 @@ internal fun EditorLibraryState.PlaylistPanel(
         } == true
         val canMovePlaylist = !movingPlaylist && !refreshing && scanJob == null
         val reorder = when {
-            playlistTab == "queue" && canMoveQueue -> PlaylistReorder(queueTracks, queueKeys, queue.shuffled, ::handleMoveQueue)
-            playlistTab == "playlists" && activePlaylist != null && canReorderPlaylist && canMovePlaylist ->
+            view == "queue" && canMoveQueue -> PlaylistReorder(queueTracks, queueKeys, queue.shuffled, ::handleMoveQueue)
+            view == "playlists" && activePlaylist != null && canReorderPlaylist && canMovePlaylist ->
                 PlaylistReorder(activePlaylistItems, playlistKeys) { from, to, onRejected ->
                     handleMovePlaylist(activePlaylist.id, from, to, onRejected)
                 }
             else -> null
         }
-        val visibleKeys = when (playlistTab) {
+        val visibleKeys = when (view) {
             "queue" -> queueKeys
             "playlists" -> playlistKeys
             else -> emptyList()
         }
         val playlistItems: LazyListScope.() -> Unit = {
-            when (playlistTab) {
+            when (view) {
                 "queue" -> {
                     val notes = listOfNotNull(
                         "随机播放顺序 · 关闭随机播放后可调序".takeIf { queue.shuffled && !canReorderQueue },
@@ -725,36 +722,11 @@ internal fun EditorLibraryState.PlaylistPanel(
                         }
                     }
                 }
-                "custom" -> item("custom-picker") {
-                    if (library.isNotEmpty()) {
-                        Column(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(skin.background)
-                                .border(0.5.dp, skin.line, RoundedCornerShape(8.dp)).padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            InlinePicker(library, "从这首开始", a, covers) { song ->
-                                showPair(EditorPair(song, b?.takeUnless { it.id == song.id }))
-                            }
-                            InlinePicker(library.filter { it.id != a?.id }, "下一首", b, covers) {
-                                showPair(EditorPair(a, it))
-                            }
-                            Label("仅选择要编辑的两首歌，不改变播放队列。", small = true)
-                            if (a != null) {
-                                SaltDivider()
-                                LibraryMatchPanel(matchingWorker, a, b, library, covers, onPin = { showPair(pair) }) { from, to ->
-                                    showPair(EditorPair(from, to))
-                                    playlistScroll.requestScrollToItem(0)
-                                }
-                            }
-                        }
-                    } else {
-                        Label("请先等待曲库加载完成", small = true)
-                    }
-                }
+                else -> songList?.invoke(this)
             }
         }
         val panelPalette = remember(skin) { stagePalette(skin) }
-        val (dragHighlightA, dragHighlightB) = when (playlistTab) {
+        val (dragHighlightA, dragHighlightB) = when (view) {
             "queue" -> resolveHighlightedPair(
                 tracks = queueTracks,
                 rowKeys = queueKeys,
@@ -800,7 +772,7 @@ internal fun EditorLibraryState.PlaylistPanel(
                 dragRowContent = { position ->
                     val idx = position.origin.index
                     val track = position.origin.track
-                    val rowNumber = when (playlistTab) {
+                    val rowNumber = when (view) {
                         "queue" -> queueEntries.getOrNull(idx)?.let { it.displayIndex + 1 } ?: (idx + 1)
                         "playlists" -> activePlaylist?.tracks?.getOrNull(idx)?.let { it.memberIndex + 1 } ?: (idx + 1)
                         else -> idx + 1
@@ -808,7 +780,7 @@ internal fun EditorLibraryState.PlaylistPanel(
                     PlaylistTrackRowContent(
                         track = track,
                         rowNumber = rowNumber,
-                        isCurrent = playlistTab == "queue" && idx == curQueueIdx,
+                        isCurrent = view == "queue" && idx == curQueueIdx,
                         isA = idx == dragHighlightA,
                         isB = idx == dragHighlightB,
                         emphasizeIndex = true,
@@ -827,7 +799,7 @@ internal fun EditorLibraryState.PlaylistPanel(
             val scrollToCurrent = { playlistScroll.requestScrollToItem(locateIndex) }
             if (canLocate && nativeLocate != null && locateSource != null) {
                 nativeLocate.Draw(placement, locateSource, scrollToCurrent)
-            } else if (locateButton == null) {
+            } else if (canLocate && locateButton == null) {
                 BasicButton(
                     onClick = scrollToCurrent,
                     enabled = canLocate,

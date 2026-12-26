@@ -32,6 +32,8 @@ public final class RestoreComposeIndex {
             "androidx/compose/foundation/ScrollKt.class",
             "androidx/compose/material/IconKt.class",
             "androidx/compose/material/icons/outlined/MyLocationKt.class",
+            "androidx/compose/material/icons/filled/CloseKt.class",
+            "androidx/compose/material/icons/filled/SearchKt.class",
             "androidx/compose/ui/draw/DrawModifierKt.class",
             "androidx/compose/ui/graphics/CanvasKt.class",
             "androidx/compose/ui/graphics/ImageBitmapKt.class",
