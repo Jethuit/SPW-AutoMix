@@ -39,14 +39,10 @@ internal fun StackedTimelineMinimap(
     val mover by rememberUpdatedState(onJumpCue)
     val startDrag by rememberUpdatedState(onDragStart)
     val endDrag by rememberUpdatedState(onDragEnd)
-    val lowA = remember(waveA.peaks, waveA.low) {
-        WaveformEnvelope(IntArray(waveA.peaks.size) { i -> max(waveA.peaks[i], waveA.low.getOrElse(i) { 0 }) }, useRms = true)
-    }
+    val lowA = remember(waveA.low) { WaveformEnvelope(waveA.low, useRms = true) }
     val midA = remember(waveA.mid) { WaveformEnvelope(waveA.mid, useRms = true) }
     val highA = remember(waveA.high) { WaveformEnvelope(waveA.high, useRms = true) }
-    val lowB = remember(waveB.peaks, waveB.low) {
-        WaveformEnvelope(IntArray(waveB.peaks.size) { i -> max(waveB.peaks[i], waveB.low.getOrElse(i) { 0 }) }, useRms = true)
-    }
+    val lowB = remember(waveB.low) { WaveformEnvelope(waveB.low, useRms = true) }
     val midB = remember(waveB.mid) { WaveformEnvelope(waveB.mid, useRms = true) }
     val highB = remember(waveB.high) { WaveformEnvelope(waveB.high, useRms = true) }
 

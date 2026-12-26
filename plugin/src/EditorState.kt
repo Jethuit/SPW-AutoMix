@@ -17,24 +17,53 @@ import kotlinx.coroutines.flow.first
 import kotlin.math.*
 
 internal data class TrackWaves(
-    val peaks: IntArray,
     val low: IntArray,
-    val mid: IntArray,
-    val high: IntArray,
+    val source: DspWaveform,
     val beats: DoubleArray,
     val downbeats: DoubleArray,
     val duration: Double,
     val lufs: Double,
     val keyLabel: String?
-)
+) {
+    val mid get() = source.mid
+    val high get() = source.high
+}
+
+internal fun DspTrack.displayWave(outgoing: Boolean, previous: TrackWaves? = null): TrackWaves {
+    val key = if (outgoing) profile.outroKey else profile.introKey
+    // The overview and the detailed deck use the same low-frequency samples.
+    val low = if (previous != null && previous.source === waveform) previous.low else {
+        IntArray(waveform.peaks.size) { i -> max(waveform.peaks[i], waveform.low.getOrElse(i) { 0 }) }
+    }
+    return TrackWaves(
+        low, waveform, profile.beats, profile.downbeats, profile.duration, profile.lufs,
+        key?.let { "${it.name} · ${it.camelot}" } ?: TrackAnalysisMetadata(profile).keyLabel
+    )
+}
+
+internal suspend fun PairAnalysis.editorSnapshot(previous: PairAnalysisSnapshot?) = withContext(Dispatchers.Default) {
+    PairAnalysisSnapshot(
+        a.displayWave(outgoing = true, previous = previous?.waveA),
+        b.displayWave(outgoing = false, previous = previous?.waveB),
+        recommendation.plan, recommendation.reasons, recommendation.candidates
+    )
+}
 
 internal data class PairAnalysisSnapshot(
     val waveA: TrackWaves,
     val waveB: TrackWaves,
-    val autoPlan: Plan,
+    val autoPlan: Plan?,
     val reasons: List<String>,
     val candidates: List<FusionCandidate> = emptyList()
 )
+
+internal class EditorLibrary(val tracks: List<MediaItem>) {
+    val paths = tracks.associate { playlistRowKey(it.id) to it.path }
+    private val loadedAt = System.nanoTime()
+
+    fun freshForFirstOpen(): Boolean = tracks.isNotEmpty() &&
+        System.nanoTime() - loadedAt < java.util.concurrent.TimeUnit.SECONDS.toNanos(15)
+}
 
 internal data class PairSnapshotKey(
     val pair: String,
@@ -65,12 +94,15 @@ internal data class EditorPair(
 }
 
 internal class AutoMixUiCache {
-    var library: List<MediaItem> = emptyList()
+    var initialLoad: Deferred<EditorLibrary?>? = null
+    var catalog: EditorLibrary? = null
+    val library get() = catalog?.tracks.orEmpty()
+    val initialized get() = catalog != null
+    var queueSource: Any? = null
     var queue: QueueView = QueueView()
     var playlists: List<SpwPlaylist> = emptyList()
     var selectedPlaylistId: String? = null
     var pinnedPair: EditorPair? = null
-    var initialized: Boolean = false
     val covers = PlaylistCoverStore()
     private val metadata = mutableStateMapOf<String, TrackAnalysisMetadata>()
     private val metadataOrder = LinkedHashSet<String>()
@@ -147,9 +179,10 @@ internal class EditorLibraryState(
     private val scope: CoroutineScope,
     private val canCommitState: State<Boolean>
 ) {
-    var library by mutableStateOf(cache.library)
+    var catalog by mutableStateOf(cache.catalog)
         private set
-    var queue by mutableStateOf(cache.queue)
+    val library get() = catalog?.tracks.orEmpty()
+    var queue by mutableStateOf(if (cache.queueSource === plugin.bridge?.queueStates()?.value) cache.queue else QueueView())
         private set
     var playlists by mutableStateOf(cache.playlists)
         private set
@@ -240,7 +273,7 @@ internal class EditorLibraryState(
         playlistTab = tab
     }
 
-    private suspend fun awaitMotionSettled() {
+    suspend fun awaitMotionSettled() {
         if (!canCommitState.value) snapshotFlow { canCommitState.value }.first { it }
     }
 
@@ -295,23 +328,29 @@ internal class EditorLibraryState(
     private suspend fun refreshLists(deferCommit: Boolean = false) {
         if (!cache.initialized || !deferCommit) refreshing = true
         try {
-            val activeWorker = plugin.worker
-            val tracks = withContext(Dispatchers.IO) {
-                WorkshopApi.library.getAllTracks().toCompletableFuture().get()
-                    .filter { it.path.isNotBlank() && it.id.isNotBlank() }
-            }
-            try {
-                withContext(Dispatchers.IO) { plugin.recoverSavedPairs(tracks, activeWorker) }
-            } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                WorkshopApi.ui.toast("部分曲对关联未能保存", WorkshopApi.Ui.ToastType.Warning)
+            val initial = if (deferCommit) cache.initialLoad?.await() else null
+            cache.initialLoad = null
+            // A player can remain open for hours before the first editor visit.
+            val fresh = initial?.takeIf { it.freshForFirstOpen() }
+            val previous = catalog
+            val next = fresh ?: plugin.loadEditorLibrary(plugin.worker)
+            val unchanged = previous === next || withContext(Dispatchers.Default) { previous?.tracks == next.tracks }
+            val bridge = plugin.bridge
+            val states = bridge?.queueStates()
+            val source = states?.value
+            val mapped = if (unchanged && queue === cache.queue && cache.queueSource === source) queue else {
+                withContext(Dispatchers.Default) { bridge?.queueView(source, next.tracks) ?: QueueView() }
             }
             if (deferCommit) awaitMotionSettled()
-            library = tracks
-            cache.library = tracks
-            cache.initialized = true
-            message = if (tracks.size < 2) "曲库不足两首歌曲" else ""
-            loadSpwPlaylists(tracks)
+            if (!unchanged) catalog = next
+            cache.catalog = catalog
+            if (states?.value === source) {
+                queue = mapped
+                cache.queue = mapped
+                cache.queueSource = source
+            }
+            message = if (next.tracks.size < 2) "曲库不足两首歌曲" else ""
+            loadSpwPlaylists(next.tracks)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             message = "读取曲库失败，请检查曲库读取权限"
@@ -601,21 +640,24 @@ internal class EditorLibraryState(
         val activePlaylist = activePlaylist
         LaunchedEffect(plugin, host) { refreshLists(deferCommit = true) }
 
-        LaunchedEffect(host, library) {
+        LaunchedEffect(host, catalog) {
             val bridge = host ?: return@LaunchedEffect
+            val tracks = catalog?.tracks ?: return@LaunchedEffect
             val states = bridge.queueStates()
             states.collect { state ->
-                val next = withContext(Dispatchers.Default) { bridge.queueView(state, library) }
+                if (state === cache.queueSource && queue === cache.queue) return@collect
+                val next = withContext(Dispatchers.Default) { bridge.queueView(state, tracks) }
                 awaitMotionSettled()
                 // The state can advance while mapping the library or waiting for the page animation.
                 if (states.value == state) {
                     queue = next
                     cache.queue = next
+                    cache.queueSource = state
                 }
             }
         }
 
-        val libraryPaths = remember(library) { library.associate { playlistRowKey(it.id) to it.path } }
+        val libraryPaths = catalog?.paths.orEmpty()
         val metadataPathsByKey = remember(panelView, queueEntries, activePlaylist, libraryPaths) {
             when (panelView) {
                 "queue" -> queueEntries.associate { playlistRowKey(it.queueId.toString()) to it.item.path }

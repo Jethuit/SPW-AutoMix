@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -343,6 +344,16 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             checkPermission()
             loadUserData()
             state.updates.start()
+            state.uiCache.initialLoad = state.scope.async {
+                try {
+                    loadEditorLibrary(state.worker)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    AutoMixLog.failure("曲库预加载", failure)
+                    null
+                }
+            }
             updateStatus(state, "正在识别 SPW ${pluginContext.spwVersion} 的宿主接口…")
             val loader = WorkshopApi.instance.javaClass.classLoader
             val symbolCache = dataRoot.resolve("cache/host-symbols.gz")
@@ -385,21 +396,66 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                         .onFailure { System.err.println("AutoMix 日志回收失败 · ${it.detail()}") }
                 }
             }
-            if (plans.value.isNotEmpty()) state.scope.launch {
-                try {
-                    runInterruptible(Dispatchers.IO) {
-                        val tracks = WorkshopApi.library.getAllTracks().toCompletableFuture().get()
-                        recoverSavedPairs(tracks, state.worker)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    System.err.println("AutoMix 曲对关联读取失败 · ${failure.detail()}")
-                }
-            }
         } catch (failure: Exception) {
             AutoMixLog.failure("插件启动", failure)
             updateStatus(state, "接入未启用 · ${failure.detail()}")
+        }
+    }
+
+    internal suspend fun loadEditorLibrary(expectedWorker: Worker): EditorLibrary = runInterruptible(Dispatchers.IO) {
+        val tracks = WorkshopApi.library.getAllTracks().toCompletableFuture().get()
+        try {
+            recoverSavedPairs(tracks, expectedWorker)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AutoMixLog.failure("曲对关联读取", failure)
+            EventQueue.invokeLater {
+                if (activation?.worker === expectedWorker) {
+                    WorkshopApi.ui.toast("部分曲对关联未能保存", WorkshopApi.Ui.ToastType.Warning)
+                }
+            }
+        }
+        EditorLibrary(tracks.filter { it.path.isNotBlank() && it.id.isNotBlank() })
+    }
+
+    private fun prepareEditor(state: Activation, host: HostPlayback) {
+        val cache = state.uiCache
+        val initial = cache.initialLoad ?: return
+        state.scope.launch {
+            val catalog = initial.await() ?: return@launch
+            val states = host.queueStates()
+            val source = states.value
+            val queue = host.queueView(source, catalog.tracks)
+            // Publish immutable results on the UI thread only while the first open hasn't taken over.
+            EventQueue.invokeLater {
+                if (activation !== state || cache.initialLoad !== initial) return@invokeLater
+                cache.catalog = catalog
+                if (states.value === source) {
+                    cache.queue = queue
+                    cache.queueSource = source
+                }
+                AutoMixLog.info("编辑器预加载 曲库=${catalog.tracks.size} 队列=${cache.queue.entries.size}")
+            }
+            val (a, b) = queue.nextPair ?: return@launch
+            val mode = algorithm.value
+            val analysis = analysisAlgorithm.value
+            val revision = state.worker.analysisRevision.value
+            val snapshot = try {
+                state.worker.cachedEditorPair(a.path, b.path, mode, analysis)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                AutoMixLog.failure("读取双轨预览缓存", failure)
+                null
+            } ?: return@launch
+            EventQueue.invokeLater {
+                if (activation !== state || cache.initialLoad !== initial || states.value !== source ||
+                    revision != state.worker.analysisRevision.value || mode != algorithm.value ||
+                    analysis != analysisAlgorithm.value) return@invokeLater
+                val key = PairSnapshotKey(pairKey(a.id, b.id), a.path, b.path, mode, analysis, cache.analysisRevision)
+                cache.pairCache.putIfAbsent(key, snapshot)
+            }
         }
     }
 
@@ -865,6 +921,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             preAnalyzeFollowing(state, host)
             if (activePlans.value.isNotEmpty()) host.rescheduleAutomix()
         }
+        if (navigation.isSuccess && activation === state) prepareEditor(state, host)
     }
 
     override fun stop() {

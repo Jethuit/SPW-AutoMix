@@ -88,6 +88,7 @@ internal class RecommendationState(
             pending = null
             try {
                 val snapshot = worker.libraryIndex(anchor, library)
+                editor.awaitMotionSettled()
                 if (index == null) message = ""
                 index = snapshot
             } catch (cancelled: CancellationException) {
@@ -100,7 +101,7 @@ internal class RecommendationState(
         LaunchedEffect(current, completed, dimensions) {
             if (current == null) return@LaunchedEffect
             // Manual indexing publishes each vector before advancing the progress counter.
-            ready = current.songs.count { it.ready }
+            ready = withContext(Dispatchers.Default) { current.songs.count { it.ready } }
             if (ready < 2 || !current.songs.first().ready) {
                 matching = false
                 matches = emptyList()
@@ -135,7 +136,7 @@ internal fun rememberRecommendations(editor: EditorLibraryState): Recommendation
     val library = editor.library
     val anchor = editor.displayedPair.outgoing ?: library.firstOrNull()
     // Keep the job alive across B-track previews, search and tab changes. A new source invalidates the batch.
-    return key(anchor?.id, anchor?.path, library, revision) {
+    return key(anchor?.id, anchor?.path, editor.catalog, revision) {
         val scope = rememberCoroutineScope()
         val state = remember { RecommendationState(editor, scope) }
         state.Observe(anchor, library, dimensions)

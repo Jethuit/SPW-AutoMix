@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -193,9 +194,7 @@ internal fun DeckStage(
         val cue = if (idx == 0) plan.cueA else plan.cueB
         val span = plan.duration / 0.76
         val left = cue - 0.12 * span
-        val low = remember(tw.peaks, tw.low) {
-            WaveformEnvelope(IntArray(tw.peaks.size) { i -> max(tw.peaks[i], tw.low.getOrElse(i) { 0 }) })
-        }
+        val low = remember(tw.low) { WaveformEnvelope(tw.low) }
         val mid = remember(tw.mid) { WaveformEnvelope(tw.mid) }
         val high = remember(tw.high) { WaveformEnvelope(tw.high) }
 
@@ -426,6 +425,10 @@ internal fun DeckStage(
                 .fillMaxWidth()
                 .clip(wellShape)
                 .border(1.dp, palette.wellBorder, wellShape)
+                .drawWithContent {
+                    drawContent()
+                    if (AutoMixNav.active) AutoMixNav.timing?.waveformDrawn()
+                }
         ) {
             Box(Modifier.fillMaxWidth().then(if (glassReady) Modifier.glassSource(stageGlass) else Modifier)) {
                 Column(Modifier.fillMaxWidth()) {

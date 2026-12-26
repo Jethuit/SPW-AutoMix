@@ -71,7 +71,7 @@ internal fun PairWorkspace(
     val cache = plugin.uiCache
     val snapshotKey = PairSnapshotKey(planKey, a.path, b.path, algorithm, analysisAlgorithm, cache.analysisRevision)
     val cachedPair = remember(plugin.uiCache, snapshotKey) { cache.pairCache[snapshotKey] }
-    var analyzing by remember(snapshotKey) { mutableStateOf(cachedPair == null) }
+    var analyzing by remember(snapshotKey) { mutableStateOf(cachedPair?.autoPlan == null) }
     var rendering by remember { mutableStateOf(false) }
     var waveA by remember(snapshotKey) { mutableStateOf(cachedPair?.waveA) }
     var waveB by remember(snapshotKey) { mutableStateOf(cachedPair?.waveB) }
@@ -150,34 +150,16 @@ internal fun PairWorkspace(
         isPlaying = false
         playheadSec = null
         hoveredPlan = null
-        analyzing = cachedPair == null
+        analyzing = cachedPair?.autoPlan == null
         editError = null
         try {
             val data = plugin.worker.analyzePair(a.path, b.path, algorithm)
-            fun DspTrack.displayWave(outgoing: Boolean): TrackWaves {
-                val key = if (outgoing) profile.outroKey else profile.introKey
-                return TrackWaves(
-                    peaks = waveform.peaks,
-                    low = waveform.low,
-                    mid = waveform.mid,
-                    high = waveform.high,
-                    beats = profile.beats,
-                    downbeats = profile.downbeats,
-                    duration = profile.duration,
-                    lufs = profile.lufs,
-                    keyLabel = key?.let { "${it.name} · ${it.camelot}" } ?: TrackAnalysisMetadata(profile).keyLabel
-                )
-            }
-            val nextWaveA = data.a.displayWave(outgoing = true)
-            val nextWaveB = data.b.displayWave(outgoing = false)
-            val snapshot = PairAnalysisSnapshot(
-                nextWaveA, nextWaveB, data.recommendation.plan, data.recommendation.reasons, data.recommendation.candidates
-            )
+            val snapshot = data.editorSnapshot(cachedPair)
             if (!canCommitState) snapshotFlow { canCommitState }.first { it }
             if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
             cache.pairCache[snapshotKey] = snapshot
-            waveA = nextWaveA
-            waveB = nextWaveB
+            waveA = snapshot.waveA
+            waveB = snapshot.waveB
             recommended = snapshot.autoPlan
             onTrackAnalyzed(a.path, TrackAnalysisMetadata(data.a.profile))
             onTrackAnalyzed(b.path, TrackAnalysisMetadata(data.b.profile))
@@ -189,22 +171,18 @@ internal fun PairWorkspace(
                 if (completeA === data.a && completeB === data.b) return@LaunchedEffect
                 if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
                 val completed = plugin.worker.analyzePair(a.path, b.path, algorithm)
-                val updated = completed.recommendation
+                val updated = completed.editorSnapshot(snapshot)
                 if (!canCommitState) snapshotFlow { canCommitState }.first { it }
                 if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
-                val completedWaveA = completed.a.displayWave(outgoing = true)
-                val completedWaveB = completed.b.displayWave(outgoing = false)
-                waveA = completedWaveA
-                waveB = completedWaveB
+                waveA = updated.waveA
+                waveB = updated.waveB
                 onTrackAnalyzed(a.path, TrackAnalysisMetadata(completed.a.profile))
                 onTrackAnalyzed(b.path, TrackAnalysisMetadata(completed.b.profile))
                 // Update the automatic baseline only. A manual draft or saved transition still takes priority.
-                recommended = updated.plan
+                recommended = updated.autoPlan
                 reasons = updated.reasons
                 candidates = updated.candidates
-                cache.pairCache[snapshotKey] = PairAnalysisSnapshot(
-                    completedWaveA, completedWaveB, updated.plan, updated.reasons, updated.candidates
-                )
+                cache.pairCache[snapshotKey] = updated
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
