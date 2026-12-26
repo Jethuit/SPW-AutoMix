@@ -282,35 +282,71 @@ internal fun SwitchTile(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PickerSong(
+    track: MediaItem, covers: PlaylistCoverStore, modifier: Modifier = Modifier, detail: String = track.artist
+) {
+    val skin = LocalSkin.current
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        PlaylistCover(track.id, covers, playlistCoverSize)
+        Column(Modifier.weight(1f)) {
+            BasicText(track.title, style = skin.main.copy(color = skin.text),
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (detail.isNotBlank()) BasicText(detail, style = skin.sub.copy(color = skin.muted),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @Composable
 internal fun InlinePicker(
     tracks: List<MediaItem>,
     label: String,
     current: MediaItem?,
+    covers: PlaylistCoverStore,
     choose: (MediaItem) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
+    var browsing by remember { mutableStateOf(false) }
+    var page by remember(query, tracks, browsing) { mutableStateOf(0) }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Label(current?.let { "$label · ${it.title} · ${it.artist}" } ?: "$label · 请选择", small = true)
+        Label(label, small = true)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (current != null) PickerSong(current, covers, Modifier.weight(1f))
+            else Box(Modifier.weight(1f)) { Label("请选择歌曲") }
+            Chip(if (browsing) "收起" else "浏览", compact = true) { browsing = !browsing }
+        }
         ItemEdit(
             text = query,
             onChange = { query = it.filterNot { char -> char == '\n' || char == '\r' } },
             hint = "输入歌名或歌手筛选…",
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "搜索$label" }
         )
+        if (query.isBlank() && !browsing) return@Column
         val matches = remember(query, tracks) {
             tracks.asSequence()
                 .filter { query.isBlank() || it.title.contains(query, true) || it.artist.contains(query, true) }
-                .take(6)
                 .toList()
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (t in matches) {
-                Chip("${t.title} · ${t.artist}", selected = t.id == current?.id, compact = true) {
+        if (matches.isEmpty()) Label("没有匹配的歌，换个歌名或歌手试试。", small = true)
+        for (track in matches.drop(page * 6).take(6)) {
+            val isCurrent = track.id == current?.id
+            val background = if (isCurrent) LocalSkin.current.accent.copy(alpha = 0.12f) else Color.Transparent
+            val row = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(background)
+                .semantics { selected = isCurrent }
+                .clickable(role = Role.RadioButton) {
                     query = ""
-                    choose(t)
-                }
+                    browsing = false
+                    page = 0
+                    choose(track)
+                }.padding(4.dp)
+            PickerSong(track, covers, row)
+        }
+        if (matches.size > 6) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Chip("上一页", compact = true, enabled = page > 0) { page-- }
+                Label("${page + 1} / ${(matches.size + 5) / 6}", small = true)
+                Chip("下一页", compact = true, enabled = (page + 1) * 6 < matches.size) { page++ }
             }
         }
     }

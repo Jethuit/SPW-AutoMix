@@ -120,8 +120,15 @@ internal data class TransitionWindow(
     val entryMs: Long,
     val durationMs: Long,
     val leadMs: Long,
-    val nominalMs: Long
+    val nominalMs: Long,
+    val tempo: MixTempo? = null
 ) {
+    fun sourceDurationMs(outgoing: Boolean) =
+        tempo?.let { (it.sourceSeconds(outgoing) * 1000).roundToLong() } ?: durationMs
+
+    fun sourceOffset(fraction: Double, outgoing: Boolean): Double =
+        tempo?.sourceOffset(fraction, outgoing) ?: (durationMs * fraction / 1000.0)
+
     val phaseStart get() = leadMs.toDouble() / nominalMs
     val phaseEnd get() = (leadMs + durationMs).toDouble() / nominalMs
     val previewBeforeMs get() = min(startMs, leadMs + 3000L)
@@ -357,6 +364,10 @@ internal data class Plan @JvmOverloads constructor(
     val originalDuration get() = bars * 240.0 / bpmA
     val duration get() = beatTempo?.duration ?: originalDuration
 
+    /** Relative time in the original recording for a point on the shared playback clock. */
+    fun sourceOffset(phase: Double, outgoing: Boolean): Double =
+        beatTempo?.sourceOffset(phase, outgoing) ?: (phase * originalDuration)
+
     fun tempoFor(window: TransitionWindow) = beatTempo?.takeIf {
         window.leadMs == 0L && window.durationMs == window.nominalMs
     }
@@ -369,8 +380,8 @@ internal data class Plan @JvmOverloads constructor(
         val length = listOf(4, 2, 1).firstOrNull { it <= bars && canAlignBeatMatch(bpmA, bpmB, it) } ?: 1
         val center = (bars * 4 * pivot).roundToInt().coerceIn(2 * length, 4 * bars - 2 * length)
         val phase = map.beatPhase(center)
-        val centerA = cueA + map.sourcePhase(phase, true) * map.sourceSeconds(true)
-        val centerB = cueB + map.sourcePhase(phase, false) * map.sourceSeconds(false)
+        val centerA = cueA + map.sourceOffset(phase, true)
+        val centerB = cueB + map.sourceOffset(phase, false)
         val lead = minOf(centerA, centerB, 2 * length * periodA)
         return copy(cueA = centerA - lead, cueB = centerB - lead, bars = length,
             swap = (lead / (4 * length * periodA)).coerceIn(0.05, 0.95), tempo = null)
@@ -492,7 +503,7 @@ internal data class Plan @JvmOverloads constructor(
         beatTempo?.let {
             // A complete beat map consumes different source lengths on the two decks.
             if (!it.fitsSources(lengthA - start, lengthB - effectiveEntry)) return null
-            return TransitionWindow(start, effectiveEntry, nominal, lead, nominal)
+            return TransitionWindow(start, effectiveEntry, nominal, lead, nominal, it)
         }
         val available = minOf(nominal - lead, lengthA - start, lengthB - effectiveEntry)
         if (available < MIN_OVERLAP_MS) return null

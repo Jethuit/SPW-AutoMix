@@ -85,6 +85,12 @@ internal fun EditorLibraryState.PlaylistPanel(
 ) {
     val skin = LocalSkin.current
     val pair = displayedPair
+    val songSettings by plugin.songSelection.collectAsState()
+    val songStatus by plugin.songStatus.collectAsState()
+    var showSongSettings by remember { mutableStateOf(false) }
+    if (showSongSettings && !LocalAutoMixPageClosing.current) {
+        SongSelectionDialog(plugin, songSettings) { showSongSettings = false }
+    }
     val (a, b, selectedPairKeys) = pair
     val queueEntries = queue.entries
     val queueTracks = remember(queueEntries) { queueEntries.map { it.item } }
@@ -428,12 +434,18 @@ internal fun EditorLibraryState.PlaylistPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BasicText(
-                        "播放列表",
+                        if (playlistTab == "custom") "选择转场歌曲" else "播放列表",
                         modifier = Modifier.weight(1f),
                         style = skin.main.copy(color = skin.text, fontWeight = FontWeight.SemiBold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (playlistTab == "queue") {
+                        Chip("自动选歌", selected = songSettings != null, compact = true,
+                            enabled = host?.canReorderQueue == true || songSettings != null) {
+                            showSongSettings = true
+                        }
+                    }
                     MaterialSymbolButton(
                         symbol = if (following) MaterialSymbol.Keep else MaterialSymbol.KeepOff,
                         enabled = true,
@@ -447,11 +459,15 @@ internal fun EditorLibraryState.PlaylistPanel(
                     }
                 }
                 SegmentedTabs(
-                    options = listOf("queue" to "队列", "playlists" to "歌单", "saved" to "已保存", "custom" to "自选"),
+                    options = listOf("queue" to "队列", "playlists" to "歌单", "saved" to "已保存", "custom" to "选歌"),
                     selected = playlistTab,
                     onSelect = ::selectTab
                 )
                 if (playlistTab == "queue") {
+                    if (songSettings != null) {
+                        BasicText(songStatus, style = skin.sub.copy(color = skin.muted), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                    }
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -716,11 +732,19 @@ internal fun EditorLibraryState.PlaylistPanel(
                                 .border(0.5.dp, skin.line, RoundedCornerShape(8.dp)).padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            InlinePicker(library.filter { it.id != b?.id }, "A · 退出曲", a) {
-                                selectPair(EditorPair(it, b))
+                            InlinePicker(library, "从这首开始", a, covers) { song ->
+                                showPair(EditorPair(song, b?.takeUnless { it.id == song.id }))
                             }
-                            InlinePicker(library.filter { it.id != a?.id }, "B · 进入曲", b) {
-                                selectPair(EditorPair(a, it))
+                            InlinePicker(library.filter { it.id != a?.id }, "下一首", b, covers) {
+                                showPair(EditorPair(a, it))
+                            }
+                            Label("仅选择要编辑的两首歌，不改变播放队列。", small = true)
+                            if (a != null) {
+                                SaltDivider()
+                                LibraryMatchPanel(matchingWorker, a, b, library, covers, onPin = { showPair(pair) }) { from, to ->
+                                    showPair(EditorPair(from, to))
+                                    playlistScroll.requestScrollToItem(0)
+                                }
                             }
                         }
                     } else {

@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Package,
     [string]$Toolchain = "$PSScriptRoot/../../spw status/build/tools",
     [string]$HostJar = "E:/SteamLibrary/steamapps/common/Salt Player for Windows/app/ffmpeg-x64.dll",
-    [string]$RuntimeJava
+    [string]$RuntimeJava,
+    [string]$BaselinePackage
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,7 +38,7 @@ try {
     $compileClasspath += @(Get-ChildItem "$work/plugin/lib/*.jar" | Select-Object -ExpandProperty FullName)
     & $compilerJava -cp "$kotlinLib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib `
         -classpath ($compileClasspath -join ';') "-Xfriend-paths=$pluginClasses" -jvm-target 25 -d $testClasses `
-        "$PSScriptRoot/AutoCueTests.kt" "$PSScriptRoot/../test/SpotifyMixTests.kt" `
+        "$PSScriptRoot/AutoCueTests.kt" "$PSScriptRoot/../test/SpotifyMixTests.kt" "$PSScriptRoot/CompareFusion.kt" `
         "$PSScriptRoot/../test/SpotifySequenceTests.kt" `
         "$PSScriptRoot/../test/SpotifySectionTests.kt" "$PSScriptRoot/../test/SpotifyCueTests.kt" `
         "$PSScriptRoot/../test/TimeStretchTests.kt" "$PSScriptRoot/../test/LiveTempoTests.kt"
@@ -52,6 +53,21 @@ try {
     Write-Output 'SpotifyMixTests'
     & $RuntimeJava @javaOptions -cp "$testClasses;$classpath" automix.SpotifyMixTestsKt $work
     $results.SpotifyMixTests = $LASTEXITCODE
+    if ($BaselinePackage -and $results.SpotifyMixTests -eq 0) {
+        $baselinePath = (Resolve-Path -LiteralPath $BaselinePackage).ProviderPath
+        [IO.Compression.ZipFile]::ExtractToDirectory($baselinePath, "$work/baseline")
+        $baselineClasspath = "$testClasses;$work/baseline/classes;$work/baseline/lib/*;$kotlinLib/kotlin-stdlib.jar;$hostPath"
+        $reportDir = New-Item -ItemType Directory -Force -Path "$PSScriptRoot/../build/reports"
+        $version = [IO.Path]::GetFileNameWithoutExtension($packagePath)
+        $report = Join-Path $reportDir.FullName "fusion-comparison-$version.tsv"
+        Write-Output 'CompareFusion'
+        & $RuntimeJava @javaOptions -cp $baselineClasspath automix.CompareFusionKt "$work/audition"
+        $results.Baseline = $LASTEXITCODE
+        if ($results.Baseline -eq 0) {
+            & $RuntimeJava @javaOptions -cp "$testClasses;$classpath" automix.CompareFusionKt "$work/audition" $report
+            $results.CompareFusion = $LASTEXITCODE
+        }
+    }
     Write-Output 'HostProbe'
     & $RuntimeJava @javaOptions -cp $classpath "$PSScriptRoot/HostProbe.java" --symbol-cache "$work/host-symbols.gz"
     $results.HostProbe = $LASTEXITCODE

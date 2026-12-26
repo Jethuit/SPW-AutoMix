@@ -12,10 +12,24 @@
       },
       {
         "type": "button",
+        "title": "Gemini API Key",
+        "summary": "使用当前 Windows 账户加密保存或清除密钥。手动分析、建库或开启自动补建、Gemini 自动转场后，可能向 Google 上传音频片段并消耗额度。",
+        "arrow_type": "arrow",
+        "on_click": "automix.MainPlugin.configureGemini"
+      },
+      {
+        "type": "button",
         "title": "播放接入状态",
         "summary": "需在 SPW 播放设置中开启智能过渡（AutoMix），切歌时自动接管生效。",
         "arrow_type": "none",
         "on_click": "automix.MainPlugin.showStatus"
+      },
+      {
+        "type": "button",
+        "title": "打开诊断日志目录",
+        "summary": "查看 AI 找切点、音频分析和实播异常。日志仅保存在本机，最多保留两份。",
+        "arrow_type": "arrow",
+        "on_click": "automix.MainPlugin.openLogs"
       }
     ]
   }]

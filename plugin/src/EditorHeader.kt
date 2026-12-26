@@ -97,10 +97,18 @@ internal fun EditorHeaderActions(
     algorithm: MixAlgorithm,
     analysisAlgorithm: AnalysisAlgorithm
 ) {
-    val mixOptions = remember {
-        listOf(
+    val automatic by plugin.automatic.collectAsState()
+    val status by plugin.automaticStatus.collectAsState()
+    var configure by remember { mutableStateOf(false) }
+    val closing = LocalAutoMixPageClosing.current
+    LaunchedEffect(closing) { if (closing) configure = false }
+    if (configure && !closing) AutomaticTransitionDialog(plugin, automatic) { configure = false }
+    val mixOptions = remember(automatic, status) {
+        listOf<HeaderOption<MixAlgorithm?>>(
             HeaderOption(MixAlgorithm.Original, MixAlgorithm.Original.label, "原版低频平衡过渡"),
-            HeaderOption(MixAlgorithm.Spotify, MixAlgorithm.Spotify.label, "多特征与短时响度规划")
+            HeaderOption(MixAlgorithm.Spotify, MixAlgorithm.Spotify.label, "多特征与短时响度规划"),
+            HeaderOption(MixAlgorithm.Fusion, "本地 AI", "本机规划转场，不上传音频"),
+            HeaderOption(null, "Gemini 自动转场", if (automatic == null) "配置上传范围和每日上限" else status)
         )
     }
     val analysisOptions = remember {
@@ -128,8 +136,14 @@ internal fun EditorHeaderActions(
             symbol = MaterialSymbol.Route,
             menuTitle = "规划算法",
             options = mixOptions,
-            selected = algorithm,
-            onSelect = { next -> runCatching { plugin.selectAlgorithm(next) } }
+            selected = algorithm.takeIf { automatic == null },
+            onSelect = { next ->
+                if (next == null) configure = true
+                else runCatching { plugin.selectAlgorithm(next) }.onFailure {
+                    com.xuncorp.spw.workshop.api.WorkshopApi.ui.toast("规划算法保存失败",
+                        com.xuncorp.spw.workshop.api.WorkshopApi.Ui.ToastType.Error)
+                }
+            }
         )
         HeaderAlgorithmMenuButton(
             symbol = MaterialSymbol.GraphicEq,

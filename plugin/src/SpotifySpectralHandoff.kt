@@ -80,7 +80,10 @@ internal object SpotifySpectralHandoff {
         val bass: Double, val pivot: Double, val focused: Boolean, val centered: Boolean
     )
 
-    fun plan(a: DspProfile, b: DspProfile, x: DspMixFeatures?, y: DspMixFeatures?, reason: String): DspRecommendation {
+    fun plan(
+        a: DspProfile, b: DspProfile, x: DspMixFeatures?, y: DspMixFeatures?, reason: String,
+        alternatives: GAlternatives? = null
+    ): DspRecommendation {
         val bpmA = a.outroBpm ?: a.bpm
         val bpmB = b.introBpm ?: b.bpm
         val out = Timeline(a, x)
@@ -88,21 +91,40 @@ internal object SpotifySpectralHandoff {
         val fullSpectrum = x != null && y != null
         var best: Choice? = null
         var compared = 0
+        fun buildPlan(choice: Choice): Plan {
+            // Restore the incoming low end before the handoff.
+            val eq = if (choice.bass > 0.14) "bass-cut-long" else "none"
+            return Plan(
+                milliseconds(choice.a.cue), milliseconds(choice.b.cue), bpmA, bpmB, choice.bars,
+                if (choice.focused) "mix-handoff" else "mix-power",
+                eq != "none", choice.pivot, eq = eq
+            )
+        }
         fun search(bars: Int, centered: Boolean) {
             val seconds = minOf(bars * 240.0 / bpmA, a.duration, b.duration)
+            if (alternatives != null && seconds < bars * 240.0 / bpmA) return
             val outgoing = windows(out, seconds, outgoing = true, centered)
             val incoming = windows(into, seconds, outgoing = false, centered)
             for (from in outgoing) {
                 checkDspInterrupted()
                 for (to in incoming) {
-                    val limit = best?.cost ?: Double.POSITIVE_INFINITY
-                    val choice = evaluate(from, to, bars, fullSpectrum, centered, limit)
-                    if (choice != null) best = choice
                     compared++
+                    val limit = best?.cost ?: Double.POSITIVE_INFINITY
+                    val cutoff = if (alternatives == null) limit else limit + .12
+                    val choice = evaluate(from, to, bars, fullSpectrum, centered, cutoff) ?: continue
+                    if (alternatives != null && !alternatives.offer(choice.cost, buildPlan(choice))) continue
+                    if (choice.cost < limit) best = choice
                 }
             }
         }
-        if (minOf(a.duration, b.duration) * 1000 >= Plan.MIN_OVERLAP_MS) {
+        if (alternatives != null) {
+            search(4, centered = false)
+            search(8, centered = false)
+            if (best == null) {
+                search(2, centered = false)
+                if (fullSpectrum && out.hasGrid && into.hasGrid) search(2, centered = true)
+            }
+        } else if (minOf(a.duration, b.duration) * 1000 >= Plan.MIN_OVERLAP_MS) {
             for (bars in 1..2) search(bars, centered = false)
             // At incompatible tempos a single shared accent can still carry a
             // short handoff. Keep both decks at native speed and snap disabled.
@@ -114,14 +136,7 @@ internal object SpotifySpectralHandoff {
             Plan(a.duration, 0.0, bpmA, bpmB, 1, "off", false, 0.5),
             listOf("G算法 · 可用音频不足以重叠，直接衔接")
         )
-        // Restore the incoming low end before the handoff. Cutting both lows
-        // at the same time leaves a hole in slower bass-heavy passages.
-        val eq = if (choice.bass > 0.14) "bass-cut-long" else "none"
-        val plan = Plan(
-            milliseconds(choice.a.cue), milliseconds(choice.b.cue), bpmA, bpmB, choice.bars,
-            if (choice.focused) "mix-handoff" else "mix-power",
-            eq != "none", choice.pivot, eq = eq
-        )
+        val plan = buildPlan(choice)
         val duration = minOf(plan.duration, a.duration - plan.cueA, b.duration - plan.cueB)
         val sources = if (fullSpectrum) "响度、音色和频段重叠" else "可用的响度和低频特征"
         val mode = if (choice.centered) "不锁拍淡化，仅在交接点对齐一次强拍" else "不锁拍淡化"

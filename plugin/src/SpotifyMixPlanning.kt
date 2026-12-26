@@ -10,7 +10,8 @@ import kotlin.math.sqrt
 
 internal enum class MixAlgorithm(val label: String) {
     Original("J算法"),
-    Spotify("G算法")
+    Spotify("G算法"),
+    Fusion("AI")
 }
 
 internal object SpotifyMixPlanning {
@@ -47,19 +48,28 @@ internal object SpotifyMixPlanning {
 
     fun transition(
         a: DspProfile, b: DspProfile, x: DspMixFeatures?, y: DspMixFeatures?,
-        dropsA: Set<Double> = emptySet(), dropsB: Set<Double> = emptySet()
+        dropsA: Set<Double> = emptySet(), dropsB: Set<Double> = emptySet(),
+        alternatives: GAlternatives? = null
     ): DspRecommendation {
         if (x == null || y == null) {
-            return SpotifySpectralHandoff.plan(a, b, x, y, "逐拍特征不完整")
+            return SpotifySpectralHandoff.plan(a, b, x, y, "逐拍特征不完整", alternatives)
         }
         if (minOf(a.bpmConfidence, b.bpmConfidence) < 0.35 || a.beats.size < 5 || b.beats.size < 5) {
-            return SpotifySpectralHandoff.plan(a, b, x, y, "拍网可靠度不足")
+            return SpotifySpectralHandoff.plan(a, b, x, y, "拍网可靠度不足", alternatives)
         }
 
         val out = Deck(a, x, dropsA)
         val into = Deck(b, y, dropsB)
-        val match = search(out, into, Grid.Downbeat) ?: search(out, into, Grid.Beat)
-            ?: return SpotifySpectralHandoff.plan(a, b, x, y, "原速拍点漂移过大或可用拍点窗口不足")
+        val match = if (alternatives == null) {
+            search(out, into, Grid.Downbeat, intArrayOf(4, 2, 8, 1))
+                ?: search(out, into, Grid.Beat, intArrayOf(4, 2, 1))
+        } else {
+            // AI keeps complete phrases ahead of short fallback windows.
+            search(out, into, Grid.Downbeat, intArrayOf(4, 8), alternatives)
+                ?: search(out, into, Grid.Beat, intArrayOf(4, 8), alternatives)
+                ?: search(out, into, Grid.Downbeat, intArrayOf(2), alternatives)
+                ?: search(out, into, Grid.Beat, intArrayOf(2), alternatives)
+        } ?: return SpotifySpectralHandoff.plan(a, b, x, y, "原速拍点漂移过大或可用拍点窗口不足", alternatives)
         val chosen = match.candidate
         val plan = chosen.plan
         val rhythm = if (chosen.ratio.straight) match.grid.label else "倍半速${match.grid.label}"
@@ -74,11 +84,12 @@ internal object SpotifyMixPlanning {
         ))
     }
 
-    private fun search(out: Deck, into: Deck, grid: Grid): Match? {
+    private fun search(
+        out: Deck, into: Deck, grid: Grid, lengths: IntArray, alternatives: GAlternatives? = null
+    ): Match? {
         var compared = 0
         var best: Candidate? = null
         var bestCost = Double.POSITIVE_INFINITY
-        val lengths = if (grid == Grid.Downbeat) intArrayOf(4, 2, 8, 1) else intArrayOf(4, 2, 1)
         val ratios = listOf(BeatRatio(1, 1), BeatRatio(1, 2), BeatRatio(2, 1))
         val entrances = mutableMapOf<Int, List<Span>>()
         for (bars in lengths) {
@@ -111,13 +122,15 @@ internal object SpotifyMixPlanning {
                 var winner: Candidate? = null
                 var absoluteCost = 0.0
                 for ((score, candidate) in ranked.take(24)) {
-                    if (score >= localBest) break
+                    if (alternatives == null && score >= localBest) break
                     val blend = SpotifyBlendCost.estimate(candidate.plan, out.levels, into.levels,
                         out.features, into.features)
+                    val total = candidate.absolute + candidate.penalty + blend
+                    if (alternatives != null && !alternatives.offer(total, candidate.plan)) continue
                     if (score + blend < localBest) {
                         localBest = score + blend
                         winner = candidate
-                        absoluteCost = candidate.absolute + candidate.penalty + blend
+                        absoluteCost = total
                     }
                 }
                 if (winner != null && absoluteCost < bestCost) {

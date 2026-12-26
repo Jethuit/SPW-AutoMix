@@ -1,0 +1,1334 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://generativelanguage.googleapis.com; base-uri 'none'; form-action 'none'">
+<title>AutoMix · 音乐向量实验室</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#152e34;--dim:#53676d;--line:#dbe3e2;--teal:#08665d;--mint:#d9f4e8;--warn:#984419}
+body{margin:0;color:var(--ink);background:#f2f5f3;font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1160px,95%);margin:32px auto 64px}
+h1,h2,h3,p{margin:0}h1{font-size:26px;line-height:1.3;letter-spacing:-.4px}h2{font-size:18px}h3{font-size:15px}
+small,.hint,footer{font-size:13px;color:var(--dim)}
+.row,header,nav{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+header{margin-bottom:22px}.right{margin-left:auto}.grow{flex:1;min-width:0}.space{margin-top:14px}
+.logo{display:flex;align-items:center;justify-content:center;gap:3px;width:54px;height:54px;border-radius:16px;background:var(--ink)}
+.logo i{width:4px;border-radius:5px;background:#96efca}
+.logo i:nth-child(2){background:#ffba81}
+.brand{font:700 11px/1.6 "Segoe UI",sans-serif;letter-spacing:2px;color:var(--teal)}
+button,input,select{font:inherit;color:inherit;background:white;border:1px solid #cbd7d6;padding:8px 12px;border-radius:9px;min-width:0;max-width:100%}
+button,select,summary{cursor:pointer}button{font-weight:600;transition:background .12s}
+button.primary{background:var(--teal);color:white;border-color:transparent}
+button:enabled:hover{border-color:var(--teal);background:#e2f3ec}
+button.primary:enabled:hover{background:#084c47}
+button:disabled{opacity:.43;cursor:default}
+button.flat{background:transparent;border-color:transparent;color:var(--teal)}
+button.small{font-size:13px;padding:5px 9px}
+:focus-visible{outline:3px solid #eea666;outline-offset:2px}
+[hidden]{display:none!important}
+section,details.panel{padding:20px;background:white;border:1px solid var(--line);border-radius:17px;margin:14px 0;box-shadow:0 3px 8px #12302e04}
+#drop{display:block;width:100%;border:1.5px dashed #99bcb4;border-radius:18px;text-align:center;padding:36px 12px;background:#e5f2ed}
+#drop strong{display:block;font-size:20px;margin:8px auto}
+#drop span{display:inline-block;border-radius:50%;width:43px;line-height:43px;color:white;background:var(--teal);font-size:25px;font-weight:400}
+body.drag main{outline:3px dashed var(--teal);outline-offset:6px}
+#key{width:196px}label{font-size:13px;color:var(--dim)}label select,label input{font-size:14px;color:var(--ink)}
+#status,#storage{color:var(--warn);font-size:14px;overflow-wrap:anywhere}
+#status:not(:empty),#storage:not(:empty){margin-top:8px}
+progress{width:100%;height:7px;accent-color:var(--teal);display:block;margin:12px 0 8px}
+#meter{font-size:14px;color:var(--teal);font-weight:600}
+#count{color:var(--teal);font-size:14px}
+summary{font-weight:600}summary small{font-weight:400;margin-left:8px}
+#collection{max-height:380px;overflow:auto}
+.track{padding:12px 0;border-top:1px solid var(--line)}
+.track .name{flex:1 1 220px}
+.name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chips button{font-size:13px;font-weight:400;padding:5px 8px;border-radius:7px}
+.ok{color:var(--teal);background:#e4f5ed;border-color:transparent}.failed{color:var(--warn);background:#fff1e6}
+#editor{padding:12px;background:#f2f5f3;border-radius:12px}#editor input{width:90px}
+nav{gap:4px;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px}
+nav button{border-color:transparent;color:var(--dim)}
+nav button[aria-pressed=true]{background:var(--ink);color:white}
+#source,#scope{max-width:min(400px,100%)}
+#query{flex:1 1 220px}
+#player{background:var(--ink);border-radius:12px;color:white;padding:14px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto;gap:12px;align-items:center}
+.deck{background:#234249;border:1px solid transparent;color:white;text-align:left}
+.deck small,#player .hint{color:#b7d2d3}.deck b{color:#95edc5;margin-right:7px}
+#player .deck:enabled:hover,#player .playing{border-color:#95edc5;background:#30575c}
+.deck span,.deck small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#player #join{font-size:13px}#playPair{background:#a1f0cf;color:var(--ink);border-color:transparent}
+#stop{color:white;background:transparent;border-color:#5f797b}
+#playState{grid-column:1/-1;font-size:13px}
+.result{padding:12px 4px;display:grid;grid-template-columns:28px minmax(0,1fr) minmax(96px,18%) auto;gap:15px;align-items:center;border-bottom:1px solid var(--line)}
+#activity{max-width:100%;overflow-wrap:anywhere}#guide,#playState{overflow-wrap:anywhere}
+.result:last-child{border-bottom:0}.rank{font:14px Consolas,monospace;color:#638181}
+.score{text-align:right;color:var(--teal);font-weight:700}
+.bar{height:5px;background:#edf2f1;border-radius:5px;overflow:hidden;margin-top:5px}.bar i{background:#2e9881;height:100%;display:block}
+.scroll{overflow:auto;max-height:570px}
+table{border-spacing:3px;width:100%;font-size:13px}
+th{background:white;position:sticky;top:0;z-index:1;min-width:61px;text-align:center;padding:6px}
+th:first-child{left:0;text-align:left;max-width:175px;min-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+thead th:first-child{z-index:2}
+td{text-align:center;padding:0}td button{padding:10px 3px;width:100%;border:0;border-radius:6px;font-size:13px}
+td button:enabled:hover{outline:2px solid #dd823f}
+#scatter{width:100%;display:block;background:#f6faf8;border-radius:12px;margin-top:10px}
+#scatter circle{cursor:pointer;stroke:white;stroke-width:1.4px}
+#scatter circle:hover,#scatter circle:focus{stroke:var(--ink);stroke-width:3px}
+#scatter text{fill:var(--dim);font-size:12px;pointer-events:none}
+.legend{display:inline-block;width:10px;height:10px;border-radius:100%;margin:0 5px 0 10px}
+footer{margin:18px 4px}
+@media(max-width:760px){
+ main{margin:18px auto}section,details.panel{padding:13px}
+ header .right{width:100%;margin-left:0}h1{font-size:22px}
+ #player{grid-template-columns:1fr;gap:6px}#arrow{display:none}
+ #source,#scope{width:100%}
+ .result{grid-template-columns:minmax(0,1fr) 60px auto;gap:7px}
+ .rank{display:none}.result small{font-size:12px}
+ nav button{padding:6px;font-size:14px}#key{flex:1}
+}
+.comparison{min-width:585px;table-layout:fixed;border-spacing:4px}
+.comparison th:first-child{width:30%;max-width:none}
+.comparison th:not(:first-child){padding:4px 0}
+.comparison thead th button{width:100%;background:#eff4f2;color:var(--dim);font-size:14px}
+.comparison thead th .sorted{background:var(--ink);color:white}
+.comparison tbody th{padding:10px 8px;border-bottom:1px solid var(--line);font-weight:600}
+.comparison th small{display:block;font-weight:400;margin-top:3px;color:var(--warn)}
+.comparison td button{background:#f3f6f5;padding:10px 3px;line-height:1.5}
+.comparison td .winner{background:#d7f2e6;color:#075b50}
+.comparison td b{font-size:16px;display:inline-block;min-width:35px}
+.comparison td small{display:block;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.comparison td span{font:14px Consolas,monospace}
+#dimension{font-weight:600;color:var(--teal)}
+#viewOptions{margin-bottom:12px}
+#compareNote{color:var(--teal);font-weight:600}
+</style>
+<main>
+<header>
+ <div class="logo" aria-hidden="true"><i style="height:13px"></i><i style="height:28px"></i><i style="height:39px"></i><i style="height:22px"></i><i style="height:10px"></i></div>
+ <div><div class="brand">SPW AUTOMIX　 /　GEMINI EMBEDDING 2</div><h1>音乐向量实验室</h1></div>
+ <div class="row right">
+  <button id="importBtn">导入库</button><button id="exportBtn">导出库</button>
+  <button class="primary" id="add">＋ 添加音乐</button>
+ </div>
+ <input type="file" id="files" multiple hidden accept="audio/*,.flac,.mp3,.wav,.m4a,.ogg,.opus,.aac">
+ <input type="file" id="record" hidden accept=".amvec,.json">
+</header>
+<button id="drop"><span>＋</span><strong>拖入几首熟悉的歌，看看哪两段最像</strong>
+ <small>支持多选 · 先在本机提取片段，点击「开始分析」后才上传</small>
+</button>
+<section>
+ <div class="row">
+  <h2>片段分析</h2><span id="count"></span>
+  <label>取样 <select id="preset"><option value="three">开头 + 中段 + 结尾</option><option value="ends">开头 + 结尾</option><option value="mid">仅中段</option><option value="custom">仅自定义</option></select></label>
+  <label>每段 <input id="seconds" type="number" value="20" min="1" max="180" style="width:76px"> 秒</label>
+  <span class="hint">统一提取 3072 维 · 每段一次</span>
+  <button class="flat small right" id="reset">移除全部歌曲</button>
+ </div>
+ <progress id="progress" value="0" max="1"></progress>
+ <div class="row"><span id="meter"></span><span id="estimate" class="hint"></span></div>
+ <div class="row space">
+  <input id="key" type="password" autocomplete="off" placeholder="临时 Gemini API Key" aria-label="Gemini API Key">
+  <button class="primary" id="run">开始分析</button><button id="pause" hidden>暂停</button>
+  <button id="retry" hidden>重试失败片段</button><span class="hint" id="activity" role="status"></span>
+ </div>
+ <p id="status" role="alert"></p><p id="storage"></p>
+ <p class="hint space">音频片段和搜索词直发 Google，可能消耗额度。密钥仅在本页使用。<span id="cacheInfo"></span></p>
+</section>
+<details class="panel" id="library" hidden>
+ <summary>歌曲与片段 <small>点片段试听，可添加自定义时间</small></summary>
+ <div id="editor" class="space" hidden>
+  <div class="row"><span class="name grow" id="editTitle"></span>
+   <label>起点 <input id="offset" value="0:00" placeholder="分:秒"></label>
+   <label>时长 <input type="number" id="length" min="1" max="180" value="20"> 秒</label>
+   <button id="insert" class="primary small">添加片段</button><button id="closeEdit" class="small">收起</button>
+  </div>
+  <div class="row space" id="customList"></div>
+ </div>
+ <div id="collection" class="space"></div>
+</details>
+<section id="results" hidden>
+ <nav aria-label="结果视图">
+  <button data-tab="match">匹配下一首</button><button data-tab="compare">三档排名对比</button><button data-tab="heat">相似度热力图</button>
+  <button data-tab="map">音乐地图</button><button data-tab="text">文字搜音乐</button>
+ </nav>
+ <div class="row" id="viewOptions">
+  <label>本地维度 <select id="dimension"><option>768</option><option>1536</option><option selected>3072</option></select></label>
+  <span class="hint">切换不上传，不消耗额度</span>
+  <span class="right" id="compareNote"></span>
+ </div>
+ <div class="row" id="filters">
+  <select id="source" aria-label="起始歌曲"></select>
+  <select id="scope" aria-label="匹配范围"><option value="ends">结尾 → 开头</option><option value="any">跨段 · 所有片段</option><option value="mid">中段 → 中段</option></select>
+  <select id="heatMode" aria-label="矩阵视图"><option value="songs">歌曲对比</option><option value="clips">逐片段对比</option></select>
+ </div>
+ <div id="searchBox" hidden>
+  <form class="row" id="searchForm">
+   <input id="query" maxlength="300" placeholder="例如，带着一点忧郁感的钢琴独奏" aria-label="音乐描述">
+   <button class="primary" id="search">搜索</button>
+  </form>
+  <p class="hint">每个新描述向 Google 发送一次文本请求，只在已分析片段中检索。</p>
+ </div>
+ <div id="player" class="space" hidden>
+  <button class="deck" id="deckA"></button><span id="arrow">→</span><button class="deck" id="deckB"></button>
+  <div class="row"><button id="join" title="A 段最后 5 秒接 B 段前 5 秒">交界各 5 秒</button><button id="playPair">▶ 连听</button><button id="stop">停止</button></div>
+  <p class="hint" id="playState" role="status"></p>
+ </div>
+ <p id="guide" class="hint space"></p>
+ <div id="view" class="space"></div>
+</section>
+<footer>
+ <p>相似度采用余弦值（−1 到 1），越高表示向量越接近。能否自然转场，还要试听节拍、和声和乐句。</p>
+ <p>仅上传有权使用的片段。二进制库文件含文件名、时间和 3072 维向量，不含音频、密钥或搜索词。</p>
+ <div class="row space"><button class="flat small" id="clearCache">清除本机数据库</button><span id="requests"></span></div>
+</footer>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const model = 'gemini-embedding-2';
+const endpoint = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':embedContent';
+const colors = {开头:'#147663',中段:'#bc622b',结尾:'#5659bd',自选:'#b13d78'};
+const sizes = [768,1536,3072];
+const fullSize = 3072;
+const preprocessing = 'mono16-v1';
+const projections = new WeakMap();
+const tracks = [];
+const vectors = new Map();
+const searches = new Map();
+const failures = new Map();
+let dimension = fullSize, preset = 'three', seconds = 20;
+let activeTab = 'match', editing, pair = [], textResult = null;
+let busy = false, paused = false, sent = 0, nextCall = 0;
+let context, decoded, playback, playId = 0;
+let cache = null;
+
+function node(tag, text, cls) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (cls) el.className = cls;
+  return el;
+}
+function button(label, action, cls='small') {
+  const el = node('button',label,cls);
+  el.onclick = action;
+  return el;
+}
+function status(message='') { $('status').textContent = message; }
+function stamp(ms) {
+  const s = (ms % 60000 / 1000).toFixed(3).replace(/\.?0+$/,'');
+  return Math.floor(ms/60000) + ':' + (ms%60000 < 10000 ? '0' : '') + s;
+}
+function range(c) { return stamp(c.start) + '–' + stamp(c.end); }
+function clipName(c) { return c.track.name + ' · ' + c.label + ' ' + range(c); }
+function allClips() { return tracks.flatMap(t=>t.clips); }
+function validDuration(n) { return Number.isFinite(n) && n >= 1 && n <= 180; }
+function clipKey(t,start,end) {
+  // Retain the original 3072 key to reuse compatible data from the first lab.
+  return [model,preprocessing,fullSize,t.id,start,end].join('/');
+}
+function buildClips(track,mode=preset,length=seconds) {
+  const duration = track.duration;
+  const size = Math.min(duration, Math.round(length*1000));
+  track.clips = [];
+  function add(label,start,end) {
+    const key = clipKey(track,start,end);
+    const existing = track.clips.find(c=>c.key === key);
+    if (existing) {
+      existing.labels.push(label);
+      existing.label = existing.labels.join('/');
+    } else {
+      track.clips.push({track,start,end,key,label,labels:[label],vector:vectors.get(key)});
+    }
+  }
+  if (mode === 'three' || mode === 'ends') add('开头',0,size);
+  if (mode === 'three' || mode === 'mid') {
+    const middle = Math.floor((duration-size)/2);
+    add('中段',middle,middle+size);
+  }
+  if (mode === 'three' || mode === 'ends') add('结尾',duration-size,duration);
+  for (const cut of track.custom) add('自选',cut.start,cut.end);
+}
+// Only full vectors cross the storage or network boundary.
+function unit(values) {
+  if (!(Array.isArray(values) || ArrayBuffer.isView(values)) ||
+      values.length !== fullSize || !values.every(Number.isFinite)) {
+    throw Error('向量格式或维度不正确。');
+  }
+  const norm = Math.hypot(...values);
+  if (!norm || !Number.isFinite(norm)) throw Error('收到无效向量。');
+  return Float32Array.from(values,x=>x/norm);
+}
+// Matryoshka prefixes must be normalized again before a dot product.
+function vectorAt(full,size=dimension) {
+  if (!full || size===fullSize) return full;
+  let prefixes = projections.get(full);
+  if (!prefixes) {
+    prefixes = new Map();
+    projections.set(full,prefixes);
+  }
+  if (!prefixes.has(size)) {
+    const prefix = full.subarray(0,size);
+    const norm = Math.hypot(...prefix);
+    prefixes.set(size,norm ? prefix.map(v=>v/norm) : null);
+  }
+  return prefixes.get(size);
+}
+function dot(a,b) {
+  let sum = 0;
+  for (let i=0;i<a.length;i++) sum += a[i]*b[i];
+  return sum;
+}
+function similarity(a,b) { return Math.max(-1,Math.min(1,dot(a,b))); }
+// IndexedDB contains one binary catalog plus one Float32Array per analyzed interval.
+function memoryOnly() {
+  cache?.close();
+  cache = null;
+  $('storage').textContent = '本机数据库不可用，关闭前请导出 .amvec 备份。';
+  $('cacheInfo').textContent = '当前仅使用内存。';
+}
+function openCache() {
+  return new Promise((resolve,reject)=>{
+    const request = indexedDB.open('automix-embedding-lab',2);
+    request.onupgradeneeded = ()=>{
+      const db = request.result;
+      if (!db.objectStoreNames.contains('vectors')) db.createObjectStore('vectors');
+      if (!db.objectStoreNames.contains('catalog')) db.createObjectStore('catalog');
+    };
+    request.onerror = ()=>reject(request.error);
+    request.onblocked = ()=>{
+      $('storage').textContent = '请关闭其他旧版向量实验室标签页，等待本机数据库升级。';
+    };
+    request.onsuccess = ()=>{
+      cache = request.result;
+      cache.onversionchange = memoryOnly;
+      $('storage').textContent = '';
+      $('cacheInfo').textContent = '曲库清单和完整向量自动保存在本机。';
+      resolve();
+    };
+  }).catch(memoryOnly);
+}
+async function transact(stores,mode,action) {
+  if (!cache) return;
+  try {
+    await new Promise((resolve,reject)=>{
+      const tx = cache.transaction(stores,mode);
+      tx.oncomplete = resolve;
+      tx.onabort = ()=>reject(tx.error);
+      try { action(tx); }
+      catch (e) { tx.abort();reject(e); }
+    });
+  } catch { memoryOnly(); }
+}
+function saveCatalog(imported=[]) {
+  if (!cache) return;
+  const bytes = tracks.length ? encodeLibrary(false) : null;
+  return transact(['catalog','vectors'],'readwrite',tx=>{
+    const catalog = tx.objectStore('catalog');
+    if (bytes) catalog.put(bytes,'current');
+    else catalog.clear();
+    const store = tx.objectStore('vectors');
+    for (const clip of imported) store.put(clip.vector,clip.key);
+  });
+}
+async function restoreCatalog() {
+  await openCache();
+  let data;
+  await transact('catalog','readonly',tx=>{
+    const request = tx.objectStore('catalog').get('current');
+    request.onsuccess = ()=>{data=request.result};
+  });
+  if (!data) return;
+  try {
+    const record = decodeLibrary(new Uint8Array(data));
+    await applyLibrary(record,false);
+    status('已恢复上次曲库。需要试听或补充分析时，请重新添加原音频。');
+  } catch { status('无法恢复上次曲库，请导入备份或重新添加音频。'); }
+}
+async function remember(c,vector) {
+  vectors.set(c.key,vector);
+  c.vector = vector;
+  failures.delete(c.key);
+  await transact('vectors','readwrite',tx=>tx.objectStore('vectors').put(vector,c.key));
+}
+async function rebuild(persist=true,imported=[]) {
+  stop();
+  pair = [];
+  for (const t of tracks) buildClips(t);
+  const missing = allClips().filter(c=>!c.vector);
+  if (missing.length) {
+    await transact('vectors','readonly',tx=>{
+      const store = tx.objectStore('vectors');
+      for (const c of missing) {
+        const request = store.get(c.key);
+        request.onsuccess = ()=>{
+          const saved = request.result;
+          if (!saved || Object.prototype.toString.call(saved)!=='[object Float32Array]' || saved.length!==fullSize) return;
+          const norm = dot(saved,saved);
+          if (!Number.isFinite(norm) || Math.abs(norm-1)>0.0001) return;
+          c.vector = saved;
+          vectors.set(c.key,saved);
+        };
+      }
+    });
+  }
+  if (persist) await saveCatalog(imported);
+  if (cache) {
+    // Keep inactive samples on disk and let their local projections be collected.
+    const current = new Set(allClips().map(c=>c.key));
+    for (const key of vectors.keys()) {
+      if (!current.has(key)) vectors.delete(key);
+    }
+  }
+}
+
+// Local file selection, playback and request queue.
+function updateMeter() {
+  const clips = allClips();
+  const missing = clips.filter(c=>!c.vector);
+  const failed = missing.filter(c=>failures.has(c.key));
+  const total = missing.reduce((ms,c)=>ms+c.end-c.start,0)/1000;
+  $('count').textContent = tracks.length+' 首';
+  $('meter').textContent = '已就绪 '+(clips.length-missing.length)+' / '+clips.length+' 段'+
+    (failed.length ? ' · 失败 '+failed.length : '');
+  $('estimate').textContent = missing.length
+    ? '待上传 '+missing.length+' 次 · '+Number(total.toFixed(1))+' 秒 · 标准付费约 $'+(total*0.00016).toFixed(4)+'（未扣免费额度）'
+    : clips.length ? '全部可在本地检索' : '每个不同片段请求一次';
+  $('progress').max = clips.length || 1;
+  $('progress').value = clips.length-missing.length;
+  $('run').textContent = paused ? '继续分析' : '开始分析';
+  $('run').disabled = busy || !missing.some(c=>!failures.has(c.key));
+  $('retry').hidden = !failed.length;
+  $('retry').disabled = busy;
+  $('requests').textContent = '本页已发出 '+sent+' 次请求（含文字搜索），项目剩余额度请看 AI Studio。';
+}
+function controls() {
+  for (const id of ['add','files','drop','preset','dimension','seconds','importBtn','key','insert','clearCache','search','query']) {
+    $(id).disabled = busy;
+  }
+  $('seconds').disabled = busy || preset === 'custom';
+  $('exportBtn').disabled = busy || !tracks.length;
+  $('reset').disabled = busy || !tracks.length;
+  for (const b of document.querySelectorAll('#collection button, #customList button')) b.disabled = busy;
+  updateMeter();
+}
+async function task(action) {
+  if (busy) return;
+  busy = true;
+  status();
+  controls();
+  try { await action(); }
+  catch (e) { status(e.message || '操作失败。'); }
+  finally {
+    busy = false;
+    $('pause').hidden = true;
+    $('activity').textContent = '';
+    render();
+  }
+}
+function audio() { return context ??= new AudioContext(); }
+async function getAudio(track) {
+  if (decoded?.id === track.id) return decoded.buffer;
+  if (!track.file) throw Error('请添加对应的原始音频文件再试听或分析。');
+  const buffer = await audio().decodeAudioData(await track.file.arrayBuffer());
+  decoded = {id:track.id,buffer};
+  return buffer;
+}
+async function addFiles(files) {
+  if (!files.length) return;
+  const bad = [];
+  let added = 0;
+  for (const [index,file] of files.entries()) {
+    $('activity').textContent = '本地读取 '+(index+1)+' / '+files.length;
+    try {
+      const data = await file.arrayBuffer();
+      const digest = await crypto.subtle.digest('SHA-256',data);
+      const id = Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+      const previous = tracks.find(t=>t.id === id);
+      if (previous?.file) continue;
+      const buffer = await audio().decodeAudioData(data);
+      const duration = Math.floor(buffer.duration*1000);
+      if (duration<1000 || !Number.isSafeInteger(duration)) throw Error();
+      if (previous) {
+        if (Math.abs(previous.duration-duration)>50) throw Error();
+        previous.file = file;
+        previous.name = file.name;
+      } else {
+        tracks.push({id,name:file.name,file,duration,custom:[],clips:[]});
+      }
+      decoded = {id,buffer};
+      added++;
+    } catch { bad.push(file.name); }
+  }
+  await rebuild();
+  if (added && !allClips().some(c=>c.vector)) $('library').open = true;
+  if (bad.length) status('无法读取 '+bad.length+' 个文件，需至少 1 秒且支持本地解码。'+bad.slice(0,3).join('、'));
+  else if (!added) status('这些音频已经在曲库中。');
+}
+function stop() {
+  playId++;
+  playback?.stop();
+  playback = null;
+  for (const id of ['deckA','deckB']) $(id).classList.remove('playing');
+  $('playState').textContent = '点击单段试听，连听时按原速顺序播放，不加混音效果。';
+}
+function showPair() {
+  $('player').hidden = !pair.length;
+  for (const [i,id] of ['deckA','deckB'].entries()) {
+    const c = pair[i];
+    $(id).hidden = !c;
+    if (!c) continue;
+    const title = node('span',c.track.name);
+    title.prepend(node('b',i ? 'B' : 'A'));
+    $(id).title = clipName(c);
+    $(id).replaceChildren(title,node('small','▶ '+c.label+'　'+range(c)));
+  }
+  $('join').hidden = $('playPair').hidden = $('arrow').hidden = pair.length<2;
+}
+async function listen(clips,only=-1,edgeOnly=false) {
+  stop();
+  const token = playId;
+  pair = clips;
+  showPair();
+  const bounds = $('player').getBoundingClientRect();
+  if (bounds.bottom>innerHeight || bounds.top<0) $('player').scrollIntoView({block:'nearest'});
+  try {
+    await audio().resume();
+    for (const [i,c] of clips.entries()) {
+      if (token !== playId) return;
+      if (only>=0 && i!==only) continue;
+      $('playState').textContent = '正在读取 '+c.track.name;
+      const buffer = await getAudio(c.track);
+      if (token !== playId) return;
+      const deck = $(i ? 'deckB' : 'deckA');
+      deck.classList.add('playing');
+      const from = edgeOnly && i===0 ? Math.max(c.start,c.end-5000) : c.start;
+      const to = edgeOnly && i===1 ? Math.min(c.end,c.start+5000) : c.end;
+      $('playState').textContent = '正在播放 '+c.track.name+' · '+stamp(from)+'–'+stamp(to);
+      const source = audio().createBufferSource();
+      source.buffer = buffer;
+      source.connect(audio().destination);
+      playback = source;
+      await new Promise(resolve=>{
+        source.onended = resolve;
+        source.start(0,from/1000,(to-from)/1000);
+      });
+      if (token !== playId) return;
+      playback = null;
+      deck.classList.remove('playing');
+    }
+    if (token === playId) $('playState').textContent = '试听结束';
+  } catch (e) {
+    if (token !== playId) return;
+    stop();
+    $('playState').textContent = '试听失败。'+e.message;
+  }
+}
+async function wavData(buffer,from,to) {
+  const rate = 16000;
+  const frames = Math.round((to-from)*rate);
+  const offline = new OfflineAudioContext(1,frames,rate);
+  const node = offline.createBufferSource();
+  node.buffer = buffer;
+  node.connect(offline.destination);
+  node.start(0,from,to-from);
+  const samples = (await offline.startRendering()).getChannelData(0);
+  const bytes = new Uint8Array(44+frames*2);
+  const view = new DataView(bytes.buffer);
+  function writeText(offset,value) { bytes.set(new TextEncoder().encode(value),offset); }
+  writeText(0,'RIFF');
+  view.setUint32(4,bytes.length-8,true);
+  writeText(8,'WAVEfmt ');
+  view.setUint32(16,16,true);
+  view.setUint16(20,1,true);
+  view.setUint16(22,1,true);
+  view.setUint32(24,rate,true);
+  view.setUint32(28,rate*2,true);
+  view.setUint16(32,2,true);
+  view.setUint16(34,16,true);
+  writeText(36,'data');
+  view.setUint32(40,frames*2,true);
+  samples.forEach((s,i) => view.setInt16(44+i*2,Math.round(Math.max(-1,Math.min(1,s))*32767),true));
+  let binary = '';
+  for (let i=0;i<bytes.length;i+=16384) binary += String.fromCharCode(...bytes.subarray(i,i+16384));
+  return btoa(binary);
+}
+
+function readKey() {
+  const key = $('key').value.trim();
+  if (!/^[!-~]+$/.test(key)) throw Error('请先输入有效的临时 Gemini API Key。');
+  return key;
+}
+const delay = ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function embed(part, duration, key) {
+  // Space audio requests by clip duration as well as request count.
+  while (Date.now() < nextCall) {
+    if (paused && duration) return;
+    if (nextCall-Date.now()>2000) $('activity').textContent = '限速等待 '+Math.ceil((nextCall-Date.now())/1000)+' 秒…';
+    await delay(Math.min(250,nextCall-Date.now()));
+  }
+  if (paused && duration) return;
+  nextCall = Date.now()+Math.max(1000,Math.ceil(duration*90));
+  $('activity').textContent = duration ? '等待 Google 返回音频向量…' : '等待 Google 返回搜索向量…';
+  const controller = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(),60000);
+  sent++;
+  updateMeter();
+  try {
+    const response = await fetch(endpoint,{
+      method:'POST',redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',
+      headers:{'Content-Type':'application/json','x-goog-api-key':key},
+      body:JSON.stringify({content:{parts:[part]},outputDimensionality:fullSize}),
+      signal:controller.signal
+    });
+    if (!response.ok) {
+      const tips = {400:'检查密钥、模型或输入格式',401:'检查密钥',403:'检查项目权限和密钥来源限制',
+        404:'模型不可用',429:'达到限流或额度，请检查 AI Studio 后重试',503:'服务暂不可用'};
+      if (response.status === 429) {
+        const wait = Number(response.headers.get('Retry-After')) || 60;
+        nextCall = Math.max(nextCall,Date.now()+wait*1000);
+      }
+      throw Error('HTTP '+response.status+' · '+(tips[response.status] || '请求失败'));
+    }
+    const result = await response.json();
+    return unit(result.embedding?.values);
+  } catch (e) {
+    if (controller.signal.aborted) throw Error('请求超时，已发送的请求可能消耗额度。');
+    if (e instanceof TypeError) throw Error('连接 Google 失败，请检查网络、代理和跨域限制。');
+    throw e;
+  } finally { clearTimeout(timeout); }
+}
+async function analyze(retry) {
+  const pending = allClips().filter(c=>!c.vector && failures.has(c.key) === retry);
+  const queue = pending.filter(c=>c.track.file);
+  const skipped = pending.length-queue.length;
+  if (!queue.length) throw Error('请先添加与导入记录对应的原音频。');
+  const key = readKey();
+  if (retry && !confirm('重新上传 '+queue.length+' 个失败片段，可能再次消耗额度。继续吗？')) return;
+  paused = false;
+  $('pause').hidden = false;
+  $('pause').disabled = false;
+  $('library').open = false;
+  for (const [i,c] of queue.entries()) {
+    if (paused) break;
+    $('activity').textContent = (i+1)+' / '+queue.length+' · '+c.label;
+    try {
+      const buffer = await getAudio(c.track);
+      if (paused) break;
+      const data = await wavData(buffer,c.start/1000,c.end/1000);
+      const vector = await embed({inline_data:{mime_type:'audio/wav',data}},(c.end-c.start)/1000,key);
+      if (!vector) break;
+      await remember(c,vector);
+      updateMeter();
+    } catch (e) {
+      failures.set(c.key,e.message);
+      paused = true;
+      status('已暂停 · '+clipName(c)+' · '+e.message+'。可重试失败片段，或继续分析其余片段。');
+      break;
+    }
+  }
+  if (!$('status').textContent && skipped) status('已跳过 '+skipped+' 个缺少原文件的片段。');
+  if (!$('status').textContent && paused) status('已暂停，已完成的片段可以直接试听和检索。');
+}
+async function search() {
+  const query = $('query').value.trim();
+  if (!query) throw Error('请输入要查找的音乐特征。');
+  if (!allClips().some(c=>c.vector)) throw Error('请先分析音乐片段或导入记录。');
+  textResult = null;
+  const id = query;
+  if (!searches.has(id)) {
+    $('activity').textContent = '检索中…';
+    const vector = await embed({text:'task: search result | query: '+query},0,readKey());
+    searches.set(id,vector);
+  }
+  textResult = {query,vector:searches.get(id)};
+}
+
+// Library editor and result views.
+function editTrack(t) {
+  editing = t;
+  $('editor').hidden = !t;
+  if (!t) return;
+  $('editTitle').textContent = t.name;
+  $('customList').replaceChildren();
+  for (const cut of t.custom) {
+    const remove = button(range(cut)+' ×',()=>task(async()=>{
+      t.custom = t.custom.filter(item=>item!==cut);
+      await rebuild();
+    }));
+    remove.title = '移除此自选片段';
+    $('customList').append(remove);
+  }
+}
+async function addCustom() {
+  const value = $('offset').value.trim().replace('：',':');
+  const clock = /^(\d+):([0-5]?\d(?:\.\d+)?)$/.exec(value);
+  const offset = clock ? Number(clock[1])*60+Number(clock[2]) : Number(value);
+  const length = Number($('length').value);
+  const start = Math.round(offset*1000);
+  const end = start+Math.round(length*1000);
+  if (!value || !Number.isFinite(offset) || start<0 || !validDuration(length) || end>editing.duration) {
+    throw Error('请检查起点和时长。片段长度需在 1–180 秒之间，且不能超过歌曲结尾。');
+  }
+  if (!editing.custom.some(c=>c.start===start && c.end===end)) editing.custom.push({start,end});
+  $('scope').value = 'any';
+  await rebuild();
+}
+function drawLibrary() {
+  $('library').hidden = !tracks.length;
+  $('drop').hidden = !!tracks.length;
+  editTrack(editing);
+  $('collection').replaceChildren();
+  for (const [i,t] of tracks.entries()) {
+    const row = node('div',undefined,'row track');
+    const title = node('div',(i+1)+'. '+t.name,'name');
+    title.title = t.name;
+    const chips = node('div',undefined,'chips');
+    for (const c of t.clips) {
+      const error = failures.get(c.key);
+      const label = (c.vector ? '✓ ' : error ? '! ' : '')+c.label+' '+stamp(c.start);
+      const chip = button(label,()=>listen([c]),c.vector ? 'ok' : error ? 'failed' : '');
+      chip.title = error || '试听 '+range(c);
+      chips.append(chip);
+    }
+    const edit = button('＋ 自选',()=>{
+      editTrack(t);
+      $('offset').value = '0:00';
+      $('length').value = Math.min(t.duration/1000,seconds);
+      $('offset').focus();
+    },'flat small');
+    const remove = button('移除',()=>task(async()=>{
+      if (editing===t) editing = null;
+      if (decoded?.id===t.id) decoded = null;
+      tracks.splice(tracks.indexOf(t),1);
+      await rebuild();
+    }),'flat small');
+    row.append(title,node('small',stamp(t.duration)+(t.file ? '' : ' · 待关联音频')),chips,edit,remove);
+    $('collection').append(row);
+  }
+}
+function eligible(t,side,size) {
+  const scope = $('scope').value;
+  const label = scope==='mid' ? '中段' : side==='a' ? '结尾' : '开头';
+  return t.clips.filter(c=>vectorAt(c.vector,size) && (scope==='any' || c.labels.includes(label)));
+}
+function bestPair(a,b,size=dimension) {
+  if (a===b) return;
+  let best;
+  const targets = eligible(b,'b',size);
+  for (const left of eligible(a,'a',size)) {
+    const source = vectorAt(left.vector,size);
+    for (const right of targets) {
+      const score = similarity(source,vectorAt(right.vector,size));
+      if (!best || score>best.score) best = {clips:[left,right],score};
+    }
+  }
+  return best;
+}
+function sortedMatches(source,size,byText=false) {
+  const matches = [];
+  const queryVector = byText ? vectorAt(textResult.vector,size) : null;
+  for (const t of tracks) {
+    let match;
+    if (byText) {
+      for (const c of t.clips) {
+        const audioVector = vectorAt(c.vector,size);
+        if (!audioVector || !queryVector) continue;
+        const score = similarity(queryVector,audioVector);
+        if (!match || score>match.score) match = {clips:[c],score};
+      }
+    } else if (source) match = bestPair(source,t,size);
+    if (match) matches.push(match);
+  }
+  return matches.sort((a,b)=>b.score-a.score);
+}
+function ranking(byText) {
+  const source = tracks[$('source').selectedIndex];
+  const guide = $('guide');
+  if (byText && !textResult) {
+    guide.textContent = '输入想听的音乐描述，按每首歌最接近的片段排序。';
+    return;
+  }
+  const matches = sortedMatches(source,dimension,byText);
+  guide.textContent = byText ? '「'+textResult.query+'」· 每首保留最接近的片段' :
+    '按余弦相似度排序 · 跨段模式取两首歌中最相似的一对，包含自选片段。';
+  if (!matches.length) {
+    guide.textContent = byText ? '请先分析片段。' :
+      '这个范围暂无可比较的曲对。请分析至少两首歌，或切换到「跨段 · 所有片段」。';
+    return;
+  }
+  const view = $('view');
+  const list = node('div',undefined,'scroll');
+  for (const [i,{clips,score}] of matches.entries()) {
+    const target = clips.at(-1);
+    const item = node('div',undefined,'result');
+    const info = node('div');
+    info.style.minWidth = '0';
+    const title = node('div',target.track.name,'name');
+    title.title = target.track.name;
+    info.append(title,node('small',clips.map(c=>c.label+' '+range(c)).join(' → ')));
+    const number = node('div',score.toFixed(4),'score');
+    const bar = node('div',undefined,'bar');
+    const fill = node('i');
+    fill.style.width = Math.max(0,score)*100+'%';
+    bar.append(fill);
+    number.append(bar);
+    item.append(node('span',String(i+1).padStart(2,'0'),'rank'),info,number,
+      button(byText ? '▶ 试听' : '▶ 连听',()=>listen(clips),'small'));
+    list.append(item);
+  }
+  view.append(list);
+}
+function switchDimension(size) {
+  if (busy) return;
+  dimension = size;
+  $('dimension').value = size;
+  drawResults();
+  saveCatalog();
+}
+
+// Align the three rankings by song. The winning clip pair may also change.
+function compareRankings() {
+  const source = tracks[$('source').selectedIndex];
+  const byTrack = new Map();
+  for (const size of sizes) {
+    const matches = sortedMatches(source,size);
+    for (const [index,match] of matches.entries()) {
+      const track = match.clips[1].track;
+      if (!byTrack.has(track)) byTrack.set(track,new Map());
+      byTrack.get(track).set(size,{...match,rank:index+1});
+    }
+  }
+  const rows = Array.from(byTrack.entries());
+  if (!rows.length) {
+    $('guide').textContent = '至少需要两首有对应片段的歌曲。可以切换到跨段模式再试。';
+    return;
+  }
+  const order = row=>row[1].get(dimension)?.rank ?? Infinity;
+  rows.sort((a,b)=>order(a)-order(b));
+  const changes = rows.filter(([,matches])=>new Set(Array.from(matches.values(),m=>m.rank)).size>1);
+  $('compareNote').textContent = rows.length+' 首候选 · '+changes.length+' 首名次变化';
+  $('guide').textContent = '按 '+dimension+' 维排名排列。点列头切换排序，点分数连听对应片段。绿色标出每列第一名。';
+  const scroller = node('div',undefined,'scroll');
+  const table = node('table',undefined,'comparison');
+  const header = table.createTHead().insertRow();
+  header.append(node('th','下一首'));
+  for (const size of sizes) {
+    const cell = node('th');
+    const sort = button(size+' 维'+(size===dimension ? ' ↓' : ''),()=>switchDimension(size),
+      size===dimension ? 'sorted' : '');
+    cell.setAttribute('aria-sort',size===dimension ? 'ascending' : 'none');
+    cell.append(sort);
+    header.append(cell);
+  }
+  const body = table.createTBody();
+  for (const [track,matches] of rows) {
+    const row = body.insertRow();
+    const title = node('th',track.name);
+    title.title = track.name;
+    const variants = new Set();
+    const ranks = [];
+    for (const {clips,rank} of matches.values()) {
+      variants.add(clips.map(c=>c.key).join('|'));
+      ranks.push(rank);
+    }
+    const delta = Math.max(...ranks)-Math.min(...ranks);
+    const notes = [];
+    if (delta) notes.push('相差 '+delta+' 名');
+    if (variants.size>1) notes.push('片段变化');
+    if (notes.length) title.append(node('small',notes.join(' · ')));
+    row.append(title);
+    for (const size of sizes) {
+      const cell = row.insertCell();
+      const match = matches.get(size);
+      if (!match) { cell.textContent = '—';continue; }
+      const {clips,score,rank} = match;
+      const play = button('',()=>listen(clips),rank===1 ? 'winner' : '');
+      play.title = size+' 维 · '+clips.map(clipName).join(' → ');
+      play.append(node('b','#'+rank),node('span',score.toFixed(4)),
+        node('small','▶ '+clips.map(c=>stamp(c.start)).join(' → ')));
+      cell.append(play);
+    }
+  }
+  scroller.append(table);
+  $('view').append(scroller);
+}
+let rowPage = 0, colPage = 0;
+function heatmap(perClip) {
+  const pageSize = 24;
+  const entries = perClip ? allClips().filter(c=>vectorAt(c.vector)) : tracks;
+  const view = $('view');
+  const guide = $('guide');
+  if (entries.length<2) {
+    guide.textContent = '至少需要两项可比较的数据。';
+    return;
+  }
+  const name = i=>perClip ? clipName(entries[i]) : entries[i].name;
+  const maxPage = Math.ceil(entries.length/pageSize)-1;
+  rowPage = Math.min(maxPage,rowPage);
+  colPage = Math.min(maxPage,colPage);
+  const rows = entries.slice(rowPage*pageSize,(rowPage+1)*pageSize);
+  const cols = entries.slice(colPage*pageSize,(colPage+1)*pageSize);
+  if (maxPage) {
+    const pager = node('div',undefined,'row');
+    for (const axis of ['行','列']) {
+      const select = node('select');
+      for (let i=0;i<=maxPage;i++) {
+        select.add(new Option(axis+' '+(i*pageSize+1)+'–'+Math.min(entries.length,(i+1)*pageSize),i));
+      }
+      select.value = axis==='行' ? rowPage : colPage;
+      select.onchange = ()=>{
+        if (axis==='行') rowPage = Number(select.value);
+        else colPage = Number(select.value);
+        drawResults();
+      };
+      pager.append(select);
+    }
+    view.append(pager);
+  }
+  const matrix = rows.map(a=>cols.map(b=>{
+    if (a===b) return;
+    return perClip ? {clips:[a,b],score:similarity(vectorAt(a.vector),vectorAt(b.vector))} : bestPair(a,b);
+  }));
+  const scores = matrix.flat().filter(Boolean).map(m=>m.score);
+  const low = Math.min(...scores), high = Math.max(...scores);
+  guide.textContent = '从行 A 接到列 B · 点击格子连听。'+(scores.length ?
+    '本页浅到深 '+low.toFixed(3)+' – '+high.toFixed(3)+'，颜色按本页范围缩放。' :
+    '该范围缺少已分析片段。');
+  const scroller = node('div',undefined,'scroll space');
+  const table = node('table');
+  const header = table.createTHead().insertRow();
+  header.append(node('th','A ↓　B →'));
+  cols.forEach((_,j)=>{
+    const i = colPage*pageSize+j;
+    const cell = node('th',String(i+1));
+    cell.title = name(i);
+    header.append(cell);
+  });
+  const body = table.createTBody();
+  matrix.forEach((values,k)=>{
+    const i = rowPage*pageSize+k;
+    const row = body.insertRow();
+    const label = node('th',(i+1)+' · '+(perClip ? entries[i].label+' '+entries[i].track.name : name(i)));
+    label.title = name(i);
+    row.append(label);
+    for (const match of values) {
+      const cell = row.insertCell();
+      if (!match) {
+        cell.textContent = '—';
+        continue;
+      }
+      const {score,clips} = match;
+      const strength = high>low ? (score-low)/(high-low) : .5;
+      const b = button(score.toFixed(3),()=>listen(clips),'');
+      b.style.backgroundColor = 'hsl(167 46% '+(95-strength*68)+'%)';
+      b.style.color = strength>.65 ? 'white' : '#10372f';
+      b.title = clips.map(clipName).join(' → ');
+      b.setAttribute('aria-label',b.title+' '+score.toFixed(4));
+      cell.append(b);
+    }
+  });
+  scroller.append(table);
+  view.append(scroller);
+}
+
+// First two PCA axes by power iteration, without allocating a square covariance matrix.
+function project(clips) {
+  const mean = new Float64Array(dimension);
+  const points = clips.map(c=>vectorAt(c.vector));
+  for (const values of points) {
+    for (let i=0;i<dimension;i++) mean[i] += values[i]/points.length;
+  }
+  const rows = points.map(values=>Float64Array.from(values,(v,i)=>v-mean[i]));
+  const axes = [];
+  for (let axis=0;axis<2;axis++) {
+    let direction = Float64Array.from(mean,(_,i)=>Math.sin((i+1)*(axis+1)));
+    for (let iteration=0;iteration<24;iteration++) {
+      const next = new Float64Array(dimension);
+      for (const row of rows) {
+        const weight = dot(row,direction);
+        for (let i=0;i<dimension;i++) next[i] += row[i]*weight;
+      }
+      if (axis) {
+        const along = dot(next,axes[0]);
+        for (let i=0;i<dimension;i++) next[i] -= axes[0][i]*along;
+      }
+      const norm = Math.hypot(...next);
+      if (norm<1e-12) { direction.fill(0);break; }
+      direction = next.map(v=>v/norm);
+    }
+    axes.push(direction);
+  }
+  return rows.map(row=>axes.map(axis=>dot(row,axis)));
+}
+function scatter() {
+  const clips = allClips().filter(c=>vectorAt(c.vector));
+  if (clips.length<2) {
+    $('guide').textContent = '至少分析两个片段后显示地图。';
+    return;
+  }
+  $('guide').textContent = '每个点代表一个片段。'+(clips.length<=120 ? '数字对应歌曲编号。' : '')+'PCA 二维投影会损失信息，精确比较请看热力图。';
+  const legend = node('div',undefined,'row hint');
+  for (const [name,color] of Object.entries(colors)) {
+    const marker = node('i',undefined,'legend');
+    marker.style.backgroundColor = color;
+    legend.append(marker,node('span',name));
+  }
+  const svg = (tag,attributes)=>{
+    const el = document.createElementNS('http://www.w3.org/2000/svg',tag);
+    for (const [key,value] of Object.entries(attributes)) el.setAttribute(key,value);
+    return el;
+  };
+  const chart = svg('svg',{id:'scatter',viewBox:'0 0 940 440','aria-label':'片段分布图'});
+  const points = project(clips);
+  const xs = points.map(p=>p[0]), ys = points.map(p=>p[1]);
+  const left = Math.min(...xs), right = Math.max(...xs);
+  const top = Math.max(...ys), bottom = Math.min(...ys);
+  const scale = Math.min(850/Math.max(right-left,1e-9),380/Math.max(top-bottom,1e-9));
+  const detail = node('p','指向圆点查看歌名，点击试听。','hint space');
+  points.forEach(([x,y],i)=>{
+    const c = clips[i];
+    const cx = 470+(x-(left+right)/2)*scale;
+    const cy = 220-(y-(top+bottom)/2)*scale;
+    const point = svg('circle',{cx,cy,r:clips.length>180?5:8,fill:colors[c.labels[0]],tabindex:0,role:'button','aria-label':clipName(c)});
+    point.onmouseenter = point.onfocus = ()=>{detail.textContent = clipName(c)};
+    point.onclick = ()=>listen([c]);
+    point.onkeydown = e=>{
+      if (e.key==='Enter' || e.key===' ') { e.preventDefault();listen([c]); }
+    };
+    chart.append(point);
+    if (clips.length<=120) {
+      const label = svg('text',{x:cx+10,y:cy+4});
+      label.textContent = String(tracks.indexOf(c.track)+1);
+      chart.append(label);
+    }
+  });
+  $('view').append(legend,chart,detail);
+}
+function drawResults() {
+  $('results').hidden = !tracks.length;
+  if (!tracks.length) return;
+  for (const tab of document.querySelectorAll('nav button')) {
+    tab.setAttribute('aria-pressed',String(tab.dataset.tab===activeTab));
+  }
+  const perClip = activeTab==='heat' && $('heatMode').value==='clips';
+  $('compareNote').textContent = '';
+  $('source').hidden = !['match','compare'].includes(activeTab);
+  $('filters').hidden = !['heat','match','compare'].includes(activeTab);
+  $('scope').hidden = perClip;
+  $('heatMode').hidden = activeTab!=='heat';
+  $('searchBox').hidden = activeTab!=='text';
+  $('view').replaceChildren();
+  showPair();
+  if (activeTab==='heat') heatmap(perClip);
+  else if (activeTab==='map') scatter();
+  else if (activeTab==='compare') compareRankings();
+  else ranking(activeTab==='text');
+}
+function render() {
+  drawLibrary();
+  const chosen = $('source').value;
+  $('source').replaceChildren();
+  tracks.forEach((t,i)=>$('source').add(new Option((i+1)+' · '+t.name,t.id)));
+  if (tracks.some(t=>t.id===chosen)) $('source').value = chosen;
+  drawResults();
+  controls();
+}
+
+// Portable AMVEC file. All numbers are little-endian, strings are length-prefixed UTF-8.
+// The local catalog uses the same body, with zero embedded vectors.
+const magic = 'AMVEC001';
+const encoder = new TextEncoder();
+const decoder = new TextDecoder('utf-8',{fatal:true});
+function encodeLibrary(includeVectors) {
+  const chunks = [];
+  function integer(value) {
+    if (!Number.isSafeInteger(value) || value<0 || value>0xffffffff) throw Error('数值超过库文件范围。');
+    const bytes = new Uint8Array(4);
+    new DataView(bytes.buffer).setUint32(0,value,true);
+    chunks.push(bytes);
+  }
+  function string(value) {
+    const bytes = encoder.encode(value);
+    integer(bytes.length);
+    chunks.push(bytes);
+  }
+  function interval(c) { integer(c.start);integer(c.end); }
+  chunks.push(encoder.encode(magic));
+  string(model);
+  string(preprocessing);
+  integer(fullSize);
+  integer(dimension);
+  string(preset);
+  integer(Math.round(seconds*1000));
+  integer(tracks.length);
+  for (const t of tracks) {
+    string(t.id);
+    string(t.name);
+    integer(t.duration);
+    integer(t.custom.length);
+    for (const c of t.custom) interval(c);
+    const ready = includeVectors ? t.clips.filter(c=>c.vector) : [];
+    integer(ready.length);
+    for (const c of ready) {
+      interval(c);
+      const block = new Uint8Array(fullSize*4);
+      const data = new DataView(block.buffer);
+      for (let i=0;i<fullSize;i++) data.setFloat32(i*4,c.vector[i],true);
+      chunks.push(block);
+    }
+  }
+  const bytes = new Uint8Array(chunks.reduce((sum,c)=>sum+c.length,0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk,offset);
+    offset += chunk.length;
+  }
+  return bytes;
+}
+function decodeLibrary(bytes) {
+  const view = new DataView(bytes.buffer,bytes.byteOffset,bytes.length);
+  let offset = 0;
+  function integer() {
+    const value = view.getUint32(offset,true);
+    offset += 4;
+    return value;
+  }
+  function string(length=integer()) {
+    if (length>bytes.length-offset) throw Error();
+    const value = decoder.decode(bytes.subarray(offset,offset+length));
+    offset += length;
+    return value;
+  }
+  function interval() { return {start:integer(),end:integer()}; }
+  if (string(8)!==magic || string()!==model || string()!==preprocessing || integer()!==fullSize) throw Error();
+  const record = {dimension:integer(),preset:string(),seconds:integer()/1000,tracks:[]};
+  const total = integer();
+  for (let i=0;i<total;i++) {
+    const t = {id:string(),name:string(),duration:integer(),custom:[],clips:[]};
+    const customCount = integer();
+    for (let j=0;j<customCount;j++) t.custom.push(interval());
+    const count = integer();
+    for (let j=0;j<count;j++) {
+      const clip = interval();
+      const values = new Float32Array(fullSize);
+      for (let k=0;k<fullSize;k++) {
+        values[k] = view.getFloat32(offset,true);
+        offset += 4;
+      }
+      const norm = dot(values,values);
+      if (!Number.isFinite(norm) || Math.abs(norm-1)>0.0001) throw Error();
+      clip.vector = values;
+      t.clips.push(clip);
+    }
+    record.tracks.push(t);
+  }
+  if (offset!==bytes.length) throw Error();
+  validateLibrary(record);
+  return record;
+}
+function validateLibrary(record) {
+  if (!sizes.includes(record.dimension) || !validDuration(record.seconds) ||
+      !['three','ends','mid','custom'].includes(record.preset) ||
+      !Array.isArray(record.tracks) || !record.tracks.length) throw Error();
+  const ids = new Set();
+  for (const t of record.tracks) {
+    if (typeof t.id!=='string' || !/^[0-9a-f]{64}$/.test(t.id) || ids.has(t.id) ||
+        typeof t.name!=='string' || !Number.isSafeInteger(t.duration) || t.duration<1000 ||
+        t.duration>0xffffffff || !Array.isArray(t.custom) || !Array.isArray(t.clips)) throw Error();
+    ids.add(t.id);
+    for (const group of [t.custom,t.clips]) {
+      const intervals = new Set();
+      for (const c of group) {
+        const key = c.start+'-'+c.end;
+        if (intervals.has(key) || !Number.isSafeInteger(c.start) || !Number.isSafeInteger(c.end) ||
+            c.start<0 || c.end>t.duration || !validDuration((c.end-c.start)/1000)) throw Error();
+        intervals.add(key);
+      }
+    }
+    const plan = {id:t.id,duration:t.duration,custom:t.custom};
+    buildClips(plan,record.preset,record.seconds);
+    const valid = new Set(plan.clips.map(c=>c.key));
+    for (const c of t.clips) {
+      if (!valid.has(clipKey(t,c.start,c.end))) throw Error();
+    }
+  }
+}
+async function exportRecord() {
+  const bytes = encodeLibrary(true);
+  const digest = await crypto.subtle.digest('SHA-256',bytes);
+  const file = new Blob([bytes,digest],{type:'application/octet-stream'});
+  const url = URL.createObjectURL(file);
+  const link = node('a');
+  link.download = 'automix-'+tracks.length+'-tracks.amvec';
+  link.href = url;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function syncSettings() {
+  $('dimension').value = dimension;
+  $('seconds').value = seconds;
+  $('preset').value = preset;
+}
+async function applyLibrary(record,persist) {
+  const originals = new Map(tracks.map(t=>[t.id,t.file]));
+  tracks.length = 0;
+  dimension = record.dimension;
+  preset = record.preset;
+  seconds = record.seconds;
+  editing = decoded = textResult = null;
+  paused = false;
+  failures.clear();
+  syncSettings();
+  $('scope').value = preset==='mid' ? 'mid' : preset==='custom' ? 'any' : 'ends';
+  const imported = [];
+  for (const t of record.tracks) {
+    const {name,id,duration} = t;
+    const custom = t.custom.map(({start,end})=>({start,end}));
+    tracks.push({name,id,duration,custom,file:originals.get(id),clips:[]});
+    for (const c of t.clips) {
+      const key = clipKey(t,c.start,c.end);
+      vectors.set(key,c.vector);
+      imported.push({key,vector:c.vector});
+    }
+  }
+  await rebuild(persist,imported);
+  $('library').open = false;
+}
+// One-way migration only. Old short vectors cannot supply the missing coordinates.
+function legacyRecord(text) {
+  const record = JSON.parse(text);
+  if (record.version!==1 || record.model!==model) throw Error();
+  validateLibrary(record);
+  for (const t of record.tracks) {
+    if (record.dimension===fullSize) {
+      for (const c of t.clips) c.vector = unit(c.values);
+    } else t.clips = [];
+  }
+  return record;
+}
+async function importRecord(file) {
+  let record;
+  const legacy = file.name.toLowerCase().endsWith('.json');
+  try {
+    if (legacy) record = legacyRecord(await file.text());
+    else {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.length<40) throw Error();
+      const body = bytes.subarray(0,-32);
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',body));
+      if (!digest.every((v,i)=>v===bytes[body.length+i])) throw Error();
+      record = decodeLibrary(body);
+    }
+  } catch { throw Error('无效、损坏或不兼容的库文件。原曲库已保留。'); }
+  const partial = legacy && record.dimension!==fullSize;
+  const warning = partial ? '旧版短向量只能恢复清单和取样区间，需要补充 3072 维分析。' : '';
+  if ((tracks.length || partial) && !confirm(warning+'使用导入的曲库替换当前列表？')) return;
+  await applyLibrary(record,true);
+  status(warning+'已导入 '+tracks.length+' 首。'+(tracks.some(t=>!t.file) ? '试听或补充分析前，请重新添加原音频。' : ''));
+}
+
+async function changeSettings() {
+  const duration = Number($('seconds').value);
+  if (!validDuration(duration)) {
+    syncSettings();
+    throw Error('每段时长须在 1–180 秒之间。');
+  }
+  seconds = Math.round(duration*1000)/1000;
+  $('seconds').value = seconds;
+  if (preset!==$('preset').value) {
+    preset = $('preset').value;
+    $('scope').value = preset==='mid' ? 'mid' : preset==='custom' ? 'any' : 'ends';
+  }
+  paused = false;
+  if (preset==='custom') $('library').open = true;
+  await rebuild();
+}
+// UI events. Changing a view never schedules a network request.
+$('add').onclick = $('drop').onclick = ()=>$('files').click();
+$('files').onchange = ()=>{
+  const files = Array.from($('files').files);
+  $('files').value = '';
+  task(()=>addFiles(files));
+};
+document.addEventListener('dragover',e=>{
+  e.preventDefault();
+  if (!busy) document.body.classList.add('drag');
+});
+document.addEventListener('dragleave',e=>{
+  if (!e.relatedTarget) document.body.classList.remove('drag');
+});
+document.addEventListener('drop',e=>{
+  e.preventDefault();
+  document.body.classList.remove('drag');
+  if (!busy) task(()=>addFiles(Array.from(e.dataTransfer.files)));
+});
+$('importBtn').onclick = ()=>$('record').click();
+$('record').onchange = ()=>{
+  const file = $('record').files[0];
+  $('record').value = '';
+  if (file) task(()=>importRecord(file));
+};
+$('exportBtn').onclick = ()=>task(exportRecord);
+$('run').onclick = ()=>task(()=>analyze(false));
+$('retry').onclick = ()=>task(()=>analyze(true));
+$('pause').onclick = ()=>{
+  paused = true;
+  $('pause').disabled = true;
+  $('activity').textContent = '等待当前请求完成…';
+};
+$('searchForm').onsubmit = e=>{
+  e.preventDefault();
+  task(search);
+};
+$('insert').onclick = ()=>task(addCustom);
+$('closeEdit').onclick = ()=>editTrack(null);
+$('deckA').onclick = ()=>listen(pair,0);
+$('deckB').onclick = ()=>listen(pair,1);
+$('join').onclick = ()=>listen(pair,-1,true);
+$('playPair').onclick = ()=>listen(pair);
+$('stop').onclick = stop;
+$('reset').onclick = ()=>task(async()=>{
+  if (!confirm('移除当前歌曲和自选区间？已缓存的向量仍保留在本机。')) return;
+  tracks.length = 0;
+  editing = decoded = textResult = null;
+  paused = false;
+  failures.clear();
+  await rebuild();
+});
+$('clearCache').onclick = ()=>task(async()=>{
+  if (!confirm('清除本机曲库清单、全部缓存和当前结果？已导出的文件和原音频不受影响。')) return;
+  await transact(['catalog','vectors'],'readwrite',tx=>{
+    tx.objectStore('vectors').clear();
+    tx.objectStore('catalog').clear();
+  });
+  tracks.length = 0;
+  editing = decoded = null;
+  vectors.clear();
+  searches.clear();
+  failures.clear();
+  textResult = null;
+  paused = false;
+  stop();
+  pair = [];
+  if (!cache) status('内存结果已清除。无法访问本机数据库，请在浏览器中检查站点存储。');
+});
+$('dimension').onchange = ()=>switchDimension(Number($('dimension').value));
+for (const id of ['preset','seconds']) $(id).onchange = ()=>task(changeSettings);
+for (const id of ['source','scope','heatMode']) {
+  $(id).onchange = ()=>{
+    stop();
+    pair = [];
+    rowPage = colPage = 0;
+    drawResults();
+  };
+}
+for (const tab of document.querySelectorAll('nav button')) {
+  tab.onclick = ()=>{
+    activeTab = tab.dataset.tab;
+    drawResults();
+  };
+}
+task(restoreCatalog);
+</script>
+</html>

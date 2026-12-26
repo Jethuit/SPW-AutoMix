@@ -11,7 +11,9 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sin
 
-internal data class DspRecommendation(val plan: Plan, val reasons: List<String>)
+internal data class DspRecommendation(
+    val plan: Plan, val reasons: List<String>, val candidates: List<FusionCandidate> = emptyList()
+)
 
 internal object DspPlanning {
     private data class Entry(val cue: Double, val mainSection: Double?)

@@ -32,7 +32,8 @@ internal data class PairAnalysisSnapshot(
     val waveA: TrackWaves,
     val waveB: TrackWaves,
     val autoPlan: Plan,
-    val reasons: List<String>
+    val reasons: List<String>,
+    val candidates: List<FusionCandidate> = emptyList()
 )
 
 internal data class PairSnapshotKey(
@@ -142,7 +143,7 @@ internal data class SpwPlaylist(
 )
 
 internal class EditorLibraryState(
-    private val plugin: MainPlugin,
+    internal val plugin: MainPlugin,
     private val cache: AutoMixUiCache,
     private val scope: CoroutineScope,
     private val canCommitState: State<Boolean>
@@ -174,6 +175,7 @@ internal class EditorLibraryState(
     var playlistTab by mutableStateOf(cache.playlistTab)
         private set
     val trackMetadata get() = cache.trackMetadata
+    val matchingWorker get() = plugin.worker
     fun putTrackMetadata(path: String, value: TrackAnalysisMetadata) = cache.putTrackMetadata(path, value)
     val savedPairLibraryReady get() = cache.initialized && !refreshing
     val covers get() = cache.covers

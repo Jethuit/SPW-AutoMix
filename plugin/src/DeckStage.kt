@@ -46,7 +46,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.math.*
 
-private fun fmtEdgeTime(sec: Double): String {
+internal fun fmtEdgeTime(sec: Double): String {
     val negative = sec < -0.05
     val tenths = (abs(sec) * 10.0).roundToInt()
     val totalSec = tenths / 10

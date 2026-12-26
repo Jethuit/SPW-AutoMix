@@ -36,12 +36,13 @@ internal data class UpcomingTransition(val from: PlaybackTrack, val to: Playback
     val key = pairKey(from.id, to.id)
 }
 
-internal data class PreparedAutoMix(
+internal data class PreparedAutoMix @JvmOverloads constructor(
     val key: String,
     val plan: Plan,
     val algorithm: MixAlgorithm,
     val analysis: AnalysisAlgorithm = AnalysisAlgorithm.Legacy,
-    val revision: Int = 0
+    val revision: Int = 0,
+    val gemini: Plan? = null
 )
 
 internal class HostPlayback(symbols: HostSymbols) {
@@ -123,6 +124,27 @@ internal class HostPlayback(symbols: HostSymbols) {
         val id = mediaId.get(media) as? String ?: return null
         val path = mediaPath.get(media) as? String ?: return null
         return PlaybackTrack(id, path).takeIf { id.isNotBlank() && path.isNotBlank() }
+    }
+
+    fun playingSlot(state: Any?): PlayingSlot? {
+        val targets = queue.getOrNull() ?: return null
+        if (state == null) return null
+        return with(targets) {
+            val view = selection(state, normalQueue.get(state) as List<*>)
+            if (view.mode == "RepeatOne") return null
+            val row = view.items.getOrNull(view.current) ?: return null
+            PlayingSlot(queueItemId.getInt(row), playbackTrack(row) ?: return null)
+        }
+    }
+
+    fun songQueue(state: Any): SongQueue? {
+        val targets = queue.getOrNull() ?: return null
+        return with(targets) {
+            val view = selection(state, normalQueue.get(state) as List<*>)
+            if (view.current !in view.items.indices || view.mode == "RepeatOne") return null
+            val items = view.items.map { playbackTrack(it) }
+            SongQueue(items, view.current)
+        }
     }
 
     fun followingTracks(state: Any?, count: Int): List<PlaybackTrack> {
@@ -243,6 +265,44 @@ internal class HostPlayback(symbols: HostSymbols) {
         }
     }
 
+    /** Never put a second copy of a queued track into the random or normal order. */
+    suspend fun selectNextSong(snapshot: Any, song: MediaItem, checkPlaying: () -> Unit): Boolean = withQueueEdit {
+        val targets = queue.getOrNull() ?: return@withQueueEdit false
+        val states = targets.states()
+        if (states.value !== snapshot) return@withQueueEdit false
+        val view = songQueue(snapshot) ?: return@withQueueEdit false
+        val from = view.indexOf(song)
+        val to = view.current + 1
+        if (from in 0..view.current) return@withQueueEdit false
+        if (from == to) return@withQueueEdit true
+        val shuffled = targets.isShuffled(snapshot)
+        val order = targets.order(snapshot, shuffled)
+        checkPlaying()
+        if (states.value !== snapshot) return@withQueueEdit false
+        if (from < 0) {
+            if (!canQueueNext) return@withQueueEdit false
+            trackPlayback.getOrThrow().addNext(listOf(song))
+        } else if (shuffled) {
+            if (!targets.moveShuffled(snapshot, order[from], order[to])) return@withQueueEdit false
+        } else {
+            targets.move(from, to)
+        }
+        val confirmed = withTimeoutOrNull(2000L) {
+            val updated = states.first { it !== snapshot } ?: return@withTimeoutOrNull false
+            val newOrder = targets.order(updated, shuffled)
+            val sameTrack = playingSlot(updated) == playingSlot(snapshot)
+            val expected = if (from < 0) {
+                newOrder.size == order.size + 1 && newOrder.toMutableList().apply { removeAt(to) } == order
+            } else {
+                newOrder == order.toMutableList().apply { add(to, removeAt(from)) }
+            }
+            sameTrack && expected && targets.isShuffled(updated) == shuffled &&
+                songQueue(updated)?.indexOf(song) == to
+        } == true
+        if (confirmed) rescheduleAutomix()
+        confirmed
+    }
+
     suspend fun moveQueueItem(snapshot: QueueView, from: QueueTrackEntry, to: QueueTrackEntry): Boolean = withQueueEdit {
         val targets = queue.getOrNull() ?: return@withQueueEdit false
         val states = targets.states()
@@ -357,7 +417,11 @@ internal class HostPlayback(symbols: HostSymbols) {
         val livePos = currentPositionMs()?.takeIf { it.first == idA }?.second
         val posA = max(call.args[3] as Long, livePos ?: 0L)
         val leadMargin = if (savedPlan != null) 450L else MIN_LEAD_MS
-        val recommended = automatic?.plan?.takeIf {
+        val cloud = automatic?.gemini?.takeIf {
+            savedPlan == null && automatic.key == key && automatic.algorithm == MixAlgorithm.Fusion &&
+                it.fits(lenA, lenB) && it.cueA * 1000 > posA + leadMargin
+        }
+        val recommended = cloud ?: automatic?.plan?.takeIf {
             savedPlan == null && automatic.key == key &&
                 it.window(lenA, lenB)?.let { window -> window.startMs > posA + leadMargin } == true
         }
@@ -368,7 +432,8 @@ internal class HostPlayback(symbols: HostSymbols) {
         val shortLimit = bpmA?.let { (480000.0 / it).roundToLong() } ?: 3000L
         val spectralOK = spectral.invoke(call.args[4], "spectral_automation") == true
         val keepGapless = preservesGapless(call.args.getOrNull(5))
-        if (savedPlan == null && automatic?.algorithm == MixAlgorithm.Spotify && !nativeActive && keepGapless) return null
+        if (savedPlan == null && automatic != null && automatic.algorithm != MixAlgorithm.Original &&
+            !nativeActive && keepGapless) return null
 
         fun install(
             transitionMode: String, start: Long, entry: Long, lengthMs: Long, gains: List<Any>,
@@ -392,6 +457,13 @@ internal class HostPlayback(symbols: HostSymbols) {
         fun installGapless() = install("GAPLESS", lenA, 0L, 0L, listOf(
             gainPoint.newInstance(0.0, 1.0, 0.0), gainPoint.newInstance(1.0, 0.0, 1.0)
         ))
+
+        if (savedPlan == null && automatic?.algorithm == MixAlgorithm.Fusion && automatic.key == key &&
+            (recommended == null || !recommended.fits(lenA, lenB))) {
+            if (lenA <= 0L || lenB <= 0L) return "曲目时长不可用，沿用 SPW"
+            installGapless()
+            return "AI 切点已过或剩余时间不足，直接衔接"
+        }
 
         val fallbackEndA = if (nativeActive) minOf(lenA, nativeStart + nativeLength) else lenA
         val shortStart = maxOf(0L, fallbackEndA - if (nativeActive) min(nativeLength, shortLimit) else shortLimit)
@@ -564,7 +636,8 @@ internal class HostPlayback(symbols: HostSymbols) {
             else -> ""
         }
         return if (recommended != null) {
-            "已替换转场计划 · 自动 · $clock${p.bars} 小节 (${fmtCue(effStart)}→${fmtCue(effEntry)})"
+            val source = if (cloud != null) "Gemini 自动转场" else "自动"
+            "已替换转场计划 · $source · $clock${p.bars} 小节 (${fmtCue(effStart)}→${fmtCue(effEntry)})"
         } else if (savedPlan == null) {
             "已替换转场计划 · 原速自动过渡 · ${p.bars} 小节"
         } else {

@@ -27,11 +27,13 @@ internal object DspPcm {
     private const val ERROR_ALREADY = 14
     private const val ERROR_ENDED = 45
 
+    val resources: Path by lazy {
+        System.getProperty("compose.application.resources.dir")?.let(Path::of)
+            ?: HostSymbols.source(DspPcm::class.java.classLoader).resolveSibling("resources")
+    }
+
     private val decoder by lazy {
         try {
-            val loader = DspPcm::class.java.classLoader
-            val resources = System.getProperty("compose.application.resources.dir")?.let(Path::of)
-                ?: HostSymbols.source(loader).resolveSibling("resources")
             BassDecoder(resources)
         } catch (e: LinkageError) {
             throw AudioRuntimeException("无法加载 SPW 的 BASS 解码库", e)

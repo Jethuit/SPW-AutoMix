@@ -125,7 +125,7 @@ private fun DataManagementDialog(plugin: MainPlugin, close: () -> Unit) {
                     StorageRow("AI 运行环境", info.runtime)
                 }
             }
-            BasicText(if (confirmClear) "将清空所有分析结果，包括失联歌曲。手动方案和设置会保留，当前曲对、播放和扫描会重新分析。"
+            BasicText(if (confirmClear) "将清空分析、曲库向量和自动转场缓存。保留手动方案、设置和今日计数。已开启 Gemini 自动转场时，播放可能重新上传音频。"
                 else "启动时自动回收已有替代结果的旧缓存和闲置运行环境。保留失联歌曲的分析结果。",
                 style = skin.sub.copy(color = if (confirmClear) skin.error else skin.muted))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

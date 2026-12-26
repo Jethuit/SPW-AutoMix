@@ -3,11 +3,14 @@
 package automix
 
 import com.xuncorp.spw.workshop.api.config.ConfigHelper
+import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
 import java.net.URI
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.math.PI
@@ -17,6 +20,16 @@ import kotlin.math.pow
 
 fun main() {
     val tests = listOf(
+        ::libraryMatchesAreDirectionalAndCached,
+        ::pairAdviceUsesIndependentRatings,
+        ::structurePlansRespectVocalAndBeatBoundaries,
+        ::sectionSearchAlignsLateDrumEntryWithOutgoingTail,
+        ::sectionLimitsApplyToCueStarts,
+        ::fusionComparesBothSpeedsBeforeDeduplication,
+        ::adaptiveSearchRespondsToAudioAndRescoresOnlyFinalists,
+        ::handoffPositionsAndAlternates,
+        ::phraseSurvivesConsecutiveBeats,
+        ::localBeatSpacingRequiresContinuousCoverage,
         ::introUsesSustainedSectionAfterEarlyLift,
         ::fullIntensityAtStartKeepsOpeningEligible,
         ::partialFinalLoudnessWindowUsesOnlyItsSamples,
@@ -42,6 +55,427 @@ fun main() {
         test()
         println("PASS ${test.name}")
     }
+}
+
+private fun libraryMatchesAreDirectionalAndCached() {
+    val root = Files.createTempDirectory("automix-library-test")
+    val library = listOf("A", "B", "C").map { id ->
+        val path = Files.createFile(root.resolve("$id.wav"))
+        MediaItem(id, "test", "", "", path.toString(), id, 0, "", 0, 120000L, false, true)
+    }
+    val worker = Worker(root)
+    val db = GeminiCache(root.resolve("gemini.sqlite3"))
+    fun index() = runBlocking { worker.libraryIndex(library.first(), library) }
+    fun vector(x: Float, y: Float, z: Float): FloatArray {
+        val v = FloatArray(3072)
+        v[0] = x
+        v[1] = y
+        v[900] = z
+        return v
+    }
+    try {
+        val blank = index()
+        check(blank.pending(2).size == 4)
+        val one = vector(1f, 0f, 0f)
+        val different = vector(0f, 1f, 0f)
+        val values = listOf(different, one, vector(.6f, 0f, .8f), one, vector(.8f, .6f, 0f), different)
+        for ((clip, value) in blank.pending(3).zip(values)) {
+            val blob = EmbeddingIndex.pack(value)
+            check(blob.size == 12288)
+            db.writeBinary(GeminiCache.Store.Vector, clip.id, blob)
+        }
+        val cached = index()
+        check(cached.pending(3).isEmpty())
+        val localOnly = SongSettings.read("0")
+        check(SongSettings.read("off") == null && localOnly?.uploadLimit == 0)
+        check(SongSettings.read("-1") == null && SongSettings.read("20")?.uploadLimit == 20)
+        val anchor = library.first()
+        val history = SongQueue(listOf(library.last(), anchor).map { PlaybackTrack(it.id, it.path) }, 1)
+        val options = history.remaining(library)
+        check(options.single().id == "B")
+        check(runBlocking { worker.nextSong(anchor, options) {} }?.b?.id == "B")
+        val pages = List(512) { library[1] } + library.last()
+        check(runBlocking { worker.nextSong(anchor, pages) {} }?.b?.id == "C")
+        check(worker.embeddingUsage() == 0)
+        check(db.reserveAutomatic(1, budget = GeminiCache.Budget.Embedding))
+        check(!db.reserveAutomatic(1, budget = GeminiCache.Budget.Embedding))
+        check(worker.automaticUsage() == 0 && worker.embeddingUsage() == 1)
+        check(db.reserveAutomatic(1) && worker.automaticUsage() == 1)
+        println("PASS Embedding automatic next track, history, paged ranking and separate quota")
+        check(cached.rank(false, 3072).first().b.id == "C")
+        check(cached.rank(false, 768).first().b.id == "B")
+        check(cached.rank(true, 3072).first().let { it.a.id == "C" && it.b.id == "A" })
+        check(EmbeddingIndex.unpack(ByteArray(12288)) == null)
+        Files.write(root.resolve("B.wav"), byteArrayOf(1))
+        check(index().pending(3).size == 2)
+        db.clear()
+        check(index().pending(3).size == 6)
+        check(worker.embeddingUsage() == 1)
+        val initial = index()
+        val limited = runCatching { runBlocking { worker.completePlayingSong(initial, 2) {} } }.exceptionOrNull()
+        check(limited is GeminiFailure && limited.message == "今日补建额度不足" && worker.embeddingUsage() == 1)
+    } finally {
+        worker.stop()
+        for (item in library) Files.deleteIfExists(Path.of(item.path))
+        Files.deleteIfExists(root.resolve("gemini.sqlite3"))
+        Files.deleteIfExists(root)
+    }
+}
+
+private fun pairAdviceUsesIndependentRatings() {
+    val song = track(DoubleArray(30) { -10.0 }, 120.0)
+    val a = GeminiStructure(song, MixLoudness(song, null), 60000, true)
+    val b = GeminiStructure(song, MixLoudness(song, null), 60000, false)
+    val pair = GeminiPair(a, b)
+    check("A_voice_0" in pair.questions(true, false) && "B_voice_0" !in pair.questions(true, false))
+    val questions = pair.questions(false, false)
+    val answers = questions.keys.associateWith { key ->
+        val value = when (key) {
+            "leads", "bass", "voices" -> """{"type":"noul","noul":0.9}"""
+            "Short" -> """{"type":"score","score":4,"confidence":1,"probabilities":{"0":0,"1":0,"2":0,"3":0,"4":1}}"""
+            else -> """{"type":"score","score":2,"confidence":1,"probabilities":{"0":0,"1":0,"2":1,"3":0,"4":0}}"""
+        }
+        Json.parseToJsonElement(value)
+    }
+    fun cell(clip: GeminiStructure) = listOf(MusicCell(clip.start, clip.end, .0, .0, .0, .9, .0, .0))
+    val response = JsonObject(mapOf("answers" to JsonObject(answers)))
+    val result = pair.decode(response, cell(a), cell(b))
+    check(pair.unpack(result.pack()) == result)
+    check(runCatching { pair.unpack(result.pack().dropLast(1).toByteArray()) }.isFailure)
+    check(runCatching { pair.decode(JsonObject(emptyMap()), cell(a), cell(b)) }.isFailure)
+    val advice = result.advice
+    check(advice.timingCost(StructurePlanning.Style.Short, 2) < advice.timingCost(StructurePlanning.Style.Natural, 8))
+    val plans = StructurePlanning.generateAcrossSections(song, song, null, null, result.out, result.into,
+        60000, 60000, finalScorer = FinalMixScorer { plan, _, _ -> if (plan.bars == 2) 0.0 else 5.0 },
+        joint = mapOf((a.start to b.start) to advice))
+    check(plans.any { it.label == "干净切换" && it.advice == advice })
+}
+
+private fun structurePlansRespectVocalAndBeatBoundaries() {
+    val profile = track(DoubleArray(30) { -10.0 }, 120.0).copy(
+        beats = DoubleArray(121) { it * .5 }, downbeats = DoubleArray(31) { it * 2.0 }
+    )
+    val tail = GeminiStructure(profile, MixLoudness(profile, null), 60000, true)
+    val head = GeminiStructure(profile, MixLoudness(profile, null), 60000, false)
+    check(tail.version != head.version && tail.start == 32.0 && head.start == 0.0)
+    check("end_6" !in tail.questions() && "change_1" in tail.questions())
+    fun cells(start: Double, outgoing: Boolean) = List(7) { i ->
+        val singing = if (outgoing) i < 6 else i > 0
+        val voice = if (singing) .95 else .05
+        MusicCell(start + i * 4, start + (i + 1) * 4, voice, .95, .2, .8, .1, .0)
+    }
+    val out = cells(tail.start, true)
+    val into = cells(head.start, false)
+    fun plans(b: DspProfile) = StructurePlanning.generate(profile, b, null, null, out, into, 60000, 60000)
+    val candidates = plans(profile)
+    check(candidates.any { it.label == "人声接力" })
+    check(candidates.any { it.label == "节奏衔接" && it.plan.snap })
+    for ((_, plan) in candidates) {
+        check(plan.fits(60000, 60000) && plan.cueB <= 4 && plan.cueA + plan.duration >= 56)
+        check(Plan.read(plan.json()) == plan)
+    }
+    // Same metadata tempo, but missing beats must not qualify for a locked handoff.
+    check(plans(profile.copy(beats = doubleArrayOf())).none { it.plan.snap })
+    val clashes = StructurePlanning.generate(profile, profile, null, null,
+        out.map { it.copy(voice = .95) }, into.map { it.copy(voice = .95) }, 60000, 60000)
+    check(clashes.single().label == "干净切换")
+}
+
+// Synthetic timing from the Wake Me Up → After Hours recording. No song audio
+// or Gemini responses are needed to verify clip selection and clock alignment.
+private fun sectionSearchAlignsLateDrumEntryWithOutgoingTail() {
+    fun grid(bpm: Double, anchor: Double, seconds: Int): DspProfile {
+        val beats = (-900..900).map { anchor + it * 60 / bpm }.filter { it in .0..seconds.toDouble() }
+        val origin = beats.indexOf(anchor)
+        return track(DoubleArray(seconds / 2) { -12.0 }, bpm).copy(
+            duration = seconds.toDouble(), beats = beats.toDoubleArray(),
+            downbeats = beats.filterIndexed { i, _ -> (i - origin) % 4 == 0 }.toDoubleArray()
+        )
+    }
+    fun features(track: DspProfile, change: Double, outgoing: Boolean): DspMixFeatures {
+        val times = track.beats
+        val bands = FloatArray(times.size * DspMixFeatures.WIDTH)
+        val markers = FloatArray(times.size)
+        for (i in times.indices) {
+            val active = (times[i] >= change) != outgoing
+            val offset = i * DspMixFeatures.WIDTH
+            bands[offset + DspMixFeatures.LEVEL] = if (active) .95f else .45f
+            bands[offset + DspMixFeatures.BASS] = if (active) .45f else .05f
+            bands[offset + DspMixFeatures.PERC] = if (active) .9f else .1f
+            if (times[i] == change) markers[i] = 1f
+        }
+        return DspMixFeatures(times, bands, markers, FloatArray(times.size), .0, track.duration)
+    }
+    val a = grid(111.0, 306.9, 309)
+    val b = grid(109.0, 132.1, 361)
+    val x = features(a, a.downbeats[115], true)
+    val y = features(b, 132.1, false)
+    val levelsA = MixLoudness(a, x)
+    val levelsB = MixLoudness(b, y)
+    val tail = GeminiStructure(a, levelsA, 309000, true)
+    val head = GeminiStructure(b, levelsB, 361000, false)
+    val exit = checkNotNull(SectionSearch.find(a, x, tail, true))
+    val entry = checkNotNull(SectionSearch.find(b, y, head, false))
+    check(exit.time == a.downbeats[115] && entry.time == 132.1)
+    // Out-of-range changes must not consume either extra Gemini request.
+    check(SectionSearch.find(a, features(a, a.downbeats[13], true), tail, true) == null)
+    check(SectionSearch.find(b, features(b, b.downbeats[140], false), head, false) == null)
+    check(SectionSearch.find(b, features(b, 500.0, false), head, false) == null)
+    val midA = GeminiStructure(a, levelsA, 309000, true, exit.time)
+    val midB = GeminiStructure(b, levelsB, 361000, false, entry.time)
+    check(midA.version != tail.version && midB.version != head.version)
+    check(midB.start < 119.1 && midB.end - midB.start <= 28.0)
+    fun cells(clip: GeminiStructure) = List(7) { i ->
+        val drums = if (clip === midB && i >= 3) .95 else .0
+        MusicCell(clip.start + i * 4, clip.start + (i + 1) * 4, .0, drums, .0, .0, .0, .0)
+    }
+    val seen = mutableListOf<Plan>()
+    val scorer = FinalMixScorer { plan, window, _ ->
+        seen.add(plan)
+        if (plan.volume == "full-overlap" && plan.bars == 12 && plan.cueA > 280) {
+            check(window.durationMs < window.nominalMs && window.phaseEnd > plan.pivot)
+            .0
+        } else 10.0
+    }
+    val passageB = SectionSearch.Passage(entry, cells(midB))
+    val choices = StructurePlanning.generateAcrossSections(a, b, x, y, cells(tail), cells(head), 309000, 361000,
+        finalScorer = scorer, middleB = passageB)
+    val best = choices.first()
+    check(best.label == "跨段衔接" && best.plan.bars == 12 && best.plan.volume == "full-overlap") { choices }
+    check(abs(best.plan.cueA - 293.9) < .05 && abs(best.plan.cueB - 119.1) < .05)
+    check("1:59.1" in best.buttonLabel && Plan.read(best.plan.json()) == best.plan)
+    check(choices.any { it.plan.cueB < 8 } && seen.size <= 25)
+    seen.clear()
+    StructurePlanning.generateAcrossSections(a, b, x, y, cells(tail), cells(head), 309000, 361000,
+        finalScorer = scorer, middleA = SectionSearch.Passage(exit, cells(midA)), middleB = passageB)
+    check(seen.any { it.cueA < 260 && it.cueB > 100 } && seen.size <= 25)
+    check(seen.all { it.cueA >= 216.3 && it.cueB <= 144.4 })
+}
+
+private fun sectionLimitsApplyToCueStarts() {
+    fun cost(ms: Long, outgoing: Boolean) = SectionSearch.positionCost(ms, 200000, outgoing)
+    check(cost(139999, true) == null && cost(80001, false) == null)
+    check(checkNotNull(cost(180000, true)) < checkNotNull(cost(140000, true)))
+    check(checkNotNull(cost(20000, false)) < checkNotNull(cost(80000, false)))
+
+    val profile = track(DoubleArray(100) { -12.0 }, 120.0).copy(
+        beats = DoubleArray(401) { it * .5 }, downbeats = DoubleArray(101) { it * 2.0 }
+    )
+    // Equal musical evidence should favor the later A exit and earlier B entry.
+    val times = profile.beats
+    val markers = FloatArray(times.size) { if (times[it] in listOf(32.0, 64.0, 146.0, 168.0)) 1f else .0f }
+    val features = DspMixFeatures(times, FloatArray(times.size * DspMixFeatures.WIDTH),
+        markers, FloatArray(times.size), .0, 200.0)
+    val levels = MixLoudness(profile, features)
+    val tail = GeminiStructure(profile, levels, 200000, true)
+    val head = GeminiStructure(profile, levels, 200000, false)
+    check(SectionSearch.find(profile, features, tail, true)?.time == 168.0)
+    check(SectionSearch.find(profile, features, head, false)?.time == 32.0)
+
+    fun cell(start: Double) = MusicCell(start, start + 28, .0, .0, .0, .0, .0, .0)
+    fun passage(hit: Double) = SectionSearch.Passage(SectionSearch.Event(hit, .9), listOf(cell(hit - 14)))
+    val seen = mutableListOf<Plan>()
+    val scorer = FinalMixScorer { plan, _, _ ->
+        seen.add(plan)
+        .0
+    }
+    // At 120 BPM, only the 4-bar A cue starts late enough and only the
+    // 12-bar B cue starts early enough. Check both against their edge partners.
+    StructurePlanning.generateAcrossSections(profile, profile, null, null, listOf(cell(172.0)), listOf(cell(.0)),
+        200000, 200000, finalScorer = scorer, middleA = passage(144.0), middleB = passage(92.0))
+    check(seen.any { it.cueA == 140.0 } && seen.any { it.cueB == 80.0 }) { seen }
+    check(seen.all { it.cueA >= 140.0 && it.cueB <= 80.0 })
+}
+
+private fun fusionComparesBothSpeedsBeforeDeduplication() {
+    val a = track(DoubleArray(30) { -12.0 }, 120.0).copy(
+        beats = DoubleArray(121) { it * .5 }, downbeats = DoubleArray(31) { it * 2.0 }
+    )
+    val b = a.copy(bpm = 125.0, beats = DoubleArray(125) { .12 + it * .48 },
+        downbeats = DoubleArray(32) { .12 + it * 1.92 })
+    val tail = MusicCell(32.0, 60.0, .0, .0, .0, .0, .0, .0)
+    val head = tail.copy(start = .0, end = 28.0)
+    fun generate(incoming: DspProfile, scorer: FinalMixScorer?) =
+        StructurePlanning.generate(a, incoming, null, null, listOf(tail), listOf(head),
+            60000, 60000, finalScorer = scorer)
+
+    for (preferTempo in listOf(true, false)) {
+        val clocks = mutableSetOf<Boolean>()
+        val choices = generate(b, FinalMixScorer { plan, window, _ ->
+            val mapped = plan.beatTempo != null
+            check(window.tempo == plan.beatTempo)
+            if (plan.bars == 4) clocks.add(mapped)
+            if (mapped == preferTempo) 0.0 else 10.0
+        })
+        check(clocks == setOf(true, false))
+        val best = choices.first()
+        check(("变速" in best.buttonLabel) == preferTempo)
+        check((best.plan.beatTempo != null) == preferTempo)
+        check(Plan.read(best.plan.json()) == best.plan)
+        if (preferTempo) {
+            val map = checkNotNull(best.plan.beatTempo)
+            val window = checkNotNull(best.plan.window(60000, 60000))
+            check(window.sourceDurationMs(true) == best.plan.bars * 2000L)
+            check(window.sourceDurationMs(false) == best.plan.bars * 1920L)
+            val position = MixPosition.at(window, map.beatPhase(4))
+            check(abs(position.a - best.plan.cueA - 2.0) < 1e-6)
+            check(abs(position.b - best.plan.cueB - 1.92) < 1e-6)
+        }
+    }
+    for (unreliable in listOf(b.copy(bpmConfidence = .2), b.copy(beats = doubleArrayOf()))) {
+        val choices = generate(unreliable, null)
+        check(choices.isNotEmpty() && choices.all { it.plan.beatTempo == null })
+    }
+}
+
+private fun adaptiveSearchRespondsToAudioAndRescoresOnlyFinalists() {
+    val track = track(DoubleArray(30) { -12.0 }, 120.0).copy(
+        lowRatioHead = 0.0, lowRatioTail = 0.0,
+        beats = DoubleArray(121) { it * .5 }, downbeats = DoubleArray(31) { it * 2.0 }
+    )
+    val tail = MusicCell(32.0, 60.0, .0, .0, .0, .0, .0, .0)
+    val head = tail.copy(start = 0.0, end = 28.0)
+    fun generate(
+        a: MusicCell = tail, b: MusicCell = head, profile: DspProfile = track,
+        gains: PreviewGains = PreviewGains(), scorer: FinalMixScorer? = null
+    ) = StructurePlanning.generate(profile, profile, null, null, listOf(a), listOf(b), 60000, 60000, gains, scorer)
+
+    val clear = generate().single().plan
+    check(clear.eq == "none" && clear.filter == "none" && clear.pivot == .5)
+    val singing = generate(a = tail.copy(voice = .95)).single().plan
+    check(singing.pivot > clear.pivot) { singing }
+    val leads = generate(tail.copy(melody = .52), head.copy(melody = .52)).single().plan
+    check(leads.volume != clear.volume) { leads }
+    val drums = generate(tail.copy(drums = .95), head.copy(drums = .95),
+        track.copy(lowRatioHead = .55, lowRatioTail = .55))
+    check(drums.any { it.plan.bass && it.plan.eq != "none" }) { drums }
+    val loud = generate(gains = PreviewGains(0f, 12f)).single().plan
+    check(loud != clear) { "Ignored preview gain difference" }
+
+    // Hold cues and pivot fixed. A bright surge late in A should make a low-pass
+    // worthwhile even though the steady reference did not need any filtering.
+    val times = DoubleArray(120) { it * .5 }
+    val bands = FloatArray(times.size * DspMixFeatures.WIDTH)
+    for (i in times.indices) {
+        bands[i * DspMixFeatures.WIDTH + 10] = 1f
+        bands[i * DspMixFeatures.WIDTH + DspMixFeatures.LEVEL] = 1f
+    }
+    val bright = DspMixFeatures(times, bands, FloatArray(120), FloatArray(120), 0.0, 60.0,
+        loudness100ms = FloatArray(600) { if (it >= 560) -2f else -12f })
+    val search = AdaptiveMixSearch(StructurePlanning.Deck(track, bright, listOf(tail)),
+        StructurePlanning.Deck(track, null, listOf(head)), PreviewGains())
+    search.evaluate(StructurePlanning.Timing(StructurePlanning.Style.Natural, clear,
+        checkNotNull(clear.window(60000, 60000)), 0.0))
+    val filtered = search.finish(null).single().plan
+    check(filtered.filterSweep(0) != null) { filtered }
+
+    val seen = mutableSetOf<Plan>()
+    val rescored = generate(scorer = FinalMixScorer { plan, window, gains ->
+        check(seen.add(plan) && window == plan.window(60000, 60000))
+        check(gains == PreviewGains() && !plan.hasPreviewOnlyEffects())
+        if (plan == clear) 100.0 else 0.0
+    })
+    check(seen.size in 2..5 && clear in seen && rescored.single().plan != clear)
+    println("Adaptive choices: ${leads.volume}, ${drums.map { it.plan.eq }}, ${filtered.filter}, pivot=${singing.pivot}")
+}
+
+private fun handoffPositionsAndAlternates() {
+    val profile = track(DoubleArray(30) { -12.0 }, 120.0).copy(lowRatioHead = .0, lowRatioTail = .0)
+    val cell = MusicCell(0.0, 60.0, .0, .0, .0, 1.0, .0, .0)
+    val deck = StructurePlanning.Deck(profile, null, listOf(cell))
+    val missing = StructurePlanning.Deck(profile.copy(bpm = 180.0, beats = doubleArrayOf()), null, listOf(cell))
+    check(missing.beatLength(false) == .5)
+    val base = Plan(50.0, .0, 120.0, 120.0, 4, "mix-power", false, .5)
+    fun position(plan: Plan): MixPosition {
+        val window = checkNotNull(plan.window(60000, 60000))
+        return MixPosition.measure(window, plan.pivot, window.gains(plan))
+    }
+    val center = position(base)
+    check(center.closeTo(position(base.copy(cueA = 51.0, cueB = 1.0, swap = .375)), .5, .5))
+    check(!center.closeTo(position(base.copy(cueB = .5)), .5, .5))
+    check(!center.closeTo(position(base.copy(cueA = 51.0)), .5, .5))
+    check(center.overlap - position(base.copy(volume = "mix-handoff")).overlap > 1.0)
+
+    fun timing(plan: Plan, style: StructurePlanning.Style, cost: Double) =
+        StructurePlanning.Timing(style, plan, checkNotNull(plan.window(60000, 60000)), cost)
+    val natural = StructurePlanning.Style.Natural
+    val vocal = StructurePlanning.Style.Vocal
+    fun alternates(extra: Double, secondCurve: String = "mix-power"): List<Plan> {
+        val search = AdaptiveMixSearch(deck, deck, PreviewGains())
+        search.evaluate(timing(base, natural, .0))
+        search.evaluate(timing(base.copy(cueB = .1), vocal, .01))
+        search.evaluate(timing(base.copy(cueB = 2.0), vocal, extra))
+        val seen = mutableSetOf<Plan>()
+        return search.finish(FinalMixScorer { plan, _, _ ->
+            check(seen.add(plan))
+            val desired = if (plan.cueB == .1) secondCurve else "mix-power"
+            if (plan.volume == desired) .0 else 2.0
+        }).map { it.plan }
+    }
+    val backup = alternates(.08)
+    check(backup.map { it.cueB } == listOf(.0, 2.0) && backup == alternates(.08))
+    check(alternates(.4).single().cueB == .0)
+    check(alternates(.4, "mix-handoff").map { it.cueB } == listOf(.0, .1))
+
+    val search = AdaptiveMixSearch(deck, deck, PreviewGains())
+    search.evaluateGroup(listOf(.0, .05, .10, .15, 2.0).map { entry ->
+        timing(base.copy(cueB = entry), natural, .09 * entry)
+    })
+    val rendered = mutableSetOf<Plan>()
+    val result = search.finish(FinalMixScorer { plan, _, _ ->
+        check(rendered.add(plan))
+        if (plan.cueB == 2.0) .0 else 1.0
+    })
+    check(rendered.size == 5 && rendered.any { it.cueB == .0 } && result.single().plan.cueB == 2.0)
+}
+
+private fun phraseSurvivesConsecutiveBeats() {
+    val track = track(DoubleArray(14) { -12.0 }, 120.0).copy(
+        beats = DoubleArray(56) { it * .5 }, downbeats = doubleArrayOf(),
+        lowRatioHead = .0, lowRatioTail = .0
+    )
+    val cell = MusicCell(.0, 28.0, .0, .0, .0, 1.0, .0, .0)
+    val out = StructurePlanning.Deck(track, null, listOf(cell))
+    val times = doubleArrayOf(.0, .5, 1.0, 1.5, 4.0)
+    val features = DspMixFeatures(times, FloatArray(times.size * DspMixFeatures.WIDTH),
+        FloatArray(times.size), FloatArray(times.size), .0, 28.0, phraseBoundaries = floatArrayOf(.9f, .6f, .6f, .6f, .95f))
+    val into = StructurePlanning.Deck(track, features, listOf(cell))
+    check(into.phraseStarts(.5).contentEquals(doubleArrayOf(.0, 4.0)))
+    val entries = into.cues(8.0, outgoing = false)
+    check(entries == times.toList())
+    val timings = entries.map { entry ->
+        val plan = Plan(20.0, entry, 120.0, 120.0, 4, "smooth", false, .5)
+        StructurePlanning.Timing(StructurePlanning.Style.Melody, plan, checkNotNull(plan.window(28000, 28000)), .09 * entry)
+    }
+    // Exercise both stages together, then bypass the first to test the render shortlist alone.
+    for (useGroup in listOf(true, false)) {
+        val search = AdaptiveMixSearch(out, into, PreviewGains())
+        if (useGroup) search.evaluateGroup(timings) else timings.forEach(search::evaluate)
+        val rendered = mutableListOf<Plan>()
+        val result = search.finish(FinalMixScorer { plan, _, _ ->
+            rendered.add(plan)
+            if (plan.cueB == 4.0) .0 else 1.0
+        })
+        check(rendered.size == 5 && rendered.first().cueB == .0 && rendered.any { it.cueB == 4.0 })
+        check(result.single().plan.cueB == 4.0)
+    }
+}
+
+private fun localBeatSpacingRequiresContinuousCoverage() {
+    val profile = track(DoubleArray(14) { -12.0 }, 180.0)
+    val cell = MusicCell(.0, 28.0, .0, .0, .0, 1.0, .0, .0)
+    fun spacing(beats: DoubleArray) =
+        StructurePlanning.Deck(profile.copy(beats = beats), null, listOf(cell)).beatLength(false)
+    val sparse = spacing(doubleArrayOf(.0, 20.0))
+    check(sparse == .5)
+    check(spacing(DoubleArray(8) { it / 3.0 }) == .5) // Short regular burst inside a long gap.
+    check(spacing(DoubleArray(84) { it / 3.0 + if (it % 2 == 0) .0 else .12 }) == .5)
+    check(spacing(DoubleArray(56) { it * .5 }) == .5) // Stable but inconsistent with 180 BPM.
+    val regular = spacing(DoubleArray(84) { it / 3.0 + if (it % 2 == 0) .0 else .01 })
+    check(abs(regular - 1.0 / 3) < 1e-6)
+    val first = MixPosition(12.0, 2.0)
+    check(first.closeTo(MixPosition(12.0, 2.4), regular, sparse))
+    check(!first.closeTo(MixPosition(12.4, 2.0), regular, sparse))
 }
 
 private fun partialFinalLoudnessWindowUsesOnlyItsSamples() {

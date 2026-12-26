@@ -66,6 +66,10 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                 rememberLazyListState()
             }
             state.Observe(host, analysisAlgorithm, playlistScroll)
+            fun openSongPicker() {
+                if (state.playlistTab == "custom") playlistScroll.requestScrollToItem(0)
+                state.selectTab("custom")
+            }
             val panelContent = rememberUpdatedState<@Composable (Modifier, (() -> Unit)?) -> Unit>({ modifier, removeCurrent ->
                 state.PlaylistPanel(modifier, removeCurrent, host, savedPlans, allPlans.keys, playlistScroll, locateButton)
             })
@@ -130,8 +134,13 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                                             .padding(start = 20.dp, end = 10.dp, top = titleBarInset + 8.dp, bottom = 20.dp + playerBarInset),
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        val emptyNote = if (state.following) state.queue.nextPairNote else "从右侧选齐两首歌后即可编辑转场"
-                                        SaltCard { Label(state.message.ifBlank { emptyNote }, small = true) }
+                                        SaltCard {
+                                            Label(outgoing?.let { "为《${it.title}》找下一首" } ?: "先选一首喜欢的歌")
+                                            Label("可以手选下一首，也可以从已分析的歌曲里找。选好两首后就能设计和试听转场。", small = true)
+                                            Chip("去选歌", primary = true, compact = true, click = ::openSongPicker)
+                                            val note = state.message.ifBlank { if (state.following) state.queue.nextPairNote else "" }
+                                            if (note.isNotBlank()) Label(note, small = true)
+                                        }
                                     }
                                 }
                                 playlistPanel(playlistModifier, null)

@@ -9,13 +9,12 @@ import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.round
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** Offline audition on the same 48 kHz stereo clock as the player. */
 internal object DspPreview {
-    private const val RATE = 48000
+    const val RATE = 48000
     private const val CHANNELS = 2
     private const val FRAMES_PER_MS = RATE / 1000
     private const val FILTER_BLOCK = 128
@@ -40,18 +39,46 @@ internal object DspPreview {
         window: TransitionWindow,
         gains: PreviewGains = PreviewGains()
     ): ByteArray {
+        val sources = Sources(pathA, pathB, durationB, listOf(window))
+        return wav(mix(sources, plan, window, gains).samples)
+    }
+
+    private fun afterFrames(durationB: Double, window: TransitionWindow): Int {
+        if (!durationB.isFinite()) return 0
+        val seconds = (durationB - (window.entryMs + window.sourceDurationMs(false)) / 1000.0).coerceIn(0.0, 10.0)
+        return round(seconds * RATE).toInt()
+    }
+
+    // Decode the union of a group of nearby auditions once,
+    // but restart the filter state at each audition's own warm-up boundary.
+    class Sources(pathA: String, pathB: String, val durationB: Double, windows: List<TransitionWindow>) {
+        val startA = (windows.minOf { it.startMs - it.previewBeforeMs } * FRAMES_PER_MS - FILTER_WARMUP).coerceAtLeast(0L)
+        val startB = (windows.minOf { it.entryMs } * FRAMES_PER_MS - FILTER_WARMUP).coerceAtLeast(0L)
+        private val endA = windows.maxOf { it.startMs + it.sourceDurationMs(true) } * FRAMES_PER_MS
+        private val endB = windows.maxOf { it.entryMs + it.sourceDurationMs(false) } * FRAMES_PER_MS
+        private val previewEnd = windows.maxOf {
+            (it.entryMs + it.sourceDurationMs(false)) * FRAMES_PER_MS + afterFrames(durationB, it)
+        }
+        val a = DspPcm.read(pathA, RATE, CHANNELS, startA, Math.toIntExact(endA - startA))
+        val b = DspPcm.read(pathB, RATE, CHANNELS, startB, Math.toIntExact(previewEnd - startB))
+
+        // Tolerate small decoder padding differences, never score a truncated file as a fade.
+        private val tolerance = 100 * FRAMES_PER_MS
+        val complete = startA + a.size / CHANNELS + tolerance >= endA &&
+            startB + b.size / CHANNELS + tolerance >= endB
+    }
+
+    class Mix(val samples: DoubleArray, val before: Int, val overlap: Int, val limitingDb: Double) {
+        val frames get() = samples.size / CHANNELS
+    }
+
+    fun mix(sources: Sources, plan: Plan, window: TransitionWindow, gains: PreviewGains): Mix {
         val before = (window.previewBeforeMs * FRAMES_PER_MS).toInt()
         val overlap = (window.durationMs * FRAMES_PER_MS).toInt()
         require(overlap >= 64) { "过渡太短，无法试听" }
         val tempo = plan.tempoFor(window)
-        fun sourceFrames(outgoing: Boolean) =
-            if (tempo == null) overlap else (tempo.sourceSeconds(outgoing) * RATE).roundToInt()
-        val sourceA = sourceFrames(outgoing = true)
-        val sourceB = sourceFrames(outgoing = false)
-        val after = if (durationB.isFinite()) {
-            val seconds = (durationB - (window.entryMs * FRAMES_PER_MS + sourceB).toDouble() / RATE).coerceIn(0.0, 10.0)
-            round(seconds * RATE).toInt()
-        } else 0
+        require(tempo == window.tempo) { "方案与试听时间轴不匹配" }
+        val after = afterFrames(sources.durationB, window)
 
         val startA = (window.startMs - window.previewBeforeMs) * FRAMES_PER_MS
         val startB = window.entryMs * FRAMES_PER_MS
@@ -61,15 +88,20 @@ internal object DspPreview {
         val mixB = prefixB
         val framesA = mixA + overlap
         val framesB = mixB + overlap + after
-        val rawA = DspPcm.read(pathA, RATE, CHANNELS, startA - prefixA, mixA + sourceA)
-        val rawB = DspPcm.read(pathB, RATE, CHANNELS, startB - prefixB, mixB + sourceB + after)
-        val samplesA = if (tempo == null) rawA else
-            DspTimeStretch.stretch(rawA, mixA, sourceA, overlap, tempo, outgoing = true)
-        val samplesB = if (tempo == null) rawB else
-            DspTimeStretch.stretch(rawB, mixB, sourceB, overlap, tempo, outgoing = false)
-        val outgoing = splitAndShape(samplesA, framesA, mixA, overlap, window, plan, amplitude(gains.aDb),
+        val offsetA = Math.toIntExact(startA - prefixA - sources.startA)
+        val offsetB = Math.toIntExact(startB - prefixB - sources.startB)
+        // Stretch from the absolute cue inside the shared decode. WSOLA keeps the
+        // prefix intact, so the warm-up offset is the same as in a dry audition.
+        fun mapped(input: FloatArray, cue: Int, outgoing: Boolean): FloatArray {
+            if (tempo == null) return input
+            val count = (window.sourceDurationMs(outgoing) * FRAMES_PER_MS).toInt()
+            return DspTimeStretch.stretch(input, cue, count, overlap, tempo, outgoing)
+        }
+        val outgoing = splitAndShape(mapped(sources.a, offsetA + mixA, true), offsetA, framesA,
+            mixA, overlap, window, plan, amplitude(gains.aDb),
             outgoing = true, adjoiningContext = before > 0)
-        val incoming = splitAndShape(samplesB, framesB, mixB, overlap, window, plan, amplitude(gains.bDb),
+        val incoming = splitAndShape(mapped(sources.b, offsetB + mixB, false), offsetB, framesB,
+            mixB, overlap, window, plan, amplitude(gains.bDb),
             outgoing = false, adjoiningContext = after > 0)
         plan.filterSweep(0)?.let { sweep ->
             sweepFilter(outgoing, mixA, overlap, window, plan.pivot, sweep, outgoing = true, adjoiningContext = before > 0)
@@ -107,8 +139,8 @@ internal object DspPreview {
             if (plan.echo) addEcho(mixed, effectSend, before, overlap, window, plan.bpmA, plan.effect)
             else addReverb(mixed, effectSend, before, overlap, after, window, plan.effect)
         }
-        limitTruePeak(mixed)
-        return wav(mixed)
+        val limitingDb = limitTruePeak(mixed, before, overlap)
+        return Mix(mixed, before, overlap, limitingDb)
     }
 
     private fun amplitude(db: Float): Double =
@@ -147,6 +179,33 @@ internal object DspPreview {
         fun sample(input: Double, channel: Int): Double = second.sample(first.sample(input, channel), channel)
     }
 
+    class Energy(val frames: Int, val full: Double, val low: Double, val high: Double)
+
+    // Reuse the preview's crossover frequencies. Measure each channel separately
+    // so a wide stereo recording is not mistaken for a dropout on a mono fold.
+    class BandMeter {
+        private val bass = CrossoverBranch(crossoverLow)
+        private val treble = CrossoverBranch(crossoverMidHigh)
+
+        fun measure(mix: Mix, start: Int, end: Int): Energy {
+            checkDspInterrupted()
+            var full = 0.0
+            var low = 0.0
+            var high = 0.0
+            for (frame in start until end) {
+                for (channel in 0 until CHANNELS) {
+                    val sample = mix.samples[frame * CHANNELS + channel]
+                    val lower = bass.sample(sample, channel)
+                    val upper = treble.sample(sample, channel)
+                    full += sample * sample
+                    low += lower * lower
+                    high += upper * upper
+                }
+            }
+            return Energy(end - start, full / CHANNELS, low / CHANNELS, high / CHANNELS)
+        }
+    }
+
     private class BandShape(val envelope: EqEnvelope, cutDb: Double, val softenEdge: Boolean) {
         private val reduction = 1.0 - 10.0.pow(cutDb / 20.0)
 
@@ -156,6 +215,7 @@ internal object DspPreview {
 
     private fun splitAndShape(
         input: FloatArray,
+        offsetFrames: Int,
         frames: Int,
         mixStart: Int,
         overlap: Int,
@@ -201,7 +261,7 @@ internal object DspPreview {
             }
             val index = frame * CHANNELS
             for (channel in 0 until CHANNELS) {
-                val sample = input.getOrElse(index + channel) { 0f }.toDouble()
+                val sample = input.getOrElse(offsetFrames * CHANNELS + index + channel) { 0f }.toDouble()
                 val lowMid = lowMidBranch.sample(sample, channel)
                 val high = highBranch.sample(sample, channel)
                 val low = lowBranch.sample(lowMid, channel)
@@ -442,9 +502,9 @@ internal object DspPreview {
         return peak
     }
 
-    private fun limitTruePeak(audio: DoubleArray) {
+    private fun limitTruePeak(audio: DoubleArray, before: Int, overlap: Int): Double {
         val peaks = DoubleArray(audio.size / CHANNELS)
-        if (truePeak(audio, peaks) <= truePeakCeiling) return
+        if (truePeak(audio, peaks) <= truePeakCeiling) return 0.0
         val blockGain = DoubleArray(Math.ceilDiv(peaks.size, FRAMES_PER_MS)) { 1.0 }
         for (frame in peaks.indices) {
             checkInterrupted(frame)
@@ -477,13 +537,20 @@ internal object DspPreview {
             audio[frame * CHANNELS + 1] *= gain
         }
         val finalPeak = truePeak(audio)
+        // Measure sustained gain reduction in the overlap only, on the limiter's 1 ms grid.
+        val first = before / FRAMES_PER_MS
+        val count = overlap / FRAMES_PER_MS
+        var reduction = 0.0
+        for (block in first until first + count) reduction -= 20 * kotlin.math.log10(smooth[block])
         if (finalPeak > truePeakCeiling) {
             val scale = truePeakCeiling / finalPeak
+            reduction -= count * 20.0 * kotlin.math.log10(scale)
             for (index in audio.indices) {
                 checkInterrupted(index)
                 audio[index] *= scale
             }
         }
+        return reduction / count
     }
 
     private fun wav(audio: DoubleArray): ByteArray {

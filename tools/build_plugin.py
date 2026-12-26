@@ -12,7 +12,7 @@ from bundle_runtime import build_runtime, download_verified, sha256
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT / "build"
-VERSION = "1.1.1"
+VERSION = "1.1.2-dev.14"
 PLUGIN_ID = "com.jethuit.spw.automix"
 SALTUI_VERSION = "3.1.0-alpha02"
 PROGUARD_VERSION = "7.9.1"
@@ -21,6 +21,17 @@ PROGUARD_JAR_SHA256 = "cf36e761a28b4029b9b950880b0c09004eaae70727840e5c65cdc70d3
 
 MAVEN_CENTRAL = "https://repo1.maven.org/maven2"
 GOOGLE_MAVEN = "https://dl.google.com/dl/android/maven2"
+JUMP3R_URL = "https://repo.maven.apache.org/maven2/de/sciss/jump3r/1.0.5"
+
+
+def mp3_encoder() -> tuple[Path, Path]:
+    cache = BUILD_DIR / "build-tools/mp3"
+    cache.mkdir(parents=True, exist_ok=True)
+    jar = download_verified(cache, "jump3r-1.0.5.jar", f"{JUMP3R_URL}/jump3r-1.0.5.jar",
+                            "89a5894eee514f9e86a61f01d59b2665af6eddcc25b01accc86514bae16f0054")
+    sources = download_verified(cache, "jump3r-1.0.5-sources.jar", f"{JUMP3R_URL}/jump3r-1.0.5-sources.jar",
+                                "bbd353fcb01d6192b7faf00939cbb4f65e31c6911de4972007af0dd9775614e9")
+    return jar, sources
 
 SALTUI_ARTIFACTS = (
     (MAVEN_CENTRAL, "io.github.moriafly", "salt-ui-desktop", SALTUI_VERSION),
@@ -92,7 +103,7 @@ def ensure_proguard() -> Path:
     return jar
 
 
-def shrink_dependencies(java: Path, library_java: Path, work: Path, classes: Path, host: Path, index: Path,
+def shrink_dependencies(java: Path, library_java: Path, work: Path, classes: Path, host: Path, index: Path, encoder: Path,
                         shaded_jars: list[Path]) -> Path:
     """Keep plugin entry points and internal APIs as roots and package reachable shaded bytecode."""
     java_home = library_java.parent.parent
@@ -116,7 +127,7 @@ def shrink_dependencies(java: Path, library_java: Path, work: Path, classes: Pat
     rules.write_text("\n".join([
         *[f"-injars '{path.as_posix()}'(**.class)" for path in inputs],
         f"-outjars '{shrunk.as_posix()}'",
-        *[f"-libraryjars '{path.as_posix()}'" for path in (host, index)],
+        *[f"-libraryjars '{path.as_posix()}'" for path in (host, index, encoder)],
         *java_libraries,
         "-dontoptimize",
         "-dontobfuscate",
@@ -168,6 +179,7 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         raise SystemExit(f"Version already built: {out}")
+    encoder, encoder_sources = mp3_encoder()
     salt_cache = BUILD_DIR / "saltui-cache" / SALTUI_VERSION
     raw_salt_jars = ensure_saltui_jars(salt_cache)
     shaded_salt_jars = ensure_shaded_jars(java, kotlin, raw_salt_jars, salt_cache / "shaded")
@@ -178,12 +190,12 @@ def main():
         classes = work / "classes"
         index = work / "compose-index.jar"
         subprocess.run([str(java), "-Dfile.encoding=UTF-8", "-cp", str(kotlin / "*"), str(ROOT / "tools/RestoreComposeIndex.java"), str(host), str(index)], check=True)
-        cp = os.pathsep.join(map(str, [kotlin / "kotlin-stdlib.jar", *raw_salt_jars, index, host]))
+        cp = os.pathsep.join(map(str, [kotlin / "kotlin-stdlib.jar", *raw_salt_jars, encoder, index, host]))
         subprocess.run([str(java), "-cp", str(kotlin / "*"), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
                         "-opt-in=com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi", "-no-stdlib", "-classpath", cp, f"-Xplugin={kotlin / 'compose-compiler-plugin.jar'}",
                         "-jvm-target", "25", "-d", str(classes), *map(str, sorted((ROOT / "plugin/src").glob("*.kt")))], check=True)
         subprocess.run([str(java), "-Dfile.encoding=UTF-8", "-cp", str(kotlin / "*"), str(ROOT / "tools/ShadeSaltUi.java"), "--dir", str(classes)], check=True)
-        dependencies = shrink_dependencies(java, java if custom_java else bundled_java or java, work, classes, host, index, shaded_salt_jars)
+        dependencies = shrink_dependencies(java, java if custom_java else bundled_java or java, work, classes, host, index, encoder, shaded_salt_jars)
         shutil.copytree(ROOT / "plugin/resources", classes, dirs_exist_ok=True)
         shutil.copyfile(ROOT / "LICENSE", classes / "META-INF/LICENSE-AutoMix")
         runtime = work / "automix-runtime.zip"
@@ -200,6 +212,9 @@ def main():
                 if file.is_file():
                     archive.write(file, "classes/" + file.relative_to(classes).as_posix())
             archive.write(dependencies, "lib/" + dependencies.name, compress_type=zipfile.ZIP_STORED)
+            # Ship the unmodified LGPL library separately from plugin bytecode.
+            archive.write(encoder, "lib/" + encoder.name, compress_type=zipfile.ZIP_STORED)
+            archive.write(encoder_sources, "classes/META-INF/jump3r-1.0.5-sources.zip", compress_type=zipfile.ZIP_STORED)
             archive.write(runtime, "classes/automix-runtime.zip", compress_type=zipfile.ZIP_STORED)
         with (work / "plugin.zip").open("rb") as src, out.open("xb") as dest:
             shutil.copyfileobj(src, dest)

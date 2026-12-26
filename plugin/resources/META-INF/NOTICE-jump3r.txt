@@ -1,0 +1,7 @@
+AutoMix uses Jump3r 1.0.5, a Java port of LAME, under LGPL 2.1 or later.
+Contributors include the L.A.M.E. project, Ken Händel, Vadym Vikulin and Hanns Holger Rutz.
+Upstream: https://git.iem.at/sciss/jump3r
+
+The unmodified library is in lib/jump3r-1.0.5.jar. The corresponding source
+archive and license are included beside this notice as jump3r-1.0.5-sources.zip
+and LICENSE-jump3r.txt. The JAR can be replaced with a compatible version.

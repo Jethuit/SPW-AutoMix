@@ -793,6 +793,24 @@ class HostProbe {
         if (!targets.getCueA().get(transitionFrom(call.result)).equals(155000L))
             throw new AssertionError("Automatic playback replaced a saved edit");
 
+        var geminiPlan = new Plan(135., 8., 100., 100., 4, "smooth", false, .5);
+        var enhanced = new PreparedAutoMix("1:AB", recommendedPlan, MixAlgorithm.Fusion, AnalysisAlgorithm.Legacy, 0, geminiPlan);
+        call.result = arranged(baseline);
+        if (!bridge.apply(call, Map.of(), enhanced).contains("Gemini") ||
+                !targets.getCueA().get(transitionFrom(call.result)).equals(135000L))
+            throw new AssertionError("Gemini did not replace the local fallback");
+        call.result = arranged(baseline);
+        bridge.apply(call, saved, enhanced);
+        if (!targets.getCueA().get(transitionFrom(call.result)).equals(155000L))
+            throw new AssertionError("Gemini replaced a saved edit");
+        call.args[3] = 136000L;
+        call.result = arranged(baseline);
+        bridge.apply(call, Map.of(), enhanced);
+        if (!targets.getCueA().get(transitionFrom(call.result)).equals(147000L))
+            throw new AssertionError("A late Gemini transition did not fall back to the local plan");
+        call.args[3] = 100000L;
+        System.out.println("PASS Gemini playback priority and late fallback");
+
         var relationship = host("TrackRelationship").getConstructor().newInstance();
         var relationshipType = symbols.named(MIX + "TrackRelationship");
         symbols.field(relationshipType.dataField("gaplessPreferred", "Z")).setBoolean(relationship, true);
@@ -830,6 +848,17 @@ class HostProbe {
         var c=queueItem(13,"C");
         var library=List.of(libraryItem("A"),libraryItem("B"),libraryItem("C"));
         var normal=List.of(a,missing,b,c);
+        var playback = queue("Random", normal, 0, List.of(b, a, c, missing), 1);
+        var picks = bridge.songQueue(playback);
+        if (bridge.playingSlot(playback).getQueueId() != 10 || picks.getCurrent() != 1 ||
+                picks.indexOf(library.get(2)) != 2 || picks.indexOf(libraryItem("D")) != -1 ||
+                !picks.remaining(library).equals(List.of(library.get(2))) ||
+                bridge.playingSlot(queue("RepeatOne", normal, 0, List.of(), -1)) != null)
+            throw new AssertionError("Automatic song selection lost shuffle order, history or repeat protection");
+        var tail = bridge.songQueue(queue("CircleEnd", normal, 3, List.of(), -1));
+        if (tail == null || tail.indexOf(libraryItem("D")) != -1 || !tail.remaining(library).isEmpty())
+            throw new AssertionError("Queue end should accept an unqueued track without replaying history");
+        System.out.println("PASS automatic song selection in SPW queue snapshots");
         var shuffle=bridge.queueView(queue("Random",normal,0,List.of(b,a,c,missing),1),library);
         if (!shuffle.getShuffled() || !shuffle.getOrder().equals(List.of(12, 10, 13, 11)) ||
             !shuffle.getEntries().stream().map(QueueTrackEntry::getQueueId).toList().equals(List.of(12, 10, 13)) ||
