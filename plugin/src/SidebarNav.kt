@@ -1,18 +1,13 @@
 @file:OptIn(androidx.compose.runtime.InternalComposeApi::class, com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi::class)
 package automix
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -24,9 +19,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.xuncorp.spw.workshop.api.WorkshopApi
 import com.xuncorp.spw.workshop.api.hook.ComposableHook
 import com.xuncorp.spw.workshop.api.hook.MethodHook
@@ -41,7 +34,7 @@ import java.lang.reflect.Modifier as JModifier
 import java.util.IdentityHashMap
 import javax.swing.UIManager
 
-internal enum class AutoMixExitMotion { Return, Navigate }
+internal enum class AutoMixExitMotion { Return, Navigate, Statistics }
 internal enum class AutoMixNavigationAction { Navigate, Replace, Forward }
 
 /** Host-composed standalone AutoMix page and navigation coordinator. */
@@ -53,7 +46,8 @@ internal object AutoMixNav {
         val hasHostOverlay: () -> Boolean,
         val forwardHistory: () -> List<Any?>?
     )
-    private class OpenRequest(val host: Binding, val route: Any, val marker: Any)
+    private class OpenRequest(val host: Binding, val route: Any, val marker: Any, val requestedAt: Long)
+    private class Presenter(val entries: HostPageEntries?)
     internal class NavigationObservation(
         val binding: Any,
         val action: AutoMixNavigationAction,
@@ -77,12 +71,18 @@ internal object AutoMixNav {
         private set
     var navigationTicket by mutableStateOf(0L)
         private set
-    val navigating: Boolean get() = closing && exitMotion == AutoMixExitMotion.Navigate
+    var coveredEntry by mutableStateOf<HostPageEntries.Entry?>(null)
+        private set
+    var openedFromStats by mutableStateOf(false)
+        private set
+    val navigating: Boolean get() = closing && exitMotion != AutoMixExitMotion.Return
     val active: Boolean get() = visible && !closing
+    var timing: EditorOpenTiming? = null
+        private set
 
     private var binding: Binding? = null
     private var pending: OpenRequest? = null
-    private var presenter: Any? = null
+    private var presenter: Presenter? = null
     private val issuedMarkers = mutableListOf<WeakReference<Any>>()
 
     fun bindNavigator(
@@ -103,8 +103,9 @@ internal object AutoMixNav {
         }
     }
 
-    fun attachPresenter(): AutoCloseable {
-        val token = Any()
+    @JvmOverloads
+    fun attachPresenter(entries: HostPageEntries? = null): AutoCloseable {
+        val token = Presenter(entries)
         presenter = token
         return AutoCloseable {
             if (presenter === token) {
@@ -116,13 +117,17 @@ internal object AutoMixNav {
 
     fun close() {
         pending = null
+        issuedMarkers.clear()
         resetVisibility()
     }
 
     private fun resetVisibility() {
+        timing = null
         closeTicket++
         visible = false
         closing = false
+        openedFromStats = false
+        coveredEntry = null
         nativeNavigation = true
         exitMotion = AutoMixExitMotion.Return
     }
@@ -131,17 +136,13 @@ internal object AutoMixNav {
         if (closing && ticket == closeTicket) resetVisibility()
     }
 
+    fun releaseEntry(entry: HostPageEntries.Entry) {
+        if (coveredEntry === entry) coveredEntry = null
+    }
+
     fun requestReturn() {
         pending = null
         if (visible && !closing) beginClose(AutoMixExitMotion.Return)
-    }
-
-    fun requestNavigation(native: Boolean) {
-        pending = null
-        if (!visible) return
-        nativeNavigation = native
-        navigationTicket++
-        beginClose(AutoMixExitMotion.Navigate)
     }
 
     private fun beginClose(motion: AutoMixExitMotion) {
@@ -154,9 +155,11 @@ internal object AutoMixNav {
         closing = true
     }
 
-    private fun open() {
+    private fun open(requestedAt: Long, fromStats: Boolean = false) {
         pending = null
         closeTicket++
+        timing = EditorOpenTiming(requestedAt, closeTicket)
+        openedFromStats = fromStats
         exitMotion = AutoMixExitMotion.Return
         nativeNavigation = true
         closing = false
@@ -165,6 +168,7 @@ internal object AutoMixNav {
 
     fun requestOpen() {
         if (active) return
+        val requestedAt = System.nanoTime()
         val host = binding
         if (host == null) {
             WorkshopApi.ui.toast("AutoMix 页面导航尚未准备好，请稍后重试", WorkshopApi.Ui.ToastType.Warning)
@@ -173,13 +177,13 @@ internal object AutoMixNav {
         try {
             val route = host.currentRoute()
             if (route == null) {
-                open()
+                open(requestedAt)
                 return
             }
             val marker = copyHostRoute(route)
             issuedMarkers.removeAll { it.get() == null }
             issuedMarkers += WeakReference(marker)
-            pending = OpenRequest(host, route, marker)
+            pending = OpenRequest(host, route, marker, requestedAt)
             host.navigate(marker)
         } catch (_: Exception) {
             pending = null
@@ -218,10 +222,12 @@ internal object AutoMixNav {
             opensAutoMix, sameRoute, !opensAutoMix && sameRoute && destination !== route)
     }
 
-    fun completeNavigation(observation: NavigationObservation, navigator: Any?, destination: Any?) {
+    fun completeNavigation(observation: NavigationObservation, navigator: Any?, destination: Any?,
+                           statsWasVisible: Boolean, statsOpened: Boolean) {
         val host = binding?.takeIf { it === observation.binding && it.navigator === navigator } ?: return
         if (observation.opensAutoMix) {
-            if (pending?.matches(navigator, destination) == true) open()
+            val request = pending ?: return
+            if (request.matches(navigator, destination)) open(request.requestedAt, fromStats = statsWasVisible)
             return
         }
         if (!visible) return
@@ -234,7 +240,17 @@ internal object AutoMixNav {
                 (oldHistory.size == currentHistory.size && oldHistory.indices.all { oldHistory[it] === currentHistory[it] })
             if (routeUnchanged && overlayUnchanged && historyUnchanged) return
         }
-        requestNavigation(native = !observation.sameRoute)
+        pending = null
+        nativeNavigation = !observation.sameRoute
+        coveredEntry = if (nativeNavigation) {
+            runCatching { presenter?.entries?.outgoing(observation.route, host.currentRoute()) }
+                .onFailure { AutoMixLog.failure("原生页面识别", it) }.getOrNull()
+        } else null
+        if (nativeNavigation) {
+            AutoMixLog.info("AutoMix 切换原生页面 isolation=" + if (coveredEntry != null) "entry" else "layer")
+        }
+        navigationTicket++
+        beginClose(if (statsOpened) AutoMixExitMotion.Statistics else AutoMixExitMotion.Navigate)
     }
 
     fun consumeBack(navigator: Any): Boolean {
@@ -279,7 +295,8 @@ internal class AutoMixNavigationHook(
             return
         }
         val observed = AutoMixNav.observeNavigation(call.thisObject, destination, action) ?: return
-        observations[call] = Call(observed, if (observed.statsMarkerCandidate) statsVisible() else null)
+        val checkStats = observed.opensAutoMix || observed.statsMarkerCandidate
+        observations[call] = Call(observed, if (checkStats) statsVisible() else null)
     }
 
     override fun after(call: MethodHookParam) {
@@ -289,7 +306,8 @@ internal class AutoMixNavigationHook(
         val statsOpened = call.isOriginalSkipped && observed.navigation.statsMarkerCandidate &&
             observed.statsWasVisible != true && statsVisible() == true
         if (!call.isOriginalSkipped || statsOpened) {
-            AutoMixNav.completeNavigation(observed.navigation, call.thisObject, call.args.firstOrNull())
+            AutoMixNav.completeNavigation(observed.navigation, call.thisObject, call.args.firstOrNull(),
+                observed.statsWasVisible == true, statsOpened)
         }
     }
 }
@@ -310,7 +328,7 @@ private class SidebarStyleMasker(control: Method) {
     }
 
     @Suppress("UNCHECKED_CAST")
-    val local: ProvidableCompositionLocal<Any?> get() = localGetter.invoke(null) as ProvidableCompositionLocal<Any?>
+    val local = localGetter.invoke(null) as ProvidableCompositionLocal<Any?>
 
     private val constructor = styleType.declaredConstructors.single {
         val p = it.parameterTypes
@@ -362,11 +380,16 @@ private class SidebarStyleMasker(control: Method) {
 /** Keep the overlay and sidebar scoped to the discovered host call sites. */
 internal class SidebarBridge(symbols: HostSymbols) {
     private val navigation = HostNavigationTargets(symbols)
+    val forwardFadeIn get() = navigation.forwardFadeIn
     private val appearance = runCatching { HostAppearanceSettings(symbols) }.getOrNull()
-    val backdrop = runCatching { HostBackdrop(symbols, navigation.contentLayout(symbols)) }.getOrNull()
+    val backdrop = runCatching { HostBackdrop(symbols, navigation.contentLayout(symbols)) }
+        .onFailure { AutoMixLog.failure("原生页面容器识别", it) }.getOrNull()
+    private val entries = backdrop?.let {
+        runCatching { navigation.pageEntries(symbols) }
+            .onFailure { AutoMixLog.failure("原生页面隔离识别", it) }.getOrNull()
+    }
     val locateButton = runCatching { HostLocateButton(symbols) }.getOrNull()
     private val sidebar = runCatching { HostSidebarTargets(symbols) }
-    private val styleMasker = runCatching { SidebarStyleMasker(sidebar.getOrThrow().control) }.getOrNull()
     private val theme = runCatching { HostSkin(symbols) }.getOrNull()
     private val font = appearance?.let(::HostFont)
     var sidebarWarning = sidebar.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
@@ -467,17 +490,29 @@ internal class SidebarBridge(symbols: HostSymbols) {
                                 bridge.Render(
                                     call.getArgument(0) as Modifier,
                                     requireNotNull(call.getArgument(1)),
-                                    isActive
+                                    isActive,
+                                    forwardFadeIn,
+                                    entries
                                 ) {
                                     AutoMixPage(plugin, this@SidebarBridge, useHostMaterial = true)
                                 }
                             }
                         })
+                }.onFailure { AutoMixLog.failure("原生页面容器注册", it) }.onSuccess {
+                    entries?.let { hook ->
+                        val scene = hook.site
+                        runCatching {
+                            added += registrar.replaceComposable(
+                                scene.target.className, scene.target.name, scene.callerClass, emptyList(), 40, hook
+                            )
+                        }.onFailure { AutoMixLog.failure("原生页面隔离注册", it) }
+                    }
                 }
             }
 
             sidebar.getOrNull()?.let { targets ->
                 val site = targets.entry
+                val masker = runCatching { SidebarStyleMasker(targets.control) }.getOrNull()
                 val params = targets.routeAccessor.parameterTypes.dropLast(2).map { it.name }
                 val sidebarHook = runCatching {
                     registrar.afterComposable(site.target.className, site.target.name, site.callerClass, params,
@@ -494,7 +529,6 @@ internal class SidebarBridge(symbols: HostSymbols) {
                 sidebarHook.onSuccess { added += it }
                     .onFailure { sidebarWarning = it.message ?: it.javaClass.simpleName }
 
-                val masker = styleMasker
                 if (sidebarHook.isSuccess && masker != null) runCatching {
                     added += registrar.replaceComposable(site.target.className, site.target.name, site.callerClass,
                         params, 50, object : ComposableHook() {
@@ -503,16 +537,17 @@ internal class SidebarBridge(symbols: HostSymbols) {
                                 val local = masker.local
                                 val current = local.current
                                 val mask = isActive() && AutoMixNav.active
-                                val neutral = remember(current) {
+                                val neutral = if (mask) remember(current) {
                                     current?.let { runCatching { masker.unselected(it) }.getOrNull() }
-                                }
-                                CompositionLocalProvider(local provides if (mask) neutral ?: current else current) {
+                                } else null
+                                CompositionLocalProvider(local provides (neutral ?: current)) {
                                     targets.routeAccessor.invoke(null, item, currentComposer, 0)
                                 }
                             }
                         })
                 }
             }
+            AutoMixLog.info("界面接入 forwardFadeIn=$forwardFadeIn sidebar=${sidebarWarning == null}")
             return added
         } catch (failure: Throwable) {
             added.asReversed().forEach { handle ->
@@ -525,7 +560,7 @@ internal class SidebarBridge(symbols: HostSymbols) {
 
 @Composable
 private fun AutoMixSidebarIcon() {
-    Canvas(Modifier.size(20.dp)) {
+    Spacer(Modifier.size(20.dp).drawWithCache {
         val w = size.width
         val h = size.height
         val stroke = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
@@ -539,22 +574,14 @@ private fun AutoMixSidebarIcon() {
             cubicTo(w * 0.44f, h * 0.72f, w * 0.56f, h * 0.28f, w * 0.86f, h * 0.28f)
         }
 
-        drawPath(
-            outCurve,
-            brush = Brush.linearGradient(listOf(Color(0xFF38BDF8), Color(0xFF2563EB))),
-            style = stroke
-        )
-        drawPath(
-            inCurve,
-            brush = Brush.linearGradient(listOf(Color(0xFF6366F1), Color(0xFFA855F7))),
-            style = stroke
-        )
-        drawCircle(
-            color = Color(0xFF0EA5E9),
-            radius = 2.2.dp.toPx(),
-            center = Offset(w * 0.50f, h * 0.50f)
-        )
-    }
+        val outgoing = Brush.linearGradient(listOf(Color(0xFF38BDF8), Color(0xFF2563EB)))
+        val incoming = Brush.linearGradient(listOf(Color(0xFF6366F1), Color(0xFFA855F7)))
+        onDrawBehind {
+            drawPath(outCurve, brush = outgoing, style = stroke)
+            drawPath(inCurve, brush = incoming, style = stroke)
+            drawCircle(Color(0xFF0EA5E9), radius = 2.2.dp.toPx(), center = Offset(w / 2, h / 2))
+        }
+    })
 }
 
 @Composable
@@ -591,7 +618,7 @@ private fun AutoMixOverlay(plugin: MainPlugin, bridge: SidebarBridge) {
         onDispose { handle?.close() }
     }
     if (!AutoMixNav.visible || bridge.backdrop?.isMounted == true) return
-    AutoMixPageMotion {
+    AutoMixPageMotion(bridge.forwardFadeIn) {
         AutoMixPage(plugin, bridge, useHostMaterial = false)
     }
 }

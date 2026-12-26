@@ -45,6 +45,7 @@ public final class RestoreComposeIndex {
             "androidx/compose/ui/ZIndexModifierKt.class",
             "androidx/compose/animation/core/AnimatableKt.class",
             "androidx/compose/animation/core/AnimateAsStateKt.class",
+            "androidx/compose/animation/core/VectorConvertersKt.class",
             "androidx/compose/animation/core/AnimationSpecKt.class"
         );
         try (var host = new JarFile(args[0])) {

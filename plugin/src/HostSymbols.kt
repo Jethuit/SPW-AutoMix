@@ -242,7 +242,8 @@ internal class HostSymbols private constructor(
         fun read(source: Path, loader: ClassLoader): HostSymbols {
             val types = mutableMapOf<String, HostType>()
             fun relevant(name: String) = name.endsWith(".class") &&
-                (name.startsWith("androidx/compose/ui/") || name.startsWith("com/xuncorp/") ||
+                (name == "androidx/navigation3/scene/SinglePaneScene.class" ||
+                    name.startsWith("androidx/compose/ui/") || name.startsWith("com/xuncorp/") ||
                     name.startsWith("com/moriafly/salt/ui/"))
             fun parse(bytes: ByteArray) {
                 check(!Thread.currentThread().isInterrupted) { "宿主适配已取消" }
@@ -318,7 +319,7 @@ internal class HostSymbols private constructor(
         }
 
         // Increment whenever the indexed bytecode or the serialized layout changes.
-        private const val INDEX_VERSION = 1
+        private const val INDEX_VERSION = 2
         private val MARKERS = listOf(
             "androidx/compose/runtime/", "androidx/navigation3/runtime/", "com/xuncorp/spc/morvanium/automix/",
             "com/xuncorp/spc/core/queue/", "com/xuncorp/pisces/automix/", "PiscesPlayer;", "PiscesMediaItem;", "PlaylistRepo;",

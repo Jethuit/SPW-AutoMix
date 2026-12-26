@@ -31,7 +31,8 @@ internal class HostBackdrop(symbols: HostSymbols, val site: HostUiSite) {
         private set
 
     @Composable
-    fun Render(modifier: Modifier, original: Any, isActive: () -> Boolean, editor: @Composable () -> Unit) {
+    fun Render(modifier: Modifier, original: Any, isActive: () -> Boolean,
+               forwardFadeIn: Boolean, entries: HostPageEntries?, editor: @Composable () -> Unit) {
         val content: @Composable SharedTransitionScope.() -> Unit = {
             val scope = this
             DisposableEffect(this@HostBackdrop) {
@@ -40,6 +41,8 @@ internal class HostBackdrop(symbols: HostSymbols, val site: HostUiSite) {
             }
             AutoMixMotionLayers(
                 isActive = isActive(),
+                forwardFadeIn = forwardFadeIn,
+                entries = entries,
                 host = { invokeContent.invoke(original, scope, currentComposer, 0) },
                 editor = editor,
             )

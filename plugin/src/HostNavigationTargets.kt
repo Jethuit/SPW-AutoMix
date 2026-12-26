@@ -37,6 +37,39 @@ internal class HostNavigationTargets(symbols: HostSymbols) {
         return HostUiSite(layout, root.owner).also(symbols::checkSite)
     }
 
+    // SPW 1.20 builds the transform inline. 1.21 calls a shared factory from the callback.
+    // Inspect only the desktop forward spring, without changing any host transition.
+    val forwardFadeIn: Boolean = symbols.actual(root.owner).methods.mapNotNull { callback ->
+        val transform = "Landroidx/compose/animation/ContentTransform;"
+        val scope = "Landroidx/compose/animation/AnimatedContentTransitionScope;"
+        if (!callback.isStatic || callback.symbol.descriptor != "($scope)$transform") return@mapNotNull null
+        val delegate = callback.calls.filterNot { it.owner == "kotlin/jvm/internal/Intrinsics" }.singleOrNull()
+        val body = if (delegate?.owner == root.owner && delegate.descriptor == "()$transform") {
+            symbols.body(delegate)?.takeIf { it.isStatic } ?: return@mapNotNull null
+        } else callback
+        val effects = body.calls.filter { it.owner == "androidx/compose/animation/EnterExitTransitionKt" }
+        val spring = body.calls.any {
+            it.owner == "androidx/compose/animation/core/AnimationSpecKt" && it.name.startsWith("spring")
+        }
+        if (!spring || effects.none { it.name == "slideIn" } || effects.none { it.name.startsWith("fadeOut") }) {
+            return@mapNotNull null
+        }
+        effects.any { it.name.startsWith("fadeIn") }
+    }.singleOrNull() ?: false
+
+    // Listen Stats wraps the state decorator. Scope our hook to the outer single-pane
+    // scene, leaving the decorator and dialog/sheet scenes untouched.
+    fun pageEntries(symbols: HostSymbols): HostPageEntries {
+        val scene = "androidx/navigation3/scene/SinglePaneScene"
+        content.calls.filter { it.owner == "${scene}Strategy" && it.name == "<init>" }
+            .uniqueHost("原生单页导航")
+        val entry = "androidx/navigation3/runtime/NavEntry"
+        val target = HostSymbol(entry, "Content", "(${COMPOSER}I)V")
+        val site = HostUiSite(target, scene).also(symbols::checkSite)
+        val key = symbols.field(HostSymbol(entry, "key", "Ljava/lang/Object;"))
+        return HostPageEntries(site, symbols.method(target), key)
+    }
+
     private val stackGetter = content.calls.filter { it.descriptor == "()$NAV_STACK" }.distinct()
         .uniqueHost("宿主导航栈读取方法")
     private val navType = symbols.actual(stackGetter.owner)
