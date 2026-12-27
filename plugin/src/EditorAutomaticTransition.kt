@@ -18,11 +18,14 @@ internal class EditorAutomaticTransition {
         private set
     var busy by mutableStateOf(false)
         private set
+    var needsKey by mutableStateOf(false)
+        private set
     var skipped by mutableStateOf(false)
 
     fun replacePresets(options: GeneratedTransitions) {
         require(options.candidates.isNotEmpty())
         result = options
+        needsKey = false
         skipped = false
         status = null
     }
@@ -55,6 +58,7 @@ internal class EditorAutomaticTransition {
 
         ensureCurrent()
         val previous = result
+        needsKey = false
         status = if (settings.cacheOnly) "正在查找 AI 缓存…" else "正在准备 AI 过渡…"
         busy = true
         try {
@@ -62,7 +66,8 @@ internal class EditorAutomaticTransition {
                 pair.pathA, pair.pathB, pair.analysis, gains, AutomaticRequest(settings, ::ensureCurrent)
             ) { status = it }
             if (selected == null) {
-                status = "未配置密钥，使用 G 算法"
+                needsKey = true
+                status = null
                 return
             }
             status = "AI 过渡已准备好，等待试听或编辑结束"

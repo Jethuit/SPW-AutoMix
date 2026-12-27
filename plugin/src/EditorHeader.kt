@@ -92,7 +92,9 @@ private fun <T> HeaderAlgorithmMenuButton(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun EditorHeaderActions(editor: EditorLibraryState, recommendations: RecommendationState) {
+internal fun EditorHeaderActions(
+    editor: EditorLibraryState, recommendations: RecommendationState, onKeyRequired: (Boolean) -> Unit
+) {
     val skin = LocalSkin.current
     val plugin = editor.plugin
     val algorithm by plugin.algorithm.collectAsState()
@@ -148,7 +150,9 @@ internal fun EditorHeaderActions(editor: EditorLibraryState, recommendations: Re
             options = mixOptions,
             selected = mode
         ) { next ->
-            runCatching { plugin.selectAlgorithm(next) }.onFailure {
+            runCatching { plugin.selectAlgorithm(next) }.onSuccess { selected ->
+                onKeyRequired(!selected)
+            }.onFailure {
                 WorkshopApi.ui.toast("过渡算法保存失败", WorkshopApi.Ui.ToastType.Error)
             }
         }
