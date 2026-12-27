@@ -11,14 +11,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.moriafly.salt.ui.SaltTheme
 import kotlinx.coroutines.CancellationException
@@ -26,6 +24,27 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private const val JOINT_NOTICE = "AI 按需上传音频至 Google，最多4次请求（每次≤2段，每段≤28秒），可能消耗额度。"
+
+@Composable
+internal fun TransitionKeyNotice(configEmbedded: Boolean, usingFallback: Boolean = false) {
+    val skin = LocalSkin.current
+    val title = if (usingFallback) "未配置 Gemini 密钥，当前使用 G 算法" else "在线生成 AI 过渡需要 Gemini 密钥"
+    Column(
+        Modifier.fillMaxWidth()
+            .background(skin.warning.copy(alpha = 0.12f), skin.smallShape)
+            .border(1.dp, skin.warning.copy(alpha = 0.55f), skin.smallShape)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        BasicText(title, style = skin.type.sectionTitle.copy(color = skin.text, fontWeight = FontWeight.SemiBold))
+        if (configEmbedded) {
+            Label("打开「设置→创意工坊→模组管理」，点击AutoMix进入「配置」，然后添加密钥即可。")
+        } else {
+            Label("点击 AutoMix 编辑器右上角的信息图标，打开「关于 AutoMix」。")
+            Label("在「Gemini 密钥管理」中展开「Gemini API Key」，点击「＋ 添加密钥」。")
+        }
+    }
+}
 
 @Composable
 internal fun EditorLibraryState.ReplaceSongAction(pair: EditorPair, enabled: Boolean) {
@@ -68,10 +87,11 @@ internal fun EditorLibraryState.ReplaceSongAction(pair: EditorPair, enabled: Boo
 
 @Composable
 internal fun FusionPanel(
-    worker: Worker, pair: PairSnapshotKey, lengthA: Long, lengthB: Long,
+    plugin: MainPlugin, pair: PairSnapshotKey, lengthA: Long, lengthB: Long,
     current: Plan, enabled: Boolean,
     ai: EditorAutomaticTransition, onGenerated: (GeneratedTransitions) -> Unit, gains: PreviewGains,
     wantsAutomatic: Boolean, cacheOnly: Boolean, usingSavedPlan: Boolean, waitingForSong: Boolean,
+    selectionNeedsKey: Boolean, keyRevision: Int,
     replaceSongAction: @Composable (Boolean) -> Unit,
     onPinPair: () -> Unit, onRestoreSaved: (() -> Unit)?, onSelect: (Plan) -> Unit
 ) {
@@ -79,7 +99,7 @@ internal fun FusionPanel(
     // A completed set always wins over progress, including a late playback update.
     val generated = ai.result
     val automaticProgress = when {
-        generated != null || !wantsAutomatic -> null
+        generated != null || !wantsAutomatic || ai.needsKey -> null
         waitingForSong -> "正在匹配下一首…"
         ai.busy -> ai.status
         ai.status == null -> "正在准备 AI 过渡…"
@@ -89,27 +109,26 @@ internal fun FusionPanel(
     var task by remember { mutableStateOf<Job?>(null) }
     val busy = task != null
     var progress by remember { mutableStateOf("") }
-    var enteringKey by remember { mutableStateOf(false) }
-    var password by remember { mutableStateOf("") }
+    var manualNeedsKey by remember(keyRevision) { mutableStateOf(false) }
+    val automaticNeedsKey = generated == null && ai.needsKey
+    val needsKey = selectionNeedsKey || automaticNeedsKey || manualNeedsKey
     var message by remember { mutableStateOf<String?>(null) }
     var showLogs by remember { mutableStateOf(false) }
     val latestGains by rememberUpdatedState(gains)
 
-    fun generate(key: String? = null) {
+    fun generate() {
         if (task != null || !enabled) return
         onPinPair()
         progress = "正在准备乐段…"
-        password = ""
-        enteringKey = false
         message = null
         showLogs = false
         task = scope.launch {
             try {
-                val options = worker.generateTransitions(
-                    pair.pathA, pair.pathB, lengthA, lengthB, key, gains
+                val options = plugin.worker.generateTransitions(
+                    pair.pathA, pair.pathB, lengthA, lengthB, null, gains
                 ) { progress = it }
                 when {
-                    options == null -> enteringKey = true
+                    options == null -> manualNeedsKey = true
                     options.candidates.isEmpty() -> message = "没有找到合适的过渡，已保留原有方案。"
                     else -> {
                         onGenerated(options)
@@ -137,6 +156,9 @@ internal fun FusionPanel(
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (needsKey && (generated != null || automaticProgress != null || busy)) {
+            TransitionKeyNotice(plugin.configEmbedded)
+        }
         if (automaticProgress != null) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) { Label(automaticProgress) }
@@ -158,46 +180,28 @@ internal fun FusionPanel(
             Label("已发出的请求可能消耗额度。", small = true)
             return@Column
         }
-        if (enteringKey) {
-            Label(JOINT_NOTICE, small = true)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val colors = SaltTheme.colors
-                Label("API Key", small = true)
-                BasicTextField(
-                    value = password,
-                    onValueChange = { password = it.trim() },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    textStyle = SaltTheme.textStyles.sub.copy(color = colors.text),
-                    cursorBrush = SolidColor(colors.highlight),
-                    modifier = Modifier.weight(1f).border(1.dp, colors.stroke, SaltTheme.shapes.small)
-                        .padding(8.dp).semantics { contentDescription = "Gemini API Key，仅本次使用" }
-                )
-                Chip("上传分析", primary = true, compact = true, enabled = enabled && password.isNotBlank()) {
-                    generate(password)
-                }
-                Chip("取消", compact = true) {
-                    password = ""
-                    enteringKey = false
-                }
-            }
-            Label("此处输入仅本次使用。可在插件配置的「Gemini API Key」中加密保存。", small = true)
-        } else if (generated == null) {
+        if (generated == null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val action = when {
-                    cacheOnly -> "手动生成"
-                    showLogs || ai.skipped || (wantsAutomatic && ai.status != null) -> "重试生成"
-                    else -> "AI 生成过渡"
-                }
-                GenerateButton(action, enabled, primary = true) { generate() }
-                Box(Modifier.weight(1f)) {
-                    val hint = when {
-                        usingSavedPlan -> "正在使用已保存的方案，生成候选不会覆盖它。"
-                        cacheOnly -> "手动生成可能上传音频至 Google 并消耗额度。"
-                        else -> JOINT_NOTICE
+                if (needsKey) {
+                    Box(Modifier.weight(1f)) {
+                        TransitionKeyNotice(plugin.configEmbedded, usingFallback = wantsAutomatic && automaticNeedsKey)
                     }
-                    Label(hint, small = true)
+                } else {
+                    val action = when {
+                        cacheOnly -> "手动生成"
+                        showLogs || ai.skipped || (wantsAutomatic && ai.status != null) -> "重试生成"
+                        else -> "AI 生成过渡"
+                    }
+                    GenerateButton(action, enabled, primary = true) { generate() }
+                    Box(Modifier.weight(1f)) {
+                        val hint = when {
+                            usingSavedPlan -> "正在使用已保存的方案，生成候选不会覆盖它。"
+                            cacheOnly -> "手动生成可能上传音频至 Google 并消耗额度。"
+                            else -> JOINT_NOTICE
+                        }
+                        Label(hint, small = true)
+                    }
                 }
                 replaceSongAction(enabled && !waitingForSong)
                 if (onRestoreSaved != null) {
@@ -220,11 +224,11 @@ internal fun FusionPanel(
                         details = !details
                     }
                     replaceSongAction(enabled && !waitingForSong)
-                    GenerateButton("重新生成", enabled) { generate() }
+                    if (!needsKey) GenerateButton("重新生成", enabled) { generate() }
                 }
             }
             TransitionCards(generated.candidates, selected, enabled, lengthA, lengthB, onSelect)
-            if (generated.incomplete) Label("仅部分乐段分析成功，可重新生成以补齐。", small = true)
+            if (generated.incomplete && !needsKey) Label("仅部分乐段分析成功，可重新生成以补齐。", small = true)
             if (details) {
                 Label(generated.sourceLabel, small = true)
                 val shown = selected ?: first
@@ -238,7 +242,7 @@ internal fun FusionPanel(
                     "推荐未应用\u2002${fmtEdgeTime(first.plan.cueA)} → ${fmtEdgeTime(first.plan.cueB)}\u2002$source"
                 } else source
                 Label("$hint\u2002${shown.plan.fusionSpeedLabel}", small = true)
-                Label("重新生成时，$JOINT_NOTICE", small = true)
+                if (!needsKey) Label("重新生成时，$JOINT_NOTICE", small = true)
             }
         }
         if (current.hasOverlap && current.beatTempo != null && generated?.candidates.orEmpty().none { it.plan == current }) {
