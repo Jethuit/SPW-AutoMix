@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.nio.file.Path
@@ -96,7 +97,7 @@ internal class Worker(
 ) {
     private var previewThread: Thread? = null
     private var clip: Clip? = null
-    private var closed = false
+    @Volatile private var closed = false
     private var hostPlaying: Boolean? = null
     private var audition = 0L
     private val beatModels = AnalysisPriority.entries.associateWith {
@@ -458,16 +459,22 @@ internal class Worker(
     ) {
         indexing.lock()
         val trace = geminiTrace()
+        val batchContext = coroutineContext
         fun markFailed(id: String) {
             failedClips.value = (failedClips.value + id).toList().takeLast(128).toSet()
         }
-        fun checkBatch() {
-            checkDspInterrupted()
-            checkPlaying?.invoke()
+        fun checkCache() {
+            if (closed) throw CancellationException("插件已停用")
             if (revision != analysisRevision.value) throw GeminiFailure("分析缓存已清空，请重新预览分析列表。")
         }
+        fun checkBatch() {
+            batchContext.ensureActive()
+            checkDspInterrupted()
+            checkPlaying?.invoke()
+            checkCache()
+        }
         try {
-            runInterruptible(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 checkBatch()
                 // An approval or resume can race with a completed upload. Recheck the cache first.
                 val byId = approved.associateBy { it.id }
@@ -484,8 +491,7 @@ internal class Worker(
                         progress(i + 1)
                         continue
                     }
-                    fun ensureCurrent() {
-                        checkBatch()
+                    fun checkSource() {
                         val source = try {
                             tracks.source(clip.source.path.toString())
                         } catch (_: IOException) {
@@ -495,6 +501,10 @@ internal class Worker(
                         }
                         if (source != clip.source) throw UnavailableSong()
                     }
+                    fun ensureCurrent() {
+                        checkBatch()
+                        checkSource()
+                    }
 
                     try {
                         if (clip.source in skipped) throw UnavailableSong()
@@ -502,7 +512,7 @@ internal class Worker(
                         analyzingClip.value = clip.id
                         if (clip.id in failedClips.value) failedClips.value -= clip.id
                         val bytes = try {
-                            clip.request()
+                            runInterruptible { clip.request() }
                         } catch (failure: AudioRuntimeException) {
                             throw failure
                         } catch (_: IOException) {
@@ -511,7 +521,7 @@ internal class Worker(
                         val keys = nextKey
                         // Keep 20 s samples below the default audio throughput budget.
                         val elapsed = (System.nanoTime() - lastEmbeddingRequest) / 1_000_000
-                        if (lastEmbeddingRequest != 0L && elapsed < 1800) Thread.sleep(1800 - elapsed)
+                        if (lastEmbeddingRequest != 0L && elapsed < 1800) delay(1800 - elapsed)
                         ensureCurrent()
                         if (automatic != null) {
                             if (!decisions.reserveEmbedding(automatic.uploadLimit)) {
@@ -520,21 +530,29 @@ internal class Worker(
                             usageRevision.value++
                             ensureCurrent()
                         }
+                        fun requestVector(): FloatArray {
+                            val response = GeminiClient.send(keys, bytes, trace, embed = true, ensureCurrent = ::ensureCurrent)
+                            return EmbeddingIndex.decode(response)
+                        }
                         lastEmbeddingRequest = System.nanoTime()
                         val vector = try {
-                            val response = GeminiClient.send(keys, bytes, trace, embed = true, ensureCurrent = ::ensureCurrent)
-                            EmbeddingIndex.decode(response)
+                            // Keep a submitted automatic request on this IO thread until it
+                            // returns. A queue change must not interrupt a response or hide a 429.
+                            if (automatic != null) requestVector() else runInterruptible { requestVector() }
                         } catch (failure: Exception) {
                             if (failure is CancellationException || failure is InterruptedException || failure is UnavailableSong) {
                                 throw failure
                             }
-                            checkBatch()
-                            markFailed(clip.id)
+                            if (automatic == null) checkBatch()
+                            synchronized(decisions) {
+                                if (!closed && revision == analysisRevision.value) markFailed(clip.id)
+                            }
                             throw EmbeddingRequestFailure(trace.failure(failure))
                         }
-                        ensureCurrent()
+                        // A completed vector belongs to the file, even if it just left the queue.
+                        checkSource()
                         synchronized(decisions) {
-                            checkBatch()
+                            if (automatic == null) checkBatch() else checkCache()
                             decisions.writeBinary(GeminiCache.Store.Vector, clip.id, EmbeddingIndex.pack(vector))
                             clip.vector = vector
                             if (automatic != null) {

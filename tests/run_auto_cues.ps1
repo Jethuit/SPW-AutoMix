@@ -38,7 +38,8 @@ try {
     $compileClasspath += @(Get-ChildItem "$work/plugin/lib/*.jar" | Select-Object -ExpandProperty FullName)
     & $compilerJava -cp "$kotlinLib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib `
         -classpath ($compileClasspath -join ';') "-Xfriend-paths=$pluginClasses" -jvm-target 25 -d $testClasses `
-        "$PSScriptRoot/AutoCueTests.kt" "$PSScriptRoot/../test/SpotifyMixTests.kt" "$PSScriptRoot/CompareFusion.kt" `
+        "$PSScriptRoot/AutoCueTests.kt" "$PSScriptRoot/EmbeddingResponseTests.kt" `
+        "$PSScriptRoot/../test/SpotifyMixTests.kt" "$PSScriptRoot/CompareFusion.kt" `
         "$PSScriptRoot/../test/SpotifySectionTests.kt" "$PSScriptRoot/../test/SpotifyCueTests.kt" `
         "$PSScriptRoot/../test/TimeStretchTests.kt" "$PSScriptRoot/../test/LiveTempoTests.kt"
     if ($LASTEXITCODE -ne 0) { throw 'Could not compile the Kotlin cue tests.' }
@@ -49,6 +50,9 @@ try {
     Write-Output 'AutoCueTests'
     & $RuntimeJava @javaOptions -cp "$testClasses;$classpath" automix.AutoCueTestsKt
     $results.AutoCueTests = $LASTEXITCODE
+    Write-Output 'EmbeddingResponseTests'
+    & $RuntimeJava @javaOptions -cp "$testClasses;$classpath" automix.EmbeddingResponseTestsKt $work
+    $results.EmbeddingResponseTests = $LASTEXITCODE
     Write-Output 'SpotifyMixTests'
     & $RuntimeJava @javaOptions -cp "$testClasses;$classpath" automix.SpotifyMixTestsKt $work
     $results.SpotifyMixTests = $LASTEXITCODE
