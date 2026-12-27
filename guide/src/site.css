@@ -1,0 +1,323 @@
+@import "@fontsource-variable/inter/wght.css";
+@import "@fontsource-variable/jetbrains-mono/wght.css";
+@import "./fonts.generated.css";
+
+:root {
+  --sl-font: "Inter Variable", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
+  --sl-font-mono: "JetBrains Mono Variable", "HarmonyOS Sans SC", monospace;
+  --pagefind-ui-font: var(--sl-font);
+  --sl-color-accent: #79b5ff;
+  --sl-color-accent-high: #99caff;
+  --sl-color-accent-low: #182e46;
+  --sl-color-bg: #151617;
+  --sl-color-bg-nav: #181a1d;
+  --sl-color-bg-sidebar: var(--sl-color-bg);
+  --sl-sidebar-width: 18.75rem;
+  --sl-content-width: 40.5rem;
+  --sl-nav-height: 3.5rem;
+  --sl-text-h1: 2rem;
+  --sl-text-h2: 1.375rem;
+  --sl-text-h3: 1.125rem;
+  --sl-line-height: 1.75;
+  --button-text: #101923;
+}
+:root[data-theme="light"] {
+  --sl-color-accent: #0067c0;
+  --sl-color-accent-high: #005aa8;
+  --sl-color-accent-low: #deedfb;
+  --sl-color-bg: #fcfcfc;
+  --sl-color-bg-nav: white;
+  --sl-color-bg-sidebar: var(--sl-color-bg);
+  --button-text: white;
+}
+.toolbar, .desktop-tools, .brand {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+.toolbar { height: 100%; font-size: .875rem }
+.toolbar a, #actions a { text-decoration: none; color: var(--sl-color-white) }
+.toolbar a:hover, #actions a:hover { color: var(--sl-color-accent) }
+.brand { font-size: 1.35rem; font-weight: 700; gap: .45rem }
+.brand svg { width: 34px; height: 34px }
+.brand span {
+  font-size: .7rem;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 6px;
+  padding: 0 .35rem;
+}
+.search-slot { margin-inline-start: auto }
+body:has(.top-level a[href="/"][aria-current]) .sl-markdown-content > p:nth-child(2) a:first-child {
+  display: inline-block;
+  background: var(--sl-color-accent);
+  color: var(--button-text);
+  text-decoration: none;
+  border-radius: 99px;
+  padding: .35rem .9rem;
+  white-space: nowrap;
+}
+#filter {
+  width: 100%;
+  padding: .4rem .75rem;
+  margin-bottom: 1rem;
+  font: inherit;
+  font-size: .875rem;
+  background: var(--sl-color-bg-nav);
+  color: inherit;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: .45rem;
+}
+#matches a, #directory .top-level a, #directory .large {
+  font-size: .875rem;
+  font-weight: 500;
+  line-height: 1.6;
+}
+#matches a, #directory a { display: block; padding: .35rem .65rem; border-radius: .45rem }
+#directory a[aria-current], #matches a[aria-current] {
+  color: var(--sl-color-accent-high);
+  background: var(--sl-color-accent-low);
+  font-weight: 600;
+}
+.sl-markdown-content > :is(p, ul, ol):not(:has(img)) { max-width: 45rem }
+.sl-markdown-content :is(p, li) { text-wrap: pretty; line-height: 1.75 }
+.sl-markdown-content :is(h2, h3) { text-wrap: balance; font-weight: 600 }
+.sl-markdown-content > .sl-heading-wrapper:has(h2) { margin-top: 2.5rem }
+.sl-markdown-content > .sl-heading-wrapper:has(h3) { margin-top: 1.75rem }
+.sl-markdown-content > .sl-heading-wrapper + * { margin-top: .65rem }
+.sl-markdown-content table { font-variant-numeric: tabular-nums; font-size: .94rem }
+.sl-markdown-content :is(th, td) { padding: .6rem .75rem; vertical-align: top }
+.sl-markdown-content th { background: var(--sl-color-bg-nav) }
+.sl-markdown-content img { border-radius: 10px; width: 100% }
+.sl-markdown-content blockquote { border-inline-start: 3px solid var(--sl-color-accent); padding: .7rem 1rem }
+@media (min-width: 50rem) {
+  .sl-markdown-content table { display: table; width: 100% }
+  .sl-markdown-content :is(th, td):first-child { width: 1%; white-space: nowrap }
+}
+
+@media (max-width: 50rem) {
+  .desktop-tools { display: none }
+  .toolbar { gap: .5rem }
+  main h1 { font-size: 1.8rem }
+}
+@media (max-width: 26rem) {
+  .brand span { display: none }
+}
+
+
+/* Workers 文档的三栏比例。保留 Starlight 原生移动导航。 */
+:root {
+  --sl-content-pad-x: 24px;
+  --sl-sidebar-pad-x: 16px;
+  --sl-nav-pad-x: 24px;
+  --line: #323232;
+  --subtle: #afaead;
+  --hover: #272727;
+}
+:root[data-theme="light"] {
+  --line: #e5e5e5;
+  --subtle: #707070;
+  --hover: #f1f1f1;
+  --sl-color-white: #181818;
+  --sl-color-text: #222;
+}
+@media (min-width: 96rem) {
+  :root { --sl-content-width: 49rem }
+}
+@media (min-width: 72rem) {
+  [data-has-sidebar][data-has-toc] .main-pane {
+    flex: 1;
+    min-width: 0;
+    --sl-content-margin-inline: auto;
+  }
+  .right-sidebar-container { flex: 0 0 18rem }
+  .right-sidebar { width: 18rem; border: 0 }
+  .right-sidebar-panel { padding: 24px 24px 32px 32px }
+  .right-sidebar-panel .sl-container { width: auto; margin: 0 }
+}
+header.header { border-color: var(--line); backdrop-filter: blur(14px) }
+.toolbar { gap: 12px; color: var(--subtle) }
+.desktop-tools > a { color: var(--subtle) }
+.desktop-tools { gap: 10px }
+@media (min-width: 50rem) {
+  .search-slot button[data-open-modal] {
+    width: 212px;
+    height: 36px;
+    background: var(--sl-color-bg-nav);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+}
+@media (min-width: 72rem) {
+  .brand { width: 263px }
+}
+.sidebar-content { padding-top: 0 }
+.product { display: flex; height: 60px; align-items: center; gap: 12px }
+.product a { display: grid; place-items: center; flex: 0 0 46px; border-right: 1px solid var(--line); color: var(--subtle) }
+#filter { flex: 1; min-width: 0; height: 35px; border-color: var(--line); margin: 0 }
+#directory .top-level > li + li { margin-top: 2px }
+#directory summary, #directory .top-level a {
+  min-height: 32px;
+  padding: 5px 12px;
+  border-radius: 8px;
+}
+#directory .top-level a:not([aria-current]) { color: var(--subtle) }
+#directory summary .caret { width: 17px; color: var(--sl-color-text) }
+#directory summary:hover, #directory a:not([aria-current]):hover, #actions :is(button,a):hover {
+  background: var(--hover);
+  color: var(--sl-color-white);
+}
+main .content-panel:first-child { padding-bottom: 0 }
+main .content-panel + .content-panel { border-top: none; padding-top: 24px }
+.breadcrumbs, #actions, #actions > * { display: flex; align-items: center; gap: 7px; color: var(--subtle) }
+.breadcrumbs { font-size: 12px; line-height: 18px; margin-bottom: 32px }
+.breadcrumbs a, #actions a, .page-links a { text-decoration: none; color: inherit }
+.breadcrumbs [aria-current] { color: var(--sl-color-white) }
+main h1 { margin: 0; line-height: 1.25; font-weight: 600 }
+#actions { margin-top: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 13px; flex-wrap: wrap }
+#actions > * { padding: 3px 6px; border-radius: 6px; font: inherit; background: transparent; border: none }
+#actions span { padding-left: 0 }
+#actions button { cursor: pointer }
+#actions > * + * { position: relative }
+#actions > * + *::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  height: 12px;
+  border-left: 1px solid var(--line);
+}
+.symbol, .page-links a::after, .pagination-links a::before, .search-slot button[data-open-modal]::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: var(--icon) center / contain no-repeat;
+}
+.product .symbol { width: 19px; height: 19px }
+.page-links a::after { --icon: url(/symbols/open_in_new.svg); vertical-align: middle; margin-left: 5px }
+.search-slot button[data-open-modal]::before { --icon: url(/symbols/search.svg); width: 18px; height: 18px }
+.search-slot button[data-open-modal] > svg, .pagination-links svg { display: none }
+.search-slot button > kbd { background: transparent; gap: 4px; padding: 0; border: 0 }
+.search-slot kbd kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 12px }
+.right-sidebar-panel h2 { font-size: 14px; font-weight: 600; margin-bottom: 8px }
+.article-toc a {
+  display: block;
+  font-size: 14px;
+  padding: 6px 0 6px 20px;
+  line-height: 1.4;
+  color: var(--subtle);
+  border-left: 2px solid var(--line);
+  border-radius: 0;
+}
+.article-toc a[aria-current=true] { font-weight: 500; border-color: var(--sl-color-accent); color: var(--sl-color-white) }
+.page-links { display: grid; gap: 12px; margin-top: 32px; border-top: 1px solid var(--line); padding-top: 24px; color: var(--subtle); font-size: 13px }
+.page-links a:hover, .breadcrumbs a:hover { color: var(--sl-color-accent) }
+@media (max-width: 49.99rem) {
+  :root { --sl-content-pad-x: 16px; --sl-nav-pad-x: 16px }
+  #actions { gap: 3px; font-size: 12px }
+  #actions > span, #actions > button:first-of-type::before { display: none }
+  .breadcrumbs { margin-bottom: 20px }
+}
+
+/* 复制反馈和按钮文字共用一格，保留原来的宽度。 */
+#actions button { display: grid; grid-template-columns: 15px auto }
+#actions button span { grid-area: 1 / 2; padding: 0 }
+#actions button span:first-of-type { display: inline }
+#actions button:has([role=status]:not(:empty)) span:first-of-type { opacity: 0 }
+#actions button [role=status] { display: block; color: var(--sl-color-accent-high) }
+#actions button:has([role=status]:not(:empty)) .symbol { color: var(--sl-color-accent) }
+
+#directory details:not(.interactive) .caret { transition: none }
+@media (prefers-reduced-motion: no-preference) {
+  html { scroll-behavior: smooth }
+  a, button, summary, #filter {
+    transition: background-color 150ms, color 150ms, border-color 150ms, box-shadow 150ms;
+  }
+  #directory .interactive .caret { transition: transform 180ms ease-out }
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    /* 首次点击前就建立折叠和展开两种布局，恢复目录状态时不播放动画。 */
+    #directory details { interpolate-size: allow-keywords }
+    #directory details::details-content {
+      height: 0;
+      opacity: 0;
+      overflow: clip;
+    }
+    #directory details[open]::details-content {
+      height: auto;
+      opacity: 1;
+    }
+    #directory details.interactive::details-content {
+      transition: height 180ms ease-out, opacity 160ms ease-out, content-visibility 180ms allow-discrete;
+    }
+  }
+  #filter:focus {
+    border-color: var(--sl-color-accent);
+    box-shadow: 0 0 0 3px var(--sl-color-accent-low);
+  }
+  site-search dialog[open] .dialog-frame { animation: search-in 170ms ease-out }
+  site-search dialog[open]::backdrop { animation: appear 150ms ease-out }
+  #actions [role=status]:not(:empty) { animation: feedback 160ms ease-out }
+  #actions button, .brand svg {
+    transition: transform 150ms ease-out, color 150ms, background-color 150ms, filter 150ms;
+  }
+  #actions button:active { transform: scale(.97) }
+  @media (hover: hover) {
+    .brand:hover svg { transform: scale(1.07) }
+  }
+  @keyframes appear { from { opacity: 0 } }
+  @keyframes search-in { from { opacity: 0; transform: translateY(-5px) scale(.99) } }
+  @keyframes feedback { from { opacity: 0; transform: translateY(2px) } }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto }
+  #directory details .caret { transition: none }
+}
+
+a[href], a[href]:is(:hover, :focus, :active, :visited) { text-decoration-line: none; }
+
+::view-transition-group(root) { animation-duration: 0s }
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal }
+
+#directory details > ul { margin: 2px 0 5px 17px; border-left: 1px solid var(--sl-color-gray-5); padding-left: 7px }
+#directory details > ul > li { border: 0; margin: 0; padding: 0 }
+#directory details > ul a:not([aria-current]) { font-weight: 400 }
+.article-toc { position: relative }
+.article-toc a { overflow-wrap: anywhere }
+.article-toc a:hover { color: var(--sl-color-accent) }
+.article-toc.tracked a { border-color: var(--line) }
+.article-toc.tracked::after {
+  content: "";
+  position: absolute;
+  left: var(--marker-left);
+  top: 0;
+  transform: translateY(var(--marker-top));
+  height: var(--marker-height);
+  width: 2px;
+  background: var(--sl-color-accent);
+}
+.pagination-links { border-top: 1px solid var(--line); padding-top: 1rem }
+.pagination-links a {
+  padding: 6px 0;
+  border: 0;
+  box-shadow: none;
+  color: var(--subtle);
+  font-size: 13px;
+}
+.pagination-links .link-title { font-size: 1rem; font-weight: 500 }
+.pagination-links a:hover, .pagination-links a:hover .link-title { color: var(--sl-color-accent) }
+.pagination-links a[rel=prev] { --icon: url(/symbols/arrow_back.svg); --shift: -3px }
+.pagination-links a[rel=next] { --icon: url(/symbols/arrow_forward.svg); --shift: 3px }
+@media (prefers-reduced-motion: no-preference) {
+  .article-toc.tracked::after { transition: transform 160ms ease-out, height 160ms }
+  .pagination-links a::before { transition: transform 150ms ease-out }
+  .pagination-links a:hover::before { transform: translateX(var(--shift)) }
+}
+.sl-markdown-content .starlight-aside {
+  background: color-mix(in srgb, var(--sl-color-asides-border) 8%, var(--sl-color-bg));
+  border-inline-start-width: 3px;
+  padding: .85rem 1rem;
+}
+.sl-markdown-content .starlight-aside__title { font-size: 1rem }

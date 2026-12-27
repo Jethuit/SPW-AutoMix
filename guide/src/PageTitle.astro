@@ -1,0 +1,44 @@
+---
+import ReadingTools from './ReadingTools.astro'
+import PageTitle from '@astrojs/starlight/components/PageTitle.astro'
+const slug = Astro.url.pathname.split('/').filter(Boolean).pop() || 'index'
+---
+<nav class="breadcrumbs" aria-label="当前位置">
+  <a href="/">首页</a><span>/</span>
+  {slug !== 'index' && <><a href="/">AutoMix</a><span>/</span></>}
+  <span aria-current="page">{slug === 'index' ? 'AutoMix' : Astro.locals.starlightRoute.entry.data.title}</span>
+</nav>
+<PageTitle />
+<ReadingTools />
+<div id="actions" data-pagefind-ignore>
+  <span><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/sell.svg)"></i>v2.0.0 预览</span>
+  <button id="copy"><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/content_copy.svg)"></i><span>复制为 Markdown</span><span role="status"></span></button>
+  <a id="source" href={'/raw/' + slug + '.md'} target="_blank" rel="noopener"><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/description.svg)"></i>查看原文</a>
+  <button id="share"><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/link.svg)"></i><span>复制链接</span><span role="status"></span></button>
+</div>
+<script>
+  document.addEventListener('astro:page-load', () => {
+    const source = document.querySelector<HTMLAnchorElement>('#source')!
+    for (const button of document.querySelectorAll<HTMLButtonElement>('#actions button')) {
+      const status = button.querySelector('[role="status"]')!
+      let reset: number
+      button.onclick = async () => {
+        try {
+          let text = location.href
+          if (button.id === 'copy') {
+            const response = await fetch(source.href)
+            if (!response.ok) throw new Error()
+            text = await response.text()
+          }
+          await navigator.clipboard.writeText(text)
+          status.textContent = '已复制'
+        } catch {
+          status.textContent = '复制失败'
+        }
+        clearTimeout(reset)
+        reset = window.setTimeout(() => { status.textContent = '' }, 1800)
+      }
+    }
+  })
+</script>
+

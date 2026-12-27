@@ -1,0 +1,59 @@
+---
+import Head from '@astrojs/starlight/components/Head.astro'
+import { ClientRouter } from 'astro:transitions'
+import interLatin from '@fontsource-variable/inter/files/inter-latin-wght-normal.woff2?url'
+---
+<Head />
+<link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin="anonymous" />
+{Astro.locals.starlightRoute.hasSidebar && <ClientRouter fallback="swap" />}
+<script>
+  import { swapFunctions } from 'astro:transitions/client'
+
+  document.addEventListener('astro:before-preparation', event => {
+    const loadPage = event.loader
+    event.loader = async () => {
+      await loadPage()
+      if (event.signal.aborted || event.defaultPrevented) return
+      const article = event.newDocument.querySelector('main')
+      if (!article) return
+
+      // 在旧文档仍可阅读时，按新文章内容补齐缺少的字形。
+      const pending = [
+        ['400', 'p, li, td, h2, h3, .breadcrumbs, .link-title'],
+        ['500', 'h2, .link-title'],
+        ['600', 'h1, h2, h3, .starlight-aside__title'],
+        ['700', 'strong, th'],
+      ].map(([weight, selector]) => {
+        const text = Array.from(article.querySelectorAll(selector), node => node.textContent).join('')
+        return document.fonts.load(weight + ' 16px "HarmonyOS Sans SC"', text)
+      })
+      // 字体服务异常时仍允许阅读。
+      await Promise.race([Promise.allSettled(pending), new Promise(resolve => setTimeout(resolve, 700))])
+    }
+  })
+
+  document.addEventListener('astro:before-swap', event => {
+    const next = event.newDocument
+    const frame = document.querySelector('.main-frame')
+    const incoming = next.querySelector('.main-frame')
+    const selected = next.querySelector('#directory a[aria-current="page"]')?.getAttribute('href')
+    if (!frame || !incoming || !selected) return
+
+    event.swap = () => {
+      document.querySelector<HTMLElement>('#starlight__sidebar:popover-open')?.hidePopover()
+      document.querySelector<HTMLDialogElement>('site-search dialog[open]')?.close()
+      document.querySelector('.astro-route-announcer')?.remove()
+      swapFunctions.deselectScripts(next)
+      swapFunctions.swapHeadElements(next)
+      frame.replaceWith(incoming)
+      for (const link of document.querySelectorAll('#directory a, #matches a')) {
+        if (link.getAttribute('href') === selected) {
+          link.setAttribute('aria-current', 'page')
+          link.closest('details')?.setAttribute('open', '')
+        } else {
+          link.removeAttribute('aria-current')
+        }
+      }
+    }
+  })
+</script>

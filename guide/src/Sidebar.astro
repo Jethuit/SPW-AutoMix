@@ -1,0 +1,35 @@
+---
+import Sidebar from '@astrojs/starlight/components/Sidebar.astro'
+---
+<div class="product">
+  <a href="/" aria-label="文档首页"><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/home.svg)"></i></a>
+  <input id="filter" type="search" placeholder="筛选目录" aria-label="筛选目录" />
+</div>
+<div id="matches" hidden></div>
+<div id="directory"><Sidebar /></div>
+<script is:inline>
+  document.querySelector('#directory [aria-current="page"]')?.closest('details')?.setAttribute('open', '')
+</script>
+<script>
+  const filter = document.querySelector<HTMLInputElement>('#filter')!
+  const matches = document.getElementById('matches')!
+  const directory = document.getElementById('directory')!
+  // 仅在用户操作后启用过渡，避免刷新或恢复目录时播放动画。
+  for (const group of directory.querySelectorAll('details')) {
+    group.querySelector('summary')?.addEventListener('click', () => {
+      group.classList.add('interactive')
+    }, { once: true })
+  }
+  filter.oninput = () => {
+    const query = filter.value.trim().toLowerCase()
+    directory.hidden = !!query
+    matches.hidden = !query
+    matches.replaceChildren()
+    if (!query) return
+    for (const link of directory.querySelectorAll('.top-level a')) {
+      const group = link.closest('details')?.querySelector('summary')?.textContent || ''
+      if ((group + link.textContent).toLowerCase().includes(query)) matches.append(link.cloneNode(true))
+    }
+    if (!matches.childElementCount) matches.textContent = '没有匹配的标题'
+  }
+</script>

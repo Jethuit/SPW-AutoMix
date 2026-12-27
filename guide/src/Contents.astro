@@ -1,0 +1,82 @@
+---
+const { toc } = Astro.locals.starlightRoute
+---
+<nav class="article-toc" aria-label="本页内容">
+  <h2>本页内容</h2>
+  {toc?.items.map(item => <a href={'#' + item.slug}>{item.text}</a>)}
+</nav>
+<div class="page-links">
+  <a href="https://github.com/Jethuit/SPW-AutoMix/issues">反馈问题</a>
+  <a href="https://github.com/Jethuit/SPW-AutoMix">GitHub 仓库</a>
+</div>
+
+<script>
+  document.addEventListener('astro:page-load', () => {
+    const nav = document.querySelector<HTMLElement>('.article-toc')
+    const sidebar = nav?.closest<HTMLElement>('.right-sidebar')
+    const mobile = document.querySelector<HTMLDetailsElement>('#starlight__mobile-toc')
+    if (!nav || !sidebar || !mobile) return
+
+    const links = Array.from(nav.querySelectorAll('a'))
+    const mobileLinks = mobile.querySelectorAll('a')
+    const label = mobile.querySelector('summary span')!
+    const headings = links.map(link => document.getElementById(decodeURIComponent(link.hash.slice(1))))
+    const controller = new AbortController()
+    const { signal } = controller
+    let active = -1
+    let threshold = 0
+
+    const updateSection = (force = false) => {
+      const bottom = window.scrollY > 0 && window.scrollY + innerHeight >= document.documentElement.scrollHeight - 1
+      let index = 0
+      for (const [i, heading] of headings.entries()) {
+        if (heading && (bottom || heading.getBoundingClientRect().top <= threshold)) index = i
+      }
+      if (!force && index === active) return
+      links[active]?.removeAttribute('aria-current')
+      mobileLinks[active]?.removeAttribute('aria-current')
+      active = index
+      const current = links[index]
+      if (!current) return
+      current.setAttribute('aria-current', 'true')
+      mobileLinks[index]?.setAttribute('aria-current', 'true')
+      label.textContent = current.textContent
+      if (!current.getClientRects().length) return
+      const item = current.getBoundingClientRect()
+      const bounds = nav.getBoundingClientRect()
+      nav.style.setProperty('--marker-left', item.left - bounds.left + 'px')
+      nav.style.setProperty('--marker-top', item.top - bounds.top + 'px')
+      nav.style.setProperty('--marker-height', item.height + 'px')
+      nav.classList.add('tracked')
+      const top = parseFloat(getComputedStyle(sidebar).paddingTop) + 12
+      if (item.top < top) sidebar.scrollTop += item.top - top
+      else if (item.bottom > innerHeight - 12) sidebar.scrollTop += item.bottom - innerHeight + 12
+    }
+
+    const measure = () => {
+      threshold = document.querySelector('header.header')!.offsetHeight + mobile.querySelector('summary')!.offsetHeight + 36
+      updateSection(true)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(nav)
+    observer.observe(document.querySelector('main')!)
+    window.addEventListener('scroll', () => updateSection(), { passive: true, signal })
+    window.addEventListener('resize', measure, { signal })
+    document.addEventListener('click', event => {
+      if (event.target instanceof Element && (!mobile.contains(event.target) || event.target.closest('a'))) {
+        mobile.open = false
+      }
+    }, { signal })
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && mobile.open) {
+        mobile.open = false
+        mobile.querySelector('summary')!.focus()
+      }
+    }, { signal })
+    document.addEventListener('astro:before-swap', () => {
+      observer.disconnect()
+      controller.abort()
+    }, { once: true })
+    measure()
+  })
+</script>

@@ -1,0 +1,95 @@
+<button class="theme-switch" type="button" aria-label="切换主题" data-mode="auto"></button>
+
+<script>
+  const buttons = document.querySelectorAll<HTMLButtonElement>('.theme-switch')
+  const root = document.documentElement
+  const system = matchMedia('(prefers-color-scheme: dark)')
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+  const names = { auto: '跟随系统', light: '浅色', dark: '深色' }
+  type Mode = keyof typeof names
+  let mode: Mode = 'auto'
+  try {
+    const saved = localStorage.getItem('starlight-theme')
+    if (saved === 'light' || saved === 'dark') mode = saved
+  } catch {}
+
+  function nextMode(): Mode {
+    const opposite = system.matches ? 'light' : 'dark'
+    if (mode === 'auto') return opposite
+    if (mode === opposite) return system.matches ? 'dark' : 'light'
+    return 'auto'
+  }
+
+  function applyTheme() {
+    root.dataset.theme = mode === 'auto' ? (system.matches ? 'dark' : 'light') : mode
+    for (const button of buttons) {
+      button.dataset.mode = mode
+      button.title = '当前' + names[mode] + '，点击切换到' + names[nextMode()]
+      button.setAttribute('aria-label', button.title)
+    }
+  }
+
+  applyTheme()
+  system.addEventListener('change', applyTheme)
+  for (const button of buttons) {
+    button.onclick = () => {
+      if (root.classList.contains('changing-theme')) return
+      const previous = root.dataset.theme
+      mode = nextMode()
+      try { localStorage.setItem('starlight-theme', mode === 'auto' ? '' : mode) } catch {}
+      if (mode === 'auto' || mode === previous || reduced.matches || !document.startViewTransition) {
+        applyTheme()
+        return
+      }
+      const rect = button.getBoundingClientRect()
+      const x = rect.left + rect.width / 2
+      const y = rect.top + rect.height / 2
+      const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))
+      root.style.setProperty('--origin', x + 'px ' + y + 'px')
+      root.style.setProperty('--radius', Math.ceil(radius) + 'px')
+      root.classList.add('changing-theme')
+      const transition = document.startViewTransition(applyTheme)
+      transition.finished.finally(() => root.classList.remove('changing-theme'))
+    }
+  }
+</script>
+
+<style>
+  .theme-switch {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: none;
+    border-radius: 7px;
+    color: var(--subtle);
+    background: transparent;
+    cursor: pointer;
+  }
+  .theme-switch:hover {
+    background: var(--hover);
+    color: var(--sl-color-white);
+  }
+  .theme-switch::before {
+    content: '';
+    width: 20px;
+    height: 20px;
+    background: currentColor;
+    mask: url('/symbols/routine.svg') center / contain no-repeat;
+  }
+  [data-mode="light"]::before { mask-image: url('/symbols/light_mode.svg') }
+  [data-mode="dark"]::before { mask-image: url('/symbols/dark_mode.svg') }
+</style>
+
+<style is:global>
+  @media (prefers-reduced-motion: no-preference) {
+    html.changing-theme::view-transition-new(root) {
+      animation: theme-reveal 420ms cubic-bezier(.4, 0, .2, 1) both;
+    }
+    @keyframes theme-reveal {
+      from { clip-path: circle(0 at var(--origin)) }
+      to { clip-path: circle(var(--radius) at var(--origin)) }
+    }
+  }
+</style>
