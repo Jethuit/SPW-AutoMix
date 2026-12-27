@@ -51,9 +51,12 @@ class HostProbe {
         return create("ArrangedTransitionPlan", transition, named("TransitionScene", "TRANSPARENT_BLEND"), List.of(), List.of(), "transparent_blend");
     }
     static Object queueItem(int index, String id) throws Exception {
+        return queueItem(index, id, id, id + ".wav");
+    }
+    static Object queueItem(int index, String id, String title, String path) throws Exception {
         return symbols.resolve(symbols.named("com.xuncorp.spc.core.queue.PlaybackQueueItem"))
             .getConstructors()[0].newInstance(
-            index, new PiscesMediaItem(id, id, "artist", "", "", id + ".wav")
+            index, new PiscesMediaItem(id, title, "artist", "", "", path)
         );
     }
     static Object queue(String mode, List<?> normal, int current, List<?> random, int randomCurrent) throws Exception {
@@ -859,6 +862,20 @@ class HostProbe {
         var b=queueItem(12,"B");
         var c=queueItem(13,"C");
         var library=List.of(libraryItem("A"),libraryItem("B"),libraryItem("C"));
+        var conflictingId = queueItem(15, "B", "B", "live.wav");
+        var sameTitle = queueItem(16, "external", "B", "alternate.wav");
+        var oldId = queueItem(17, "old-b", "other", "b.WAV");
+        var mixedSources = queue("CircleEnd", List.of(a, conflictingId, sameTitle, oldId), 0, List.of(), -1);
+        var resolved = bridge.queueView(mixedSources, library);
+        if (resolved.getNextPair() != null ||
+            !resolved.getEntries().stream().map(QueueTrackEntry::getQueueId).toList().equals(List.of(10, 17)) ||
+            !resolved.getEntries().getLast().getItem().getId().equals("B") ||
+            bridge.songQueue(mixedSources).indexOf(libraryItem("B")) != 3)
+            throw new AssertionError("Queue audio was resolved by ID or title instead of the source path");
+        var staleQueue = bridge.songQueue(queue("CircleEnd", List.of(a, conflictingId), 0, List.of(), -1));
+        if (staleQueue.indexOf(libraryItem("B")) != -1 || !staleQueue.remaining(library).equals(List.of(library.get(2))))
+            throw new AssertionError("A stale ID could move a different file or insert a duplicate ID");
+        System.out.println("PASS queue source identity, stale IDs, same-title tracks and rescanned paths");
         var normal=List.of(a,missing,b,c);
         var playback = queue("Random", normal, 0, List.of(b, a, c, missing), 1);
         var picks = bridge.songQueue(playback);

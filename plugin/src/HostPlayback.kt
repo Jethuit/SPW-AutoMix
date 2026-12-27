@@ -90,8 +90,6 @@ internal class HostPlayback(symbols: HostSymbols) {
         "歌单排序" to playlist, "立即重排过渡" to reschedule)
         .mapNotNull { (role, result) -> result.exceptionOrNull()?.let { "$role\u2002${it.message ?: it.javaClass.simpleName}" } }
 
-    private fun normPath(p: String): String = p.trim().replace('/', '\\').lowercase()
-
     private fun fmtCue(ms: Long): String {
         val sec = max(0L, ms / 1000L)
         return "%d:%02d.%03d".format(java.util.Locale.ROOT, sec / 60L, sec % 60L, max(0L, ms) % 1000L)
@@ -226,24 +224,18 @@ internal class HostPlayback(symbols: HostSymbols) {
             val selection = selection(state, raw)
             val order = selection.items.map { queueItemId.getInt(it) }
 
-            val byId = library.associateBy { it.id }
-            val byPath = library.associateBy { normPath(it.path) }
-            val byTitleArtist = library.groupBy { it.title.trim().lowercase() to it.artist.trim().lowercase() }
-            fun resolve(media: Any, id: String?, path: String?): MediaItem? {
-                val title = mediaTitle.get(media) as? String
-                val artist = mediaArtist.get(media) as? String
-                return (id?.let { byId[it] })
-                    ?: (path?.let { byPath[normPath(it)] })
-                    ?: if (!title.isNullOrBlank()) {
-                        byTitleArtist[title.trim().lowercase() to (artist ?: "").trim().lowercase()]?.singleOrNull()
-                    } else null
-            }
-
+            // A resolved row can trigger an automatic audio upload. IDs can change on a
+            // library rescan, so only use them to disambiguate entries for the same file.
+            val byPath = library.groupBy { normPathStr(it.path) }
             val entries = selection.items.mapIndexedNotNull { idx, qItem ->
                 val media = qItem?.let(queueMedia::get) ?: return@mapIndexedNotNull null
                 val id = mediaId.get(media) as? String
-                val path = mediaPath.get(media) as? String
-                resolve(media, id, path)?.let { QueueTrackEntry(it, idx, order[idx], id, path) }
+                val path = (mediaPath.get(media) as? String)?.takeIf { it.isNotBlank() }
+                    ?: return@mapIndexedNotNull null
+                val matches = byPath[normPathStr(path)] ?: return@mapIndexedNotNull null
+                val item = matches.singleOrNull() ?: matches.singleOrNull { it.id == id }
+                    ?: return@mapIndexedNotNull null
+                QueueTrackEntry(item, idx, order[idx], id, path)
             }
             val isRandom = selection.mode == "Random"
             val currentIndex = selection.current
@@ -311,13 +303,13 @@ internal class HostPlayback(symbols: HostSymbols) {
         val targets = queue.getOrNull() ?: return@withQueueEdit false
         val states = targets.states()
         val current = states.value ?: return@withQueueEdit false
-        if (targets.isShuffled(current)) {
+        val (from, shuffled) = targets.playbackIndex(current, entry) ?: return@withQueueEdit false
+        if (shuffled) {
             if (!canQueueNext) return@withQueueEdit false
             insertManualNext(listOf(entry.item))
             return@withQueueEdit true
         }
         val order = targets.order(current)
-        val from = order.indexOf(entry.queueId)
         val cur = targets.normalIndex.getInt(current)
         if (from !in order.indices || cur !in order.indices || from == cur) return@withQueueEdit false
         val playing = playingSlot(current, includeRepeatOne = true)
@@ -372,16 +364,21 @@ internal class HostPlayback(symbols: HostSymbols) {
         } else null
         checkPlaying()
         if (states.value !== snapshot) return@withQueueEdit false
-        if (from < 0) {
-            if (!canQueueNext) return@withQueueEdit false
-            trackPlayback.getOrThrow().addNext(listOf(song))
-        } else if (shuffled) {
-            if (!targets.moveShuffled(snapshot, order[from], order[to])) return@withQueueEdit false
-        } else {
-            targets.move(from, to)
-        }
-        val updated = withTimeoutOrNull(2000L) { states.first { it !== snapshot } }
-            ?: return@withQueueEdit false
+        // The host cannot retract a submitted command when the editor closes. Keep the
+        // queue lock through acknowledgement and the synchronous history update below.
+        val updated = withContext(NonCancellable) {
+            withTimeoutOrNull(2000L) {
+                if (from < 0) {
+                    if (!canQueueNext) return@withTimeoutOrNull null
+                    trackPlayback.getOrThrow().addNext(listOf(song))
+                } else if (shuffled) {
+                    if (!targets.moveShuffled(snapshot, order[from], order[to])) return@withTimeoutOrNull null
+                } else {
+                    targets.move(from, to)
+                }
+                states.first { it !== snapshot }
+            }
+        } ?: return@withQueueEdit false
         val newOrder = targets.order(updated, shuffled)
         val expected = if (from < 0) {
             newOrder.size == order.size + 1 && newOrder.toMutableList().apply { removeAt(to) } == order
@@ -431,18 +428,21 @@ internal class HostPlayback(symbols: HostSymbols) {
         }
         checkSelection()
         if (states.value !== snapshot) return@withQueueEdit false
-        when {
-            step.inserted -> {
-                if (!targets.removeEntry(snapshot, step.chosen)) return@withQueueEdit false
+        val updated = withContext(NonCancellable) {
+            withTimeoutOrNull(2000L) {
+                when {
+                    step.inserted -> {
+                        if (!targets.removeEntry(snapshot, step.chosen)) return@withTimeoutOrNull null
+                    }
+                    shuffled -> {
+                        val before = restored.getOrNull(step.from + 1)
+                        if (!targets.moveShuffled(snapshot, step.chosen.queueId, before)) return@withTimeoutOrNull null
+                    }
+                    else -> targets.move(after + 1, step.from)
+                }
+                states.first { it !== snapshot }
             }
-            shuffled -> {
-                val before = restored.getOrNull(step.from + 1)
-                if (!targets.moveShuffled(snapshot, step.chosen.queueId, before)) return@withQueueEdit false
-            }
-            else -> targets.move(after + 1, step.from)
-        }
-        val updated = withTimeoutOrNull(2000L) { states.first { it !== snapshot } }
-            ?: return@withQueueEdit false
+        } ?: return@withQueueEdit false
         if (targets.isShuffled(updated) != shuffled || targets.order(updated, shuffled) != restored ||
             playingSlot(updated) != playing) return@withQueueEdit false
         with(targets) {

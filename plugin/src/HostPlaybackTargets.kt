@@ -153,8 +153,6 @@ internal class HostQueueTargets(symbols: HostSymbols) {
         check(it.type == String::class.java) { "播放项属性已变化 · $name" }
     }
     val mediaId = mediaField(symbols, "id")
-    val mediaTitle = mediaField(symbols, "title")
-    val mediaArtist = mediaField(symbols, "artist")
     val mediaPath = mediaField(symbols, "path")
     private val shuffledMove = runCatching { HostShuffledQueueMove(symbols, controller, queueItemId) }.getOrNull()
     val canMoveShuffled: Boolean get() = shuffledMove != null

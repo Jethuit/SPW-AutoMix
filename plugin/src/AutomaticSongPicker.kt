@@ -120,7 +120,7 @@ internal class SongQueue(
 ) {
     fun indexOf(song: MediaItem): Int {
         val path = normPathStr(song.path)
-        return items.indexOfFirst { it != null && (it.id == song.id || normPathStr(it.path) == path) }
+        return items.indexOfFirst { it != null && normPathStr(it.path) == path }
     }
 
     // Filter before ranking so even a long played prefix cannot hide eligible results.
@@ -131,7 +131,13 @@ internal class SongQueue(
         val excluded = items.take(after + 1).filterNotNull() + reserved + skipped
         val ids = excluded.mapTo(HashSet()) { it.id }
         val paths = excluded.mapTo(HashSet()) { normPathStr(it.path) }
-        return library.filter { it.id !in ids && normPathStr(it.path) !in paths }
+        // A stale queue ID must neither move another file nor insert a duplicate ID.
+        val queuedPaths = items.filterNotNull().associate { it.id to normPathStr(it.path) }
+        return library.filter { song ->
+            val path = normPathStr(song.path)
+            val queuedPath = queuedPaths[song.id]
+            song.id !in ids && path !in paths && (queuedPath == null || queuedPath == path)
+        }
     }
 }
 
