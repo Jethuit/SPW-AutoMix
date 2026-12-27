@@ -112,6 +112,15 @@ internal fun PairWorkspace(
     val canAnalyze = wantsAutomatic && readyForPresets && !waitingForSong &&
         !analyzing && waveA != null && waveB != null
     val restoreOnly = readyForPresets && !wantsAutomatic
+
+    // Both the initial cache refresh and full beat detection may replace the audible
+    // plan. Publish the new waves and cues together, once the current edit is idle.
+    suspend fun awaitPlanUpdate() {
+        snapshotFlow {
+            canCommitState && task == null && !rendering && !isPlaying && !history.editingGesture
+        }.first { it }
+    }
+
     LaunchedEffect(ai, canAnalyze, restoreOnly, generated) {
         if (restoreOnly) {
             ai.restoreCards(plugin.worker, snapshotKey, previewGains, preferences.sections)
@@ -123,10 +132,7 @@ internal fun PairWorkspace(
             plugin.running && plugin.automatic.value == settings && plugin.algorithm.value == algorithm &&
                 plugin.analysisAlgorithm.value == analysisAlgorithm && planKey !in plugin.drafts &&
                 (planKey !in plugin.activePlans.value || plugin.savedTracks(planKey)?.matchesPaths(a.path, b.path) != true)
-        }) {
-            // Keep the waveform aligned with the audio until a preview or drag finishes.
-            snapshotFlow { task == null && !rendering && !isPlaying && !history.editingGesture }.first { it }
-        }
+        }, awaitIdle = ::awaitPlanUpdate)
     }
     val aiPlan = ai.plan?.takeIf { automatic != null && it.window(lengthA, lengthB) != null }
     val autoPlan = aiPlan ?: recommended
@@ -180,7 +186,7 @@ internal fun PairWorkspace(
         try {
             val data = plugin.worker.analyzePair(a.path, b.path, algorithm)
             val snapshot = data.editorSnapshot(cachedPair)
-            if (!canCommitState) snapshotFlow { canCommitState }.first { it }
+            awaitPlanUpdate()
             if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
             cache.pairCache[snapshotKey] = snapshot
             waveA = snapshot.waveA
@@ -196,7 +202,7 @@ internal fun PairWorkspace(
                 if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
                 val completed = plugin.worker.analyzePair(a.path, b.path, algorithm)
                 val updated = completed.editorSnapshot(snapshot)
-                if (!canCommitState) snapshotFlow { canCommitState }.first { it }
+                awaitPlanUpdate()
                 if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
                 waveA = updated.waveA
                 waveB = updated.waveB
