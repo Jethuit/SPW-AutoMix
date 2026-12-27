@@ -659,14 +659,17 @@ class HostProbe {
             .filter(m -> Modifier.isPublic(m.getModifiers()) && Arrays.equals(m.getParameterTypes(),
                 new Class<?>[]{String.class, String.class, String.class, List.class}))
             .findFirst().orElseThrow();
-        for (var site : List.of(navigation.getPage(), sidebar.getEntry(), backdrop.getSite())) {
+        var modConfig = new HostModConfigTarget(symbols);
+        for (var site : List.of(navigation.getPage(), sidebar.getEntry(), backdrop.getSite(), modConfig.getSite())) {
             var parameters = site == navigation.getPage() ? List.of()
+                : site == modConfig.getSite() ? modConfig.getParameters()
                 : site == backdrop.getSite() ? List.of("androidx.compose.ui.Modifier", "kotlin.jvm.functions.Function3")
                 : List.of(sidebar.getRouteAccessor().getParameterTypes()[0].getName());
             var key = site.getTarget();
             if (resolve.invoke(singleton, key.getClassName(), key.getName(), site.getCallerClass(), parameters) == null)
                 throw new AssertionError("Workshop did not resolve " + site);
         }
+        System.out.println("PASS Workshop resolves the inline AutoMix configuration group");
         var gain=create("GainCurve",List.of(create("GainPoint",0.,1.,0.),create("GainPoint",1.,0.,1.)));
         var baseline=create("TransitionPlan",named("TransitionMode","BEAT_ALIGNED"),create("Confidence",.9,named("ConfidenceTier","HIGH")),
             150000L,0L,6000L,1.,1.,gain,List.of());
@@ -677,7 +680,7 @@ class HostProbe {
         var legacy=(JsonObject)Json.Default.parseToJsonElement(custom.json().toString().replace("\"sync\":false","\"sync\":true"));
         var saved=Map.of("1:AB",Plan.Companion.read(legacy));
         var savedStatus = bridge.apply(call, saved);
-        if (savedStatus == null || !savedStatus.startsWith("已替换转场计划"))
+        if (savedStatus == null || !savedStatus.startsWith("已替换过渡计划"))
             throw new AssertionError("Saved pair did not report the plan replacement: " + savedStatus);
         var transition=transitionFrom(call.result);
         checkRate(transition);
@@ -781,7 +784,7 @@ class HostProbe {
         call.result = arranged(baseline);
         var applied = bridge.apply(call, Map.of(), recommendation);
         transition = transitionFrom(call.result);
-        if (applied == null || !applied.contains(" · 自动 · ") ||
+        if (applied == null || !applied.contains("\u2002自动\u2002") ||
             !targets.getCueA().get(transition).equals(147000L) ||
             !targets.getCueB().get(transition).equals(2000L) ||
             ((List<?>)targets.getArrangedCurvesField().get(call.result)).size() != 3)
@@ -792,6 +795,33 @@ class HostProbe {
         bridge.apply(call, saved, recommendation);
         if (!targets.getCueA().get(transitionFrom(call.result)).equals(155000L))
             throw new AssertionError("Automatic playback replaced a saved edit");
+
+        var geminiPlan = new Plan(135., 8., 100., 100., 4, "smooth", false, .5);
+        var enhanced = new PreparedAutoMix("1:AB", recommendedPlan, MixAlgorithm.Spotify, AnalysisAlgorithm.Legacy, 0, geminiPlan);
+        call.result = arranged(baseline);
+        if (!bridge.apply(call, Map.of(), enhanced).contains("Gemini") ||
+                !targets.getCueA().get(transitionFrom(call.result)).equals(135000L))
+            throw new AssertionError("Gemini did not replace the local fallback");
+        call.result = arranged(baseline);
+        bridge.apply(call, saved, enhanced);
+        if (!targets.getCueA().get(transitionFrom(call.result)).equals(155000L))
+            throw new AssertionError("Gemini replaced a saved edit");
+        call.args[3] = 136000L;
+        call.result = arranged(baseline);
+        bridge.apply(call, Map.of(), enhanced);
+        if (!targets.getCueA().get(transitionFrom(call.result)).equals(147000L))
+            throw new AssertionError("A late Gemini transition did not fall back to the local plan");
+        call.args[3] = 100000L;
+        System.out.println("PASS Gemini playback priority and late fallback");
+
+        var overlay = new Plan(164., 25., 100., 100., 12, "full-overlap", true, .5);
+        var tailMix = new PreparedAutoMix("1:AB", recommendedPlan, MixAlgorithm.Spotify, AnalysisAlgorithm.Legacy, 0, overlay);
+        call.result = arranged(baseline);
+        if (!bridge.apply(call, Map.of(), tailMix).contains("Gemini") ||
+                targets.getCueA().getLong(transitionFrom(call.result)) != 164000L ||
+                targets.getDuration().getLong(transitionFrom(call.result)) != 16000L)
+            throw new AssertionError("Natural outgoing tail discarded or extended past the track end");
+        System.out.println("PASS Gemini 12-bar overlay with a natural outgoing tail");
 
         var relationship = host("TrackRelationship").getConstructor().newInstance();
         var relationshipType = symbols.named(MIX + "TrackRelationship");
@@ -830,6 +860,38 @@ class HostProbe {
         var c=queueItem(13,"C");
         var library=List.of(libraryItem("A"),libraryItem("B"),libraryItem("C"));
         var normal=List.of(a,missing,b,c);
+        var playback = queue("Random", normal, 0, List.of(b, a, c, missing), 1);
+        var picks = bridge.songQueue(playback);
+        if (bridge.playingSlot(playback, false).getQueueId() != 10 || picks.getCurrent() != 1 ||
+                picks.indexOf(library.get(2)) != 2 || picks.indexOf(libraryItem("D")) != -1 ||
+                !picks.remaining(library).equals(List.of(library.get(2))) ||
+                bridge.playingSlot(queue("RepeatOne", normal, 0, List.of(), -1), false) != null)
+            throw new AssertionError("Automatic song selection lost shuffle order, history or repeat protection");
+        var anchorSlot = bridge.playingSlot(playback, false);
+        var requestedNext = new PlaybackTrack("C", "C.wav");
+        if (bridge.rememberManualNext(playback, anchorSlot, requestedNext, 12) ||
+            bridge.rememberManualNext(playback, anchorSlot, new PlaybackTrack("C", "other.wav"), null) ||
+            !bridge.rememberManualNext(playback, anchorSlot, requestedNext, null) ||
+            !bridge.hasManualChoice(playback, anchorSlot) || !bridge.hasManualChoice(playback, anchorSlot))
+            throw new AssertionError("Manual insertion must protect the exact next row across matching toggles");
+        var otherOccurrence = queue("CircleEnd", List.of(a, queueItem(18, "C"), b), 0, List.of(), -1);
+        if (bridge.hasManualChoice(otherOccurrence, anchorSlot))
+            throw new AssertionError("Another occurrence of the same song inherited manual protection");
+        bridge.expireManualChoice(anchorSlot, anchorSlot, otherOccurrence);
+        if (bridge.hasManualChoice(playback, anchorSlot))
+            throw new AssertionError("An invalidated choice returned after a queue edit");
+        var movedNext = queue("CircleEnd", List.of(a, c, b), 0, List.of(), -1);
+        var playedNext = queue("CircleEnd", List.of(a, c, b), 1, List.of(), -1);
+        if (!bridge.rememberManualNext(movedNext, anchorSlot, requestedNext, 13))
+            throw new AssertionError("Moving the requested row to next did not protect it");
+        bridge.expireManualChoice(anchorSlot, bridge.playingSlot(playedNext, false), playedNext);
+        if (bridge.hasManualChoice(movedNext, anchorSlot))
+            throw new AssertionError("A manual choice survived playback advancement");
+        System.out.println("PASS manual next protection, repeated checks, duplicate rows and playback advancement");
+        var tail = bridge.songQueue(queue("CircleEnd", normal, 3, List.of(), -1));
+        if (tail == null || tail.indexOf(libraryItem("D")) != -1 || !tail.remaining(library).isEmpty())
+            throw new AssertionError("Queue end should accept an unqueued track without replaying history");
+        System.out.println("PASS automatic song selection in SPW queue snapshots");
         var shuffle=bridge.queueView(queue("Random",normal,0,List.of(b,a,c,missing),1),library);
         if (!shuffle.getShuffled() || !shuffle.getOrder().equals(List.of(12, 10, 13, 11)) ||
             !shuffle.getEntries().stream().map(QueueTrackEntry::getQueueId).toList().equals(List.of(12, 10, 13)) ||
@@ -873,12 +935,19 @@ class HostProbe {
         var randomPair = EditorPair.Companion.displayed(shuffle, null);
         if (!current.getOutgoing().getId().equals("A") || !current.getIncoming().getId().equals("B") ||
             !advanced.getOutgoing().getId().equals("B") || !advanced.getIncoming().getId().equals("C") ||
-            exhausted.getOutgoing() != null || exhausted.getIncoming() != null ||
             !randomPair.getOutgoing().getId().equals("A") || !randomPair.getIncoming().getId().equals("C"))
-            throw new AssertionError("The following editor did not update or clear its active pair with the host queue");
+            throw new AssertionError("The following editor did not update its active pair with the host queue");
+        if (exhausted.getOutgoing() == null || !exhausted.getOutgoing().getId().equals("C") ||
+            exhausted.getIncoming() != null || exhausted.getRowKeys() != null)
+            throw new AssertionError("Expected the current track to remain available for recommendations at queue end");
         var pinned = new EditorPair(library.get(0), library.get(1), new kotlin.Pair<>("10", "12"));
         var incomplete = new EditorPair(library.get(1), null, null);
         var repeatedPair = EditorPair.Companion.displayed(bridge.queueView(repeated, library), null);
+        if (!current.startsAtCurrentRow(shuffle) || repeatedPair.startsAtCurrentRow(shuffle) ||
+                current.startsAtCurrentRow(afterAdvance) || !advanced.startsAtCurrentRow(afterAdvance))
+            throw new AssertionError("A queue preview must follow the selected outgoing occurrence when its successor changes");
+        if (EditorPair.Companion.displayed(shuffle, pinned) != pinned)
+            throw new AssertionError("An explicit pin must survive automatic next-song replacement");
         var loopPair = EditorPair.Companion.displayed(bridge.queueView(
             queue("Circle", directQueue, 2, List.of(), -1), library), null);
         if (!current.isSameSelection(pinned) || current.isSameSelection(repeatedPair) ||
@@ -892,7 +961,7 @@ class HostProbe {
             throw new AssertionError("A host update replaced a manually selected editor pair");
 
         System.out.println("PASS Workshop binding, original-speed saved/automatic plans, short fade, host mode and queue modes");
-        System.out.println("PASS editor follows queue advances, clears at queue end, and preserves manual selections");
+        System.out.println("PASS editor follows queue advances, retains the last track, and preserves manual selections");
 
         var smoothPlan = new Plan(10., 0., 120., 120., 4, "smooth", false, .5, "none", TransitionEffect.None, "none", false, false);
         var smoothWindow = smoothPlan.window(180000L, 180000L);

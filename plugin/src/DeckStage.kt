@@ -1,4 +1,5 @@
 @file:OptIn(
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
     androidx.compose.runtime.InternalComposeApi::class,
     androidx.compose.ui.ExperimentalComposeUiApi::class,
     com.moriafly.salt.ui.UnstableSaltUiApi::class,
@@ -16,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -30,11 +32,9 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.BasicButton
 import com.moriafly.salt.ui.ButtonColors
 import com.moriafly.salt.ui.ControlSize
@@ -46,7 +46,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlin.math.*
 
-private fun fmtEdgeTime(sec: Double): String {
+internal fun fmtEdgeTime(sec: Double): String {
     val negative = sec < -0.05
     val tenths = (abs(sec) * 10.0).roundToInt()
     val totalSec = tenths / 10
@@ -55,10 +55,38 @@ private fun fmtEdgeTime(sec: Double): String {
     return "$prefix${totalSec / 60}:${"%02d".format(java.util.Locale.ROOT, totalSec % 60)}.$frac"
 }
 
+private fun Modifier.pickStart(onPickStart: () -> Unit): Modifier = clickable(
+    interactionSource = null,
+    indication = null,
+    onClickLabel = "更换起始歌曲",
+    onClick = onPickStart
+)
+
+@Composable
+internal fun PendingDeck(
+    deckHeight: Dp,
+    trackA: MediaItem,
+    trackB: MediaItem,
+    covers: PlaylistCoverStore
+) {
+    SaltCard {
+        Spacer(Modifier.height(44.dp))
+        PickerSong(trackA, covers, Modifier.fillMaxWidth().height(playlistCoverSize))
+        Box(Modifier.fillMaxWidth().height(deckHeight * 2 + 24.dp), contentAlignment = Alignment.Center) {
+            Label("正在加载波形…", small = true)
+        }
+        PickerSong(trackB, covers, Modifier.fillMaxWidth().height(playlistCoverSize))
+        Spacer(Modifier.height(28.dp))
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DeckStage(
+    refresh: DeckRefresh,
+    frame: WaveFrame,
     trackA: MediaItem,
+    onPickStart: () -> Unit,
     trackB: MediaItem,
     covers: PlaylistCoverStore,
     waveA: TrackWaves,
@@ -134,22 +162,33 @@ internal fun DeckStage(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                Modifier.weight(1f),
+                Modifier.weight(1f).then(
+                    if (idx == 0) {
+                        Modifier.clip(skin.smallShape).pickStart(onPickStart)
+                    } else Modifier
+                ),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 PlaylistCover(track.id, covers, playlistCoverSize)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    BasicText(
-                        track.title,
-                        style = skin.sub.copy(color = skin.text, fontWeight = FontWeight.Medium),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DeckBadge(outgoing = idx == 0, palette = palette)
+                        BasicText(
+                            track.title,
+                            modifier = Modifier.weight(1f, fill = false),
+                            style = skin.type.sectionTitle.copy(color = skin.text),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (track.artist.isNotBlank()) {
                         BasicText(
                             track.artist,
-                            style = skin.sub.copy(color = skin.muted, fontSize = 11.sp),
+                            style = skin.type.secondary.copy(color = skin.muted),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -157,7 +196,7 @@ internal fun DeckStage(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                BasicText("${TrackAnalysisMetadata.formatBpm(bpm)} BPM", style = skin.sub.copy(color = skin.text, fontWeight = FontWeight.Medium))
+                TrackBpmLabel("${TrackAnalysisMetadata.formatBpm(bpm)}BPM", forTransition = true)
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(5.dp))
@@ -166,7 +205,7 @@ internal fun DeckStage(
                 ) {
                     BasicText(
                         tw.keyLabel ?: "调性未知",
-                        style = skin.sub.copy(color = if (tw.keyLabel == null) skin.muted else skin.text, fontSize = 11.sp),
+                        style = skin.type.secondary.copy(color = if (tw.keyLabel == null) skin.muted else skin.text),
                         maxLines = 1
                     )
                 }
@@ -177,7 +216,7 @@ internal fun DeckStage(
                         .border(0.5.dp, skin.line, RoundedCornerShape(5.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
-                    BasicText("${"%.1f".format(tw.lufs)} LUFS", style = skin.sub.copy(color = skin.muted, fontSize = 11.sp))
+                    BasicText("${"%.1f".format(tw.lufs)}LUFS", style = skin.type.secondary.copy(color = skin.muted), maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -188,17 +227,16 @@ internal fun DeckStage(
         val cue = if (idx == 0) plan.cueA else plan.cueB
         val span = plan.duration / 0.76
         val left = cue - 0.12 * span
-        val low = remember(tw.peaks, tw.low) {
-            WaveformEnvelope(IntArray(tw.peaks.size) { i -> max(tw.peaks[i], tw.low.getOrElse(i) { 0 }) })
-        }
+        val low = remember(tw.low) { WaveformEnvelope(tw.low) }
         val mid = remember(tw.mid) { WaveformEnvelope(tw.mid) }
         val high = remember(tw.high) { WaveformEnvelope(tw.high) }
 
         val duration = plan.duration
         val tempo = plan.beatTempo
         val deckBpm = if (idx == 0) plan.bpmA else plan.bpmB
-        val raster = remember { WaveformRaster() }
-        val waveform = remember(left, span, tw.duration, low, mid, high, deckBpm, duration, tempo, palette) {
+        // Keep the outgoing layer's bitmap unchanged while its replacement is drawn.
+        val raster = remember(frame) { WaveformRaster() }
+        val waveform = remember(raster, left, span, tw.duration, low, mid, high, deckBpm, duration, tempo, palette) {
             val clock = DeckClock(plan, outgoing = idx == 0)
             Modifier.cacheWaveform(raster) {
                 val w = size.width
@@ -306,7 +344,7 @@ internal fun DeckStage(
                                         val anchor = curPlan.beatTempo?.beatPhase(4 * k) ?: (k.toDouble() / curPlan.bars)
                                         if (anchor in range && abs(rawSwap - anchor) * mixWidth <= 6.dp.toPx()) {
                                             rawSwap = anchor
-                                            snapMsg = if (anchor == 0.5) "已吸附中点 50%" else "已吸附第 $k 小节"
+                                            snapMsg = if (anchor == 0.5) "已吸附中点50%" else "已吸附第${k}小节"
                                             break
                                         }
                                     }
@@ -344,22 +382,22 @@ internal fun DeckStage(
     fun DeckClockLabels(idx: Int) {
         val cue = if (idx == 0) plan.cueA else plan.cueB
         val startTimeLabel = fmtEdgeTime(cue)
-        val endTimeLabel = fmtEdgeTime(cue + (plan.beatTempo?.sourceSeconds(idx == 0) ?: plan.duration))
+        val endTimeLabel = audibleWindow?.let {
+            fmtEdgeTime(it.sourceEndMs(outgoing = idx == 0) / 1000.0)
+        } ?: "—"
         val cornerAlignmentStart = if (idx == 0) Alignment.TopStart else Alignment.BottomStart
         val cornerAlignmentEnd = if (idx == 0) Alignment.TopEnd else Alignment.BottomEnd
         val cornerVerticalPad = if (idx == 0) PaddingValues(top = 4.dp) else PaddingValues(bottom = 4.dp)
-        val edgeTagStyle = skin.sub.copy(
-            color = if (skin.isDark) Color(0xFFE5E7EB) else Color(0xFF1F2937),
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            fontFeatureSettings = "tnum"
+        val edgeTagStyle = skin.type.number.copy(
+            color = if (skin.isDark) Color(0xFFE5E7EB) else Color(0xFF1F2937)
         )
 
-        Box(Modifier.fillMaxWidth().height(deckHeight)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().height(deckHeight)) {
+            val margin = maxWidth * 0.12f
             Box(
                 Modifier
                     .align(cornerAlignmentStart)
-                    .fillMaxWidth(0.12f)
+                    .widthIn(min = margin)
                     .padding(cornerVerticalPad)
                     .padding(end = 6.dp),
                 contentAlignment = Alignment.CenterEnd
@@ -369,7 +407,7 @@ internal fun DeckStage(
             Box(
                 Modifier
                     .align(cornerAlignmentEnd)
-                    .fillMaxWidth(0.12f)
+                    .widthIn(min = margin)
                     .padding(cornerVerticalPad)
                     .padding(start = 6.dp),
                 contentAlignment = Alignment.CenterStart
@@ -386,6 +424,8 @@ internal fun DeckStage(
             waveB,
             plan,
             palette,
+            refresh.overview,
+            frame,
             onJumpCue = { idx, rawSec, doSnap ->
                 val bounds = curPlan.cueBounds(idx, lengthA, lengthB)
                 val minC = bounds.start
@@ -421,19 +461,25 @@ internal fun DeckStage(
                 .fillMaxWidth()
                 .clip(wellShape)
                 .border(1.dp, palette.wellBorder, wellShape)
+                .drawWithContent {
+                    drawContent()
+                    if (AutoMixNav.active) AutoMixNav.timing?.waveformDrawn()
+                }
         ) {
             Box(Modifier.fillMaxWidth().then(if (glassReady) Modifier.glassSource(stageGlass) else Modifier)) {
-                Column(Modifier.fillMaxWidth()) {
-                    DeckCanvas(0, waveA)
-                    BeatGridSeam(waveA, waveB, plan, palette)
-                    DeckCanvas(1, waveB)
+                Box(Modifier.fillMaxWidth().then(refresh.detail.display(frame))) {
+                    Column(Modifier.fillMaxWidth()) {
+                        DeckCanvas(0, waveA)
+                        BeatGridSeam(waveA, waveB, plan, palette, frame)
+                        DeckCanvas(1, waveB)
+                    }
+                    Column(Modifier.matchParentSize()) {
+                        DeckClockLabels(0)
+                        Spacer(Modifier.height(24.dp))
+                        DeckClockLabels(1)
+                    }
                 }
                 DeckPlayhead(Modifier.matchParentSize(), playheadSec, previewMixStart, plan.duration, palette.playhead)
-                Column(Modifier.matchParentSize()) {
-                    DeckClockLabels(0)
-                    Spacer(Modifier.height(24.dp))
-                    DeckClockLabels(1)
-                }
             }
 
             // Center Floating Audition Pill (Play triangle / Stop square) with SaltUI Glass.
@@ -444,70 +490,83 @@ internal fun DeckStage(
                 else -> Color(0x73F3F4F6)
             }
             var auditionHovered by remember { mutableStateOf(false) }
-            BasicButton(
-                onClick = onToggleAudition,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .width(42.dp)
-                    .height(30.dp)
-                    .then(if (glassReady) Modifier.glass(stageGlass, shape = btnShape) else Modifier)
-                    .onPointerEvent(PointerEventType.Enter) { auditionHovered = true }
-                    .onPointerEvent(PointerEventType.Exit) { auditionHovered = false }
-                    .semantics { contentDescription = if (isPlaying || rendering) "停止试听" else "试听过渡" },
-                enabled = canAudition,
-                size = ControlSize.Small,
-                shape = btnShape,
-                colors = ButtonColors(
-                    containerColor = if (skin.isDark) {
-                        when {
-                            glassReady && auditionHovered && canAudition -> Color(0x884A4E58)
-                            glassReady -> Color(0x662B2E36)
-                            auditionHovered && canAudition -> Color(0xEB3F434D)
-                            else -> Color(0xE02A2D35)
-                        }
-                    } else {
-                        when {
-                            glassReady && auditionHovered && canAudition ->
-                                if (skin.pageBackground.alpha < 1f) skin.hover else skin.hover.copy(alpha = 0.55f)
-                            glassReady -> Color.White.copy(alpha = 0.52f)
-                            auditionHovered && canAudition -> skin.hover.compositeOver(skin.popupBackground())
-                            else -> skin.popupBackground().copy(alpha = 0.94f)
-                        }
-                    },
-                    contentColor = stageControlIcon,
-                    disabledContainerColor = if (skin.isDark) {
-                        if (glassReady) Color(0x402B2E36) else Color(0xBF2A2D35)
-                    } else {
-                        if (glassReady) Color.White.copy(alpha = 0.35f) else skin.popupBackground()
-                    },
-                    disabledContentColor = if (skin.isDark) Color(0x73F3F4F6) else skin.muted
-                ),
-                border = if (skin.isDark) {
-                    BorderStroke(0.8.dp, SolidColor(Color.White.copy(alpha = 0.18f)))
-                } else {
-                    BorderStroke(if (glassReady) 0.5.dp else 1.dp, SolidColor(skin.line.copy(alpha = if (glassReady) 0.75f else 1f)))
-                },
-                contentPadding = PaddingValues(0.dp),
-                indication = null
+            val auditionHint = when {
+                isPlaying || rendering -> "停止试听"
+                !canAudition -> "当前过渡无法试听"
+                else -> "试听过渡"
+            }
+            TooltipArea(
+                modifier = Modifier.align(Alignment.Center),
+                tooltip = {
+                    BasicText(auditionHint, Modifier.background(skin.popupBackground(), skin.smallShape)
+                        .border(1.dp, skin.line, skin.smallShape).padding(8.dp),
+                        style = skin.type.secondary.copy(color = skin.text))
+                }
             ) {
-                Canvas(Modifier.size(12.dp)) {
-                    val w = size.width
-                    val h = size.height
-                    if (isPlaying || rendering) {
-                        drawRoundRect(
-                            color = if (skin.isDark) stageControlIcon else skin.accent,
-                            topLeft = Offset(w * 0.18f, h * 0.18f),
-                            size = Size(w * 0.64f, h * 0.64f),
-                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                        )
+                BasicButton(
+                    onClick = onToggleAudition,
+                    modifier = Modifier
+                        .width(42.dp)
+                        .height(30.dp)
+                        .then(if (glassReady) Modifier.glass(stageGlass, shape = btnShape) else Modifier)
+                        .onPointerEvent(PointerEventType.Enter) { auditionHovered = true }
+                        .onPointerEvent(PointerEventType.Exit) { auditionHovered = false }
+                        .semantics { contentDescription = auditionHint },
+                    enabled = canAudition,
+                    size = ControlSize.Small,
+                    shape = btnShape,
+                    colors = ButtonColors(
+                        containerColor = if (skin.isDark) {
+                            when {
+                                glassReady && auditionHovered && canAudition -> Color(0x884A4E58)
+                                glassReady -> Color(0x662B2E36)
+                                auditionHovered && canAudition -> Color(0xEB3F434D)
+                                else -> Color(0xE02A2D35)
+                            }
+                        } else {
+                            when {
+                                glassReady && auditionHovered && canAudition ->
+                                    if (skin.pageBackground.alpha < 1f) skin.hover else skin.hover.copy(alpha = 0.55f)
+                                glassReady -> Color.White.copy(alpha = 0.52f)
+                                auditionHovered && canAudition -> skin.hover.compositeOver(skin.popupBackground())
+                                else -> skin.popupBackground().copy(alpha = 0.94f)
+                            }
+                        },
+                        contentColor = stageControlIcon,
+                        disabledContainerColor = if (skin.isDark) {
+                            if (glassReady) Color(0x402B2E36) else Color(0xBF2A2D35)
+                        } else {
+                            if (glassReady) Color.White.copy(alpha = 0.35f) else skin.popupBackground()
+                        },
+                        disabledContentColor = if (skin.isDark) Color(0x73F3F4F6) else skin.muted
+                    ),
+                    border = if (skin.isDark) {
+                        BorderStroke(0.8.dp, SolidColor(Color.White.copy(alpha = 0.18f)))
                     } else {
-                        val tri = Path().apply {
-                            moveTo(w * 0.22f, h * 0.12f)
-                            lineTo(w * 0.88f, h * 0.50f)
-                            lineTo(w * 0.22f, h * 0.88f)
-                            close()
+                        BorderStroke(if (glassReady) 0.5.dp else 1.dp, SolidColor(skin.line.copy(alpha = if (glassReady) 0.75f else 1f)))
+                    },
+                    contentPadding = PaddingValues(0.dp),
+                    indication = null
+                ) {
+                    Canvas(Modifier.size(12.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        if (isPlaying || rendering) {
+                            drawRoundRect(
+                                color = if (skin.isDark) stageControlIcon else skin.accent,
+                                topLeft = Offset(w * 0.18f, h * 0.18f),
+                                size = Size(w * 0.64f, h * 0.64f),
+                                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                            )
+                        } else {
+                            val tri = Path().apply {
+                                moveTo(w * 0.22f, h * 0.12f)
+                                lineTo(w * 0.88f, h * 0.50f)
+                                lineTo(w * 0.22f, h * 0.88f)
+                                close()
+                            }
+                            drawPath(tri, color = stageControlIcon)
                         }
-                        drawPath(tri, color = stageControlIcon)
                     }
                 }
             }
@@ -536,7 +595,7 @@ internal fun DeckStage(
                     onCommitColor = onCommitWaveColor
                 )
                 activeSnapMsg?.let { msg ->
-                    BasicText(msg, style = skin.sub.copy(color = skin.accent, fontWeight = FontWeight.Medium))
+                    BasicText(msg, style = skin.type.trackTitle.copy(color = skin.accent))
                 }
                 editFeedback?.let { Label(it, small = true) }
             }

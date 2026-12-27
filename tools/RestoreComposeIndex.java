@@ -20,6 +20,8 @@ public final class RestoreComposeIndex {
             "androidx/compose/foundation/shape/RoundedCornerShapeKt.class",
             "androidx/compose/foundation/text/BasicTextKt.class",
             "androidx/compose/foundation/text/BasicTextFieldKt.class",
+            "androidx/compose/foundation/text/BasicSecureTextFieldKt.class",
+            "androidx/compose/foundation/text/input/TextFieldStateKt.class",
             "androidx/compose/foundation/layout/FlowLayoutKt.class",
             "androidx/compose/foundation/ClickableKt.class",
             "androidx/compose/foundation/ContextMenuProvider_desktopKt.class",
@@ -32,6 +34,8 @@ public final class RestoreComposeIndex {
             "androidx/compose/foundation/ScrollKt.class",
             "androidx/compose/material/IconKt.class",
             "androidx/compose/material/icons/outlined/MyLocationKt.class",
+            "androidx/compose/material/icons/filled/CloseKt.class",
+            "androidx/compose/material/icons/filled/SearchKt.class",
             "androidx/compose/ui/draw/DrawModifierKt.class",
             "androidx/compose/ui/graphics/CanvasKt.class",
             "androidx/compose/ui/graphics/ImageBitmapKt.class",
@@ -40,9 +44,12 @@ public final class RestoreComposeIndex {
             "androidx/compose/ui/text/font/FontFamilyKt.class",
             "androidx/compose/ui/text/platform/PlatformFont_skikoKt.class",
             "androidx/compose/ui/graphics/GraphicsLayerModifierKt.class",
+            "androidx/compose/ui/graphics/GraphicsLayerScopeKt.class",
+            "androidx/compose/ui/graphics/layer/GraphicsLayerKt.class",
             "androidx/compose/ui/ZIndexModifierKt.class",
             "androidx/compose/animation/core/AnimatableKt.class",
             "androidx/compose/animation/core/AnimateAsStateKt.class",
+            "androidx/compose/animation/core/VectorConvertersKt.class",
             "androidx/compose/animation/core/AnimationSpecKt.class"
         );
         try (var host = new JarFile(args[0])) {

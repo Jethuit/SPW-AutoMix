@@ -31,6 +31,8 @@ internal fun StackedTimelineMinimap(
     waveB: TrackWaves,
     plan: Plan,
     palette: StagePalette,
+    overview: WaveLayers,
+    frame: WaveFrame,
     onJumpCue: (idx: Int, rawSec: Double, snap: Boolean) -> Unit,
     onDragStart: () -> Unit = {},
     onDragEnd: () -> Unit
@@ -39,14 +41,10 @@ internal fun StackedTimelineMinimap(
     val mover by rememberUpdatedState(onJumpCue)
     val startDrag by rememberUpdatedState(onDragStart)
     val endDrag by rememberUpdatedState(onDragEnd)
-    val lowA = remember(waveA.peaks, waveA.low) {
-        WaveformEnvelope(IntArray(waveA.peaks.size) { i -> max(waveA.peaks[i], waveA.low.getOrElse(i) { 0 }) }, useRms = true)
-    }
+    val lowA = remember(waveA.low) { WaveformEnvelope(waveA.low, useRms = true) }
     val midA = remember(waveA.mid) { WaveformEnvelope(waveA.mid, useRms = true) }
     val highA = remember(waveA.high) { WaveformEnvelope(waveA.high, useRms = true) }
-    val lowB = remember(waveB.peaks, waveB.low) {
-        WaveformEnvelope(IntArray(waveB.peaks.size) { i -> max(waveB.peaks[i], waveB.low.getOrElse(i) { 0 }) }, useRms = true)
-    }
+    val lowB = remember(waveB.low) { WaveformEnvelope(waveB.low, useRms = true) }
     val midB = remember(waveB.mid) { WaveformEnvelope(waveB.mid, useRms = true) }
     val highB = remember(waveB.high) { WaveformEnvelope(waveB.high, useRms = true) }
 
@@ -57,8 +55,8 @@ internal fun StackedTimelineMinimap(
     val bStart = plan.cueA - plan.cueB
 
     val duration = plan.duration
-    val raster = remember { WaveformRaster() }
-    val waveform = remember(lowA, midA, highA, lowB, midB, highB, tMin, totalSpan, bStart, duration, plan.beatTempo, palette) {
+    val raster = remember(frame) { WaveformRaster() }
+    val waveform = remember(raster, lowA, midA, highA, lowB, midB, highB, tMin, totalSpan, bStart, duration, plan.beatTempo, palette) {
         val clockA = DeckClock(plan, outgoing = true)
         val clockB = DeckClock(plan, outgoing = false)
         Modifier.cacheWaveform(raster) {
@@ -110,8 +108,9 @@ internal fun StackedTimelineMinimap(
             .fillMaxWidth()
             .height(44.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(palette.overviewBg)
             .border(0.8.dp, palette.wellBorder, RoundedCornerShape(8.dp))
+            .then(overview.display(frame))
+            .background(palette.overviewBg)
             .then(waveform)
             .pointerInput(waveA, waveB) {
                 detectTapGestures { pos ->
@@ -155,15 +154,16 @@ internal fun BeatGridSeam(
     waveA: TrackWaves,
     waveB: TrackWaves,
     plan: Plan,
-    palette: StagePalette
+    palette: StagePalette,
+    frame: WaveFrame
 ) {
     val cueA = plan.cueA
     val cueB = plan.cueB
     val duration = plan.duration
     val bars = plan.bars
-    val raster = remember { WaveformRaster() }
+    val raster = remember(frame) { WaveformRaster() }
     val tempo = plan.beatTempo
-    val ticks = remember(waveA.beats, waveA.downbeats, waveB.beats, waveB.downbeats, cueA, cueB, duration, bars, tempo, palette) {
+    val ticks = remember(raster, waveA.beats, waveA.downbeats, waveB.beats, waveB.downbeats, cueA, cueB, duration, bars, tempo, palette) {
         Modifier.cacheWaveform(raster) {
             val w = size.width
             val h = size.height

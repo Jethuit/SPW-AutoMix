@@ -103,6 +103,14 @@ internal class DspTrackCache(
         return readCached(key, needMix = false)?.profile ?: legacyProfile(key)
     }
 
+    // A missing preview must never enqueue decoding or beat detection.
+    fun cachedAnalysis(path: String, mode: AnalysisAlgorithm, coverage: BeatCoverage, needMix: Boolean): DspTrackAnalysis? {
+        val full = CacheKey(sourceOrNull(path) ?: return null, mode)
+        return readCached(full, needMix) ?: if (mode == AnalysisAlgorithm.Ai) {
+            readCached(full.copy(coverage = coverage), needMix)
+        } else null
+    }
+
     fun mix(
         path: String, priority: AnalysisPriority = AnalysisPriority.Editor, coverage: BeatCoverage = BeatCoverage.Full,
         mode: AnalysisAlgorithm = analysisMode()

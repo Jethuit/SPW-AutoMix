@@ -29,10 +29,12 @@ internal fun planName(p: Plan): String = when {
     else -> Plan.presets.firstOrNull { it.matches(p) }?.label ?: Plan.volumes[p.volume] ?: "自定义"
 }
 
-internal fun planSummary(p: Plan): String =
-    if (p.hasOverlap) "${planName(p)} · ${p.bars} 小节" else planName(p)
+internal fun planSummary(p: Plan, name: String = planName(p)): String {
+    if (!p.hasOverlap) return name
+    val speed = if (p.beatTempo != null) "\u2002变速" else ""
+    return "$name\u2002${p.bars}小节$speed"
+}
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PairWorkspace(
     plugin: MainPlugin,
@@ -42,17 +44,22 @@ internal fun PairWorkspace(
     savedPlan: Plan?,
     algorithm: MixAlgorithm,
     analysisAlgorithm: AnalysisAlgorithm,
+    waitingForSong: Boolean,
     writingPlans: MutableMap<String, PlanWrite>,
     titleBarInset: Dp,
     onPinPair: () -> Unit,
+    replaceSongAction: @Composable (Boolean) -> Unit,
+    onPickStart: () -> Unit,
     onTrackAnalyzed: (String, TrackAnalysisMetadata) -> Unit,
-    playlistPanel: @Composable (() -> Unit) -> Unit
+    playlistPanel: @Composable () -> Unit
 ) {
+    val refresh = rememberDeckRefresh()
     val scope = rememberCoroutineScope()
     val skin = LocalSkin.current
     val scroll = rememberScrollState()
     val host by plugin.hosts.collectAsState()
     val replayGain = host?.replayGain
+    var gainsReady by remember(replayGain, a.id, b.id) { mutableStateOf(replayGain == null) }
     var auditionLoudness by remember(replayGain, a.id, b.id) { mutableStateOf(AuditionLoudness()) }
     val liveHighPass = host?.liveHighPass?.collectAsState()?.value == true
     val liveThreeBand = host?.liveThreeBand?.collectAsState()?.value == true
@@ -63,16 +70,16 @@ internal fun PairWorkspace(
 
     val planKey = pairKey(a.id, b.id)
     val history = remember(plugin.uiCache, planKey) {
-        plugin.uiCache.editHistories[planKey] ?: TransitionEditHistory()
+        plugin.uiCache.editHistories.getOrPut(planKey) { TransitionEditHistory() }
     }
     val cache = plugin.uiCache
     val snapshotKey = PairSnapshotKey(planKey, a.path, b.path, algorithm, analysisAlgorithm, cache.analysisRevision)
     val cachedPair = remember(plugin.uiCache, snapshotKey) { cache.pairCache[snapshotKey] }
-    var analyzing by remember(snapshotKey) { mutableStateOf(cachedPair == null) }
+    var analyzing by remember(snapshotKey) { mutableStateOf(cachedPair?.autoPlan == null) }
     var rendering by remember { mutableStateOf(false) }
     var waveA by remember(snapshotKey) { mutableStateOf(cachedPair?.waveA) }
     var waveB by remember(snapshotKey) { mutableStateOf(cachedPair?.waveB) }
-    var autoPlan by remember(snapshotKey) { mutableStateOf(cachedPair?.autoPlan) }
+    var recommended by remember(snapshotKey) { mutableStateOf(cachedPair?.autoPlan) }
     var reasons by remember(snapshotKey) { mutableStateOf(cachedPair?.reasons.orEmpty()) }
     var openParam by remember { mutableStateOf<TransitionParameter?>(null) }
     var hoveredPlan by remember { mutableStateOf<Plan?>(null) }
@@ -83,7 +90,6 @@ internal fun PairWorkspace(
     val writingPlan = planKey in writingPlans
     val pendingPosition = remember { AtomicReference<Double?>(null) }
     val draft = plugin.drafts[planKey]
-    val p = draft ?: savedPlan ?: autoPlan
     fun effectiveLengthMs(item: MediaItem, wave: TrackWaves?): Long {
         val decodedMs = wave?.duration?.takeIf { it > 0.0 }?.let { (it * 1000.0).roundToLong() }
         return when {
@@ -95,6 +101,38 @@ internal fun PairWorkspace(
     }
     val lengthA = effectiveLengthMs(a, waveA)
     val lengthB = effectiveLengthMs(b, waveB)
+    val previewGains = auditionLoudness.gains
+    val automatic by plugin.automatic.collectAsState()
+    val preferences by plugin.automaticPreferences.collectAsState()
+    val ai = remember(snapshotKey, automatic, previewGains) { EditorAutomaticTransition() }
+    val generated = ai.result
+    val wantsAutomatic = automatic != null && algorithm == MixAlgorithm.Spotify &&
+        draft == null && savedPlan == null && !writingPlan && !ai.skipped
+    val readyForPresets = gainsReady && !pageEntering && !pageClosing
+    val canAnalyze = wantsAutomatic && readyForPresets && !waitingForSong &&
+        !analyzing && waveA != null && waveB != null
+    val restoreOnly = readyForPresets && !wantsAutomatic
+    LaunchedEffect(ai, canAnalyze, restoreOnly, generated) {
+        if (restoreOnly) {
+            ai.restoreCards(plugin.worker, snapshotKey, previewGains, preferences.sections)
+            return@LaunchedEffect
+        }
+        val settings = automatic ?: return@LaunchedEffect
+        if (!canAnalyze || (generated != null && ai.plan == generated.candidates.first().plan)) return@LaunchedEffect
+        ai.load(plugin.worker, snapshotKey, settings, previewGains, isCurrent = {
+            plugin.running && plugin.automatic.value == settings && plugin.algorithm.value == algorithm &&
+                plugin.analysisAlgorithm.value == analysisAlgorithm && planKey !in plugin.drafts &&
+                (planKey !in plugin.activePlans.value || plugin.savedTracks(planKey)?.matchesPaths(a.path, b.path) != true)
+        }) {
+            // Keep the waveform aligned with the audio until a preview or drag finishes.
+            snapshotFlow { task == null && !rendering && !isPlaying && !history.editingGesture }.first { it }
+        }
+    }
+    val aiPlan = ai.plan?.takeIf { automatic != null && it.window(lengthA, lengthB) != null }
+    val autoPlan = aiPlan ?: recommended
+    val latestAutoPlan by rememberUpdatedState(autoPlan)
+    val p = draft ?: savedPlan ?: autoPlan
+    val showingAi = aiPlan != null && draft == null && savedPlan == null
     val window = p?.window(lengthA, lengthB)
     val dirty = draft != null && draft != savedPlan
     var editError by remember(planKey) { mutableStateOf<String?>(null) }
@@ -109,7 +147,7 @@ internal fun PairWorkspace(
     }
 
     fun currentEdit(): TransitionEdit {
-        val plan = plugin.drafts[planKey] ?: currentSavedPlan() ?: autoPlan
+        val plan = plugin.drafts[planKey] ?: currentSavedPlan() ?: latestAutoPlan
         return TransitionEdit(plan, history.selection)
     }
 
@@ -137,33 +175,17 @@ internal fun PairWorkspace(
         isPlaying = false
         playheadSec = null
         hoveredPlan = null
-        analyzing = cachedPair == null
+        analyzing = cachedPair?.autoPlan == null
         editError = null
         try {
             val data = plugin.worker.analyzePair(a.path, b.path, algorithm)
-            fun DspTrack.displayWave(outgoing: Boolean): TrackWaves {
-                val key = if (outgoing) profile.outroKey else profile.introKey
-                return TrackWaves(
-                    peaks = waveform.peaks,
-                    low = waveform.low,
-                    mid = waveform.mid,
-                    high = waveform.high,
-                    beats = profile.beats,
-                    downbeats = profile.downbeats,
-                    duration = profile.duration,
-                    lufs = profile.lufs,
-                    keyLabel = key?.let { "${it.name} · ${it.camelot}" } ?: TrackAnalysisMetadata(profile).keyLabel
-                )
-            }
-            val nextWaveA = data.a.displayWave(outgoing = true)
-            val nextWaveB = data.b.displayWave(outgoing = false)
-            val snapshot = PairAnalysisSnapshot(nextWaveA, nextWaveB, data.recommendation.plan, data.recommendation.reasons)
+            val snapshot = data.editorSnapshot(cachedPair)
             if (!canCommitState) snapshotFlow { canCommitState }.first { it }
             if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
             cache.pairCache[snapshotKey] = snapshot
-            waveA = nextWaveA
-            waveB = nextWaveB
-            autoPlan = snapshot.autoPlan
+            waveA = snapshot.waveA
+            waveB = snapshot.waveB
+            recommended = snapshot.autoPlan
             onTrackAnalyzed(a.path, TrackAnalysisMetadata(data.a.profile))
             onTrackAnalyzed(b.path, TrackAnalysisMetadata(data.b.profile))
             reasons = snapshot.reasons
@@ -173,22 +195,21 @@ internal fun PairWorkspace(
                 if (completeA === data.a && completeB === data.b) return@LaunchedEffect
                 if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
                 val completed = plugin.worker.analyzePair(a.path, b.path, algorithm)
-                val updated = completed.recommendation
+                val updated = completed.editorSnapshot(snapshot)
                 if (!canCommitState) snapshotFlow { canCommitState }.first { it }
                 if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
-                val completedWaveA = completed.a.displayWave(outgoing = true)
-                val completedWaveB = completed.b.displayWave(outgoing = false)
-                waveA = completedWaveA
-                waveB = completedWaveB
+                waveA = updated.waveA
+                waveB = updated.waveB
                 onTrackAnalyzed(a.path, TrackAnalysisMetadata(completed.a.profile))
                 onTrackAnalyzed(b.path, TrackAnalysisMetadata(completed.b.profile))
                 // Update the automatic baseline only. A manual draft or saved transition still takes priority.
-                autoPlan = updated.plan
+                recommended = updated.autoPlan
                 reasons = updated.reasons
-                cache.pairCache[snapshotKey] = PairAnalysisSnapshot(completedWaveA, completedWaveB, updated.plan, updated.reasons)
+                cache.pairCache[snapshotKey] = updated
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            AutoMixLog.failure("编辑器双轨分析 algorithm=$algorithm mode=$analysisAlgorithm", e)
             editError = e.cause?.message ?: e.message ?: "分析失败"
         } finally {
             analyzing = false
@@ -204,6 +225,15 @@ internal fun PairWorkspace(
         rendering = false
     }
 
+    var hadSavedPlan by remember(planKey) { mutableStateOf(savedPlan != null) }
+    LaunchedEffect(savedPlan) {
+        if (hadSavedPlan && savedPlan == null) {
+            stopAudition()
+            editError = null
+        }
+        hadSavedPlan = savedPlan != null
+    }
+
     LaunchedEffect(replayGain, a.id, b.id) {
         val balance = replayGain ?: return@LaunchedEffect
         var previous: Long? = null
@@ -212,6 +242,7 @@ internal fun PairWorkspace(
             previous = revision
             val next = balance.read(a.id, b.id)
             auditionLoudness = next
+            gainsReady = true
         }
     }
 
@@ -267,8 +298,9 @@ internal fun PairWorkspace(
     }
 
     fun startAudition(position: Double? = null) {
+        if (analyzing || !canCommitState || writingPlan) return
         val plan = p ?: return
-        val mix = window ?: return
+        val mix = plan.window(lengthA, lengthB) ?: return
         pendingPosition.set(position)
         if ((position != null && plugin.worker.seekSeconds(position)) || rendering) {
             return
@@ -282,8 +314,9 @@ internal fun PairWorkspace(
                 isPlaying = plugin.worker.isPlaying()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                AutoMixLog.failure("过渡试听 algorithm=$algorithm", e)
                 val reason = e.cause?.message ?: e.message ?: e.javaClass.simpleName
-                WorkshopApi.ui.toast("试听失败 · $reason", WorkshopApi.Ui.ToastType.Error)
+                WorkshopApi.ui.toast("试听失败\u2002$reason", WorkshopApi.Ui.ToastType.Error)
             } finally {
                 if (task === coroutineContext[Job]) {
                     rendering = false
@@ -312,16 +345,22 @@ internal fun PairWorkspace(
     }
 
     val canSave = p != null && (p.useHost || p.noMix || window != null)
+    var confirmReplace by remember(p, savedPlan) { mutableStateOf(false) }
     val saveAction: @Composable () -> Unit = {
         if (p != null) {
             val saveLabel = when {
                 writingPlan -> "写入中…"
                 savedPlan == p -> "已保存"
-                savedPlan != null -> "保存修改"
+                confirmReplace -> "确认覆盖"
                 else -> "保存"
             }
-            Chip(saveLabel, primary = true, compact = true, enabled = !analyzing && !writingPlan && canSave && savedPlan != p) {
+            Chip(saveLabel, primary = dirty || confirmReplace, compact = true, enabled = !analyzing && !writingPlan && canSave && savedPlan != p) {
                 if (planKey in writingPlans) return@Chip
+                if (savedPlan != null && !confirmReplace) {
+                    confirmReplace = true
+                    return@Chip
+                }
+                confirmReplace = false
                 onPinPair()
                 writingPlans[planKey] = PlanWrite.Save
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -345,6 +384,7 @@ internal fun PairWorkspace(
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             MaterialSymbolButton(MaterialSymbol.Undo, enabled = ready && history.canUndo) { restoreEdit(redo = false) }
             MaterialSymbolButton(MaterialSymbol.Redo, enabled = ready && history.canRedo) { restoreEdit(redo = true) }
+            if (confirmReplace) Chip("取消", compact = true) { confirmReplace = false }
             saveAction()
         }
     }
@@ -366,77 +406,76 @@ internal fun PairWorkspace(
         }
     }
 
-    val draftLabel = "未保存修改".takeIf { dirty }
-    val editFeedback = editError ?: draftLabel
-    fun removeCurrentPair() {
-        val saved = savedPlan ?: return
-        if (planKey in writingPlans) return
-        onPinPair()
-        writingPlans[planKey] = PlanWrite.Delete
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                val beforeDelete = currentEdit()
-                withContext(Dispatchers.IO) { plugin.remove(planKey) }
-                val remainingDraft = plugin.drafts[planKey]?.takeUnless { it == saved }
-                if (remainingDraft != null && remainingDraft != autoPlan) {
-                    applyPlan(remainingDraft)
-                } else {
-                    val baseline = TransitionEdit(autoPlan, TransitionSelection())
-                    recordEdit(beforeDelete, baseline)
-                    applyPlan(baseline.plan)
-                }
-            } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                editError = failure.message ?: "删除失败"
-            } finally {
-                writingPlans.remove(planKey)
-            }
-        }
+    fun selectCandidate(plan: Plan) {
+        setOpenParameter(null)
+        adjust(plan, TransitionSelection(custom = plan != autoPlan))
     }
+
+    fun restoreSaved() {
+        val saved = currentSavedPlan() ?: return
+        setOpenParameter(null)
+        adjust(saved, TransitionSelection())
+    }
+
     Row(Modifier.fillMaxSize()) {
         BoxWithConstraints(
             Modifier.weight(1f).fillMaxHeight(),
             contentAlignment = Alignment.TopCenter
         ) {
-            val deckHeight = ((maxHeight - titleBarInset - playerBarInset - 405.dp) / 2).coerceIn(104.dp, 164.dp)
+            val deckHeight = ((maxHeight - titleBarInset - playerBarInset - 425.dp) / 2).coerceIn(104.dp, 164.dp)
             Column(
                 Modifier
                     .widthIn(max = 1100.dp)
                     .fillMaxWidth()
+                    .padding(start = 20.dp, end = 10.dp, top = titleBarInset + 8.dp, bottom = playerBarInset)
                     .verticalScroll(scroll)
-                    .padding(start = 20.dp, end = 10.dp, top = titleBarInset + 8.dp, bottom = 20.dp + playerBarInset),
+                    .padding(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val ready = p != null && !analyzing && !writingPlan && !pageEntering && !pageClosing
                 val wA = waveA
                 val wB = waveB
                 val waveformColorOverrides by plugin.waveformColors.collectAsState()
                 val customWaveColors = waveformColorOverrides.forTheme(skin.isDark)
+                val palette = remember(skin, customWaveColors) { stagePalette(skin, customWaveColors) }
+                val loading = analyzing && (p == null || wA == null || wB == null)
+                if (!loading && (p == null || wA == null || wB == null || !p.hasOverlap)) {
+                    SideEffect { refresh.clear() }
+                    PickerSong(a, covers, Modifier.fillMaxWidth().clickable(onClick = onPickStart).padding(6.dp))
+                }
                 if (p != null && wA != null && wB != null) {
-                    val palette = remember(skin, customWaveColors) { stagePalette(skin, customWaveColors) }
-
                     // 1. Hero Panoramic Stage (Centered-box draggable minimap -> Track A -> Waveforms -> Track B).
                     if (p.useHost) {
-                        WaveformPlaceholder("此曲对由 SPW 按播放器设置切换，可在 SPW 播放时试听。", editFeedback)
+                        WaveformPlaceholder("此曲对由 SPW 按播放器设置切换，可在 SPW 播放时试听。", editError)
                     } else if (p.noMix) {
-                        WaveformPlaceholder("无过渡效果。保存后，上一首播到曲尾，下一首从头开始。", editFeedback)
+                        WaveformPlaceholder("无过渡效果。保存后，上一首播到曲尾，下一首从头开始。", editError)
                     } else {
                         val shown = hoveredPlan ?: p
                         val shownWindow = shown.window(lengthA, lengthB)
-                        val showsAuditionTiming = shown.duration == p.duration && shown.cueA == p.cueA && shown.cueB == p.cueB
+                        val showsAuditionTiming = shown.duration == p.duration && shown.cueA == p.cueA &&
+                            shown.cueB == p.cueB && shown.beatTempo == p.beatTempo
+                        val frame = refresh.frame(autoPlan, p, draft == null && savedPlan == null)
                         DeckStage(
+                            refresh = refresh,
+                            frame = frame,
                             trackA = a,
+                            onPickStart = onPickStart,
                             trackB = b,
                             covers = covers,
                             waveA = wA,
                             waveB = wB,
                             deckHeight = deckHeight,
-                            editFeedback = editFeedback,
+                            editFeedback = editError ?: when {
+                                !canAnalyze || showingAi || ai.busy -> null
+                                ai.plan != null -> "AI 过渡超出歌曲时长，使用 G 算法"
+                                else -> ai.status
+                            },
                             plan = shown,
                             editPlan = p,
                             audibleWindow = shownWindow,
                             lengthA = lengthA,
                             lengthB = lengthB,
-                            canAudition = window != null,
+                            canAudition = isPlaying || rendering || (ready && window != null),
                             snapEnabled = p.snap,
                             emphasizedParameter = openParam?.takeIf { it.hasCurve },
                             playheadSec = { if (showsAuditionTiming) playheadSec else null },
@@ -474,13 +513,70 @@ internal fun PairWorkspace(
                         )
                         // Keep the menu anchor stable while hovering over length options.
                         if (window == null) {
-                            Label("无法生成转场，请移动切点或调整过渡长度。", small = true)
+                            Label("无法生成过渡，请移动切点或调整过渡长度。", small = true)
                         }
                     }
+                } else if (loading) {
+                    PendingDeck(deckHeight, a, b, covers)
+                } else {
+                    val hint = editError ?: "暂无可用的过渡方案"
+                    WaveformPlaceholder("下一首\u2002${b.title}\u2002$hint")
+                }
 
+                if (!pageClosing) {
+                    refresh.Panel {
+                        if (p == null || wA == null || wB == null) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.weight(1f)) {
+                                    Label("AI 过渡", small = true)
+                                }
+                                replaceSongAction(!analyzing && !pageEntering && !writingPlan && !waitingForSong)
+                            }
+                        } else key(snapshotKey, lengthA, lengthB) {
+                            FusionPanel(
+                                plugin.worker, snapshotKey, lengthA, lengthB, p, ready,
+                                ai, { options ->
+                                    ai.replacePresets(options)
+                                    plugin.presetsChanged(snapshotKey)
+                                }, previewGains,
+                                wantsAutomatic = wantsAutomatic,
+                                usingSavedPlan = savedPlan != null && p == savedPlan,
+                                cacheOnly = automatic?.cacheOnly == true,
+                                waitingForSong = waitingForSong,
+                                replaceSongAction = replaceSongAction,
+                                onPinPair = onPinPair,
+                                onRestoreSaved = if (dirty && savedPlan != null) ::restoreSaved else null,
+                                onSelect = { next -> if (next != p) selectCandidate(next) }
+                            )
+                        }
+                    }
+                }
+
+                if (p != null && wA != null && wB != null) {
+                    val session = generated
+                    val selectedOption = session?.candidates?.firstOrNull { it.plan == p }
+                    val displayedReasons = when {
+                        selectedOption != null -> {
+                            val pivot = (p.pivot * 100).toString().removeSuffix(".0")
+                            listOf("${p.fusionSpeedLabel}\u2002交接$pivot%")
+                        }
+                        showingAi -> listOf(planSummary(p, "Gemini 自动过渡"), p.fusionSpeedLabel)
+                        p == recommended -> reasons
+                        else -> listOf("当前为自定义或已保存的方案。")
+                    }
+
+                    val scoring = when {
+                        session == null || session.candidates.isEmpty() -> emptyList()
+                        session.clips == 0 -> listOf(session.sourceLabel)
+                        else -> {
+                            val detail = if (session.rendered > 0) "实际渲染比较${session.rendered}组" else "解码不完整，仅按初筛排序"
+                            listOf("双曲分析缓存命中${session.cacheHits}/${session.clips}组\u2002$detail")
+                        }
+                    }
                     TransitionControls(
                         p, autoPlan, isCustom, isAutoSelected, activePresetId,
-                        reasons + auditionLoudness.explanation(wA.lufs, wB.lufs), showReasons,
+                        displayedReasons + scoring + auditionLoudness.explanation(wA.lufs, wB.lufs), showReasons,
                         lengthA, lengthB, liveHighPass, liveThreeBand, liveReverb, palette,
                         currentOpenParameter = { openParam },
                         onOpenParameter = ::setOpenParameter,
@@ -488,12 +584,9 @@ internal fun PairWorkspace(
                         onToggleReasons = { showReasons = !showReasons },
                         onAdjust = ::adjust
                     )
-                } else {
-                    val hint = editError ?: if (analyzing) "正在分析双轨…" else "暂无可用的转场方案"
-                    WaveformPlaceholder("${a.title}  →  ${b.title} · $hint", draftLabel)
                 }
             }
         }
-        playlistPanel(::removeCurrentPair)
+        playlistPanel()
     }
 }

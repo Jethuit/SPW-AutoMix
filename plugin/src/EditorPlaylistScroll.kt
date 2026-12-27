@@ -31,14 +31,32 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
 import kotlinx.coroutines.*
 import kotlin.math.*
 
 internal val playlistCoverSize = 38.dp
-internal val playlistTrackHeight = 56.dp
-internal val playlistTransitionHeight = 28.dp
+
+internal data class PlaylistMetrics(val trackHeight: Dp, val transitionHeight: Dp, val indexWidth: Dp)
+
+// Layout and drag hit testing must use exactly the same row sizes.
+@Composable
+internal fun playlistMetrics(): PlaylistMetrics {
+    val type = LocalSkin.current.type
+    val density = LocalDensity.current
+    return remember(type, density) {
+        with(density) {
+            PlaylistMetrics(
+                trackHeight = maxOf(56.dp, type.trackTitle.lineHeight.toDp() + type.secondary.lineHeight.toDp() + 18.dp),
+                transitionHeight = maxOf(28.dp, type.secondary.lineHeight.toDp() + 8.dp),
+                indexWidth = maxOf(30.dp, type.badge.fontSize.toDp() * 2 + 8.dp)
+            )
+        }
+    }
+}
+
 private val playlistStartPadding = 10.dp
 private val playlistScrollbarInset = 8.dp
 private val playlistScrollbarWidth = 7.dp
@@ -106,6 +124,7 @@ internal fun PlaylistScrollArea(
 ) {
     val skin = LocalSkin.current
     val density = LocalDensity.current
+    val metrics = playlistMetrics()
     val playerBarHeight = with(density) { playerBarInset.roundToPx() }
     val layoutDirection = LocalLayoutDirection.current
     val currentReorder by rememberUpdatedState(reorder)
@@ -139,9 +158,9 @@ internal fun PlaylistScrollArea(
             }
         }
     }
-    Box(modifier.clipToBounds().pointerInput(state, reorder?.keys, reorder?.shuffled, layoutDirection, playerBarHeight) {
-        val stride = (playlistTrackHeight.roundToPx() + playlistTransitionHeight.roundToPx()).toFloat()
-        val rowHeight = playlistTrackHeight.roundToPx().toFloat()
+    Box(modifier.clipToBounds().pointerInput(state, reorder?.keys, reorder?.shuffled, layoutDirection, playerBarHeight, metrics) {
+        val stride = (metrics.trackHeight.roundToPx() + metrics.transitionHeight.roundToPx()).toFloat()
+        val rowHeight = metrics.trackHeight.roundToPx().toFloat()
         val rowEndInset = playlistEndPadding.roundToPx().toFloat()
         val handleRange = rowEndInset..(rowEndInset + playlistRowPadding.roundToPx() + playlistHandleWidth.roundToPx())
         val handleHalfHeight = playlistHandleHeight.roundToPx() / 2f
@@ -234,9 +253,9 @@ internal fun PlaylistScrollArea(
             Row(
                 Modifier.fillMaxWidth().offset {
                     val height = playlistDragViewportHeight(state.layoutInfo.viewportSize.height, playerBarHeight)
-                    val bottom = (height - playlistTrackHeight.roundToPx()).coerceAtLeast(0)
+                    val bottom = (height - metrics.trackHeight.roundToPx()).coerceAtLeast(0)
                     IntOffset(0, (position.y - position.origin.grab).roundToInt().coerceIn(0, bottom))
-                }.padding(start = playlistStartPadding, end = playlistEndPadding).height(playlistTrackHeight)
+                }.padding(start = playlistStartPadding, end = playlistEndPadding).height(metrics.trackHeight)
                     .graphicsLayer {
                         shadowElevation = 8.dp.toPx()
                         this.shape = shape

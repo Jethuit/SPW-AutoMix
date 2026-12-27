@@ -1,20 +1,11 @@
-@file:OptIn(com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi::class)
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi::class)
 package automix
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.*
 import java.awt.FileDialog
 import java.awt.Frame
@@ -75,106 +66,104 @@ private fun DataManagementDialog(plugin: MainPlugin, close: () -> Unit) {
             ""
         }
     }
-    Dialog(onDismissRequest = { if (!busy) close() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val shape = skin.largeShape
-        Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().heightIn(max = 540.dp).clip(shape)
-            .background(skin.popupBackground()).border(1.dp, skin.line, shape)
-            .verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            BasicText("数据管理", style = skin.main.copy(color = skin.text, fontWeight = FontWeight.SemiBold))
-            BasicText("手动方案 · ${plans.size} 组", style = skin.main.copy(color = skin.text))
-            BasicText("导入时跳过已有曲对。导出的 JSON 包含歌曲路径，请妥善保管。",
-                style = skin.sub.copy(color = skin.muted))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AboutActionButton("导入方案", enabled = !busy && !confirmClear) {
-                    val file = chooseFile(false) ?: return@AboutActionButton
-                    perform {
-                        withContext(Dispatchers.IO) {
-                            val result = plugin.importPlans(file)
-                            plugin.recoverSavedPairs(plugin.uiCache.library, worker)
-                            result
-                        }
+    if (confirmClear) {
+        val cancel = { if (!busy) confirmClear = false }
+        EditorDialog("清空分析缓存？", cancel, actions = {
+            DialogButton("取消", style = DialogButtonStyle.Outline, enabled = !busy, onClick = cancel)
+            DialogButton("确认清空", style = DialogButtonStyle.Danger, enabled = !busy) {
+                perform {
+                    withContext(NonCancellable) {
+                        withContext(Dispatchers.IO) { worker.clearAnalysis() }
+                        plugin.manualAnalysis?.cacheCleared()
+                        cache.clearAnalysis()
                     }
-                }
-                AboutActionButton("导出方案", enabled = plans.isNotEmpty() && !busy && !confirmClear) {
-                    val file = chooseFile(true) ?: return@AboutActionButton
-                    perform {
-                        withContext(Dispatchers.IO) { plugin.exportPlans(file) }
-                        "已导出到 $file"
-                    }
+                    confirmClear = false
+                    refresh()
+                    "分析缓存已清空"
                 }
             }
-            val info = storage
-            if (info == null) {
-                BasicText(if (failed) "暂时无法统计占用" else "正在统计…", style = skin.sub.copy(color = skin.muted))
-            } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    BasicText("缓存与运行环境 · ${formatBytes(info.total)}", Modifier.weight(1f), style = skin.main.copy(color = skin.text))
-                    AboutActionButton("刷新", enabled = !busy && !confirmClear, link = true) {
-                        perform {
-                            refresh()
-                            ""
-                        }
-                    }
-                }
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StorageRow("分析数据库 · ${info.tracks} 首", info.database)
-                    StorageRow("数据库日志与共享内存", info.journal)
-                    StorageRow("历史分析缓存", info.history)
-                    StorageRow("宿主索引", info.hostIndex)
-                    StorageRow("AI 运行环境", info.runtime)
-                }
+        }) {
+            Label("将清空分析结果、曲库向量和所有 AI 过渡预设。", color = skin.error)
+            if (plugin.manualAnalysis?.status?.batch != null) {
+                Label("清空后本次批量分析将停止，无法继续。", color = skin.error)
             }
-            BasicText(if (confirmClear) "将清空所有分析结果，包括失联歌曲。手动方案和设置会保留，当前曲对、播放和扫描会重新分析。"
-                else "启动时自动回收已有替代结果的旧缓存和闲置运行环境。保留失联歌曲的分析结果。",
-                style = skin.sub.copy(color = if (confirmClear) skin.error else skin.muted))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (confirmClear) {
-                    AboutActionButton("取消", enabled = !busy) { confirmClear = false }
-                    AboutActionButton("确认清空", enabled = !busy, primary = true) {
-                        perform {
-                            withContext(NonCancellable) {
-                                withContext(Dispatchers.IO) { worker.clearAnalysis() }
-                                cache.clearAnalysis()
-                            }
-                            confirmClear = false
-                            refresh()
-                            "分析缓存已清空"
-                        }
-                    }
-                } else {
-                    AboutActionButton("清理旧数据", enabled = !busy) {
-                        perform {
-                            val before = withContext(Dispatchers.IO) { worker.storageInfo().total }
-                            worker.pruneAnalysisCache(force = true)
-                            refresh()
-                            val freed = before - checkNotNull(storage).total
-                            if (freed > 0L) "已释放 ${formatBytes(freed)}" else "清理完成，暂无可释放空间"
-                        }
-                    }
-                    AboutActionButton("清空分析缓存", enabled = !busy) { confirmClear = true }
-                    Spacer(Modifier.weight(1f))
-                    AboutActionButton("关闭", enabled = !busy, primary = true, onClick = close)
-                }
-            }
-            if (message.isNotBlank()) BasicText(message, style = skin.sub.copy(color = if (failed) skin.error else skin.muted))
+            Label("已保存的过渡、设置和今日自动分析计数会保留。")
+            Label("开启自动分析或 Gemini 自动过渡后，播放或在编辑器选歌可能重新上传音频。", small = true)
+            if (message.isNotBlank()) Label(message, small = true, color = if (failed) skin.error else skin.muted)
         }
+        return
+    }
+    EditorDialog(
+        title = "数据管理", close = { if (!busy) close() },
+        footerStart = {
+            DialogButton("清理旧数据", enabled = !busy) {
+                perform {
+                    val before = withContext(Dispatchers.IO) { worker.storageInfo().total }
+                    worker.pruneAnalysisCache(force = true)
+                    refresh()
+                    val freed = before - checkNotNull(storage).total
+                    if (freed > 0L) "已释放${formatBytes(freed)}" else "清理完成，暂无可释放空间"
+                }
+            }
+            DialogButton("清空分析缓存", style = DialogButtonStyle.Danger, enabled = !busy) {
+                message = ""
+                confirmClear = true
+            }
+        },
+        actions = { DialogButton("关闭", style = DialogButtonStyle.Outline, enabled = !busy, onClick = close) }
+    ) {
+        DialogSectionTitle("手动方案") { Label("${plans.size}组") }
+        Label("导入时跳过已有曲对。导出的 JSON 包含歌曲路径，请妥善保管。", small = true)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogButton("导入方案", enabled = !busy) {
+                val file = chooseFile(false) ?: return@DialogButton
+                perform {
+                    withContext(Dispatchers.IO) {
+                        val result = plugin.importPlans(file)
+                        plugin.recoverSavedPairs(plugin.uiCache.library, worker)
+                        result
+                    }
+                }
+            }
+            DialogButton("导出方案", enabled = plans.isNotEmpty() && !busy) {
+                val file = chooseFile(true) ?: return@DialogButton
+                perform {
+                    withContext(Dispatchers.IO) { plugin.exportPlans(file) }
+                    "已导出到 $file"
+                }
+            }
+        }
+        DialogSectionDivider()
+        DialogSectionTitle("缓存与运行环境") {
+            DialogButton("刷新", style = DialogButtonStyle.Link, enabled = !busy) {
+                perform {
+                    refresh()
+                    ""
+                }
+            }
+        }
+        val info = storage
+        if (info == null) {
+            Label(if (failed) "暂时无法统计占用" else "正在统计…", small = true)
+        } else {
+            DialogInfoRow("分析数据库\u2002${info.tracks}首", formatBytes(info.database))
+            DialogInfoRow("数据库日志与共享内存", formatBytes(info.journal))
+            DialogInfoRow("历史分析缓存", formatBytes(info.history))
+            DialogInfoRow("宿主索引", formatBytes(info.hostIndex))
+            DialogInfoRow("AI 运行环境", formatBytes(info.runtime))
+            DialogSectionTitle("总计") {
+                BasicText(formatBytes(info.total), style = skin.type.dialogSection.copy(color = skin.text))
+            }
+        }
+        Label("启动时自动回收已有替代结果的旧缓存和闲置运行环境。保留失联歌曲的分析结果。", small = true)
+        if (message.isNotBlank()) Label(message, small = true, color = if (failed) skin.error else skin.muted)
     }
 }
 
 private fun formatBytes(bytes: Long) = when {
-    bytes >= 1024L * 1024 -> "%.1f MiB".format(bytes / 1048576.0)
-    bytes >= 1024L -> "%.1f KiB".format(bytes / 1024.0)
-    else -> "$bytes B"
-}
-
-@Composable
-private fun StorageRow(label: String, bytes: Long) {
-    val skin = LocalSkin.current
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BasicText(label, Modifier.weight(1f), style = skin.sub.copy(color = skin.muted))
-        BasicText(formatBytes(bytes), style = skin.sub.copy(color = skin.text))
-    }
+    bytes >= 1024L * 1024 -> "%.1fMiB".format(bytes / 1048576.0)
+    bytes >= 1024L -> "%.1fKiB".format(bytes / 1024.0)
+    else -> "${bytes}B"
 }
 
 private fun chooseFile(export: Boolean): Path? {

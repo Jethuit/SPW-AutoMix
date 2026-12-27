@@ -2,26 +2,16 @@
 
 package automix
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -32,22 +22,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.onPointerEvent
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import com.moriafly.salt.ui.BasicButton
-import com.moriafly.salt.ui.ButtonColors
-import com.moriafly.salt.ui.ControlSize
-import com.moriafly.salt.ui.ItemSwitcher
 import java.awt.Desktop
 import java.net.URI
 import java.time.Instant
@@ -58,7 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun AutoMixAboutAction(version: String, updates: AutoMixUpdates) {
+internal fun AutoMixAboutAction(plugin: MainPlugin, updates: AutoMixUpdates) {
     val skin = LocalSkin.current
     val closing = LocalAutoMixPageClosing.current
     var showAbout by remember { mutableStateOf(false) }
@@ -85,7 +60,7 @@ internal fun AutoMixAboutAction(version: String, updates: AutoMixUpdates) {
     }
 
     if (showAbout && !closing) {
-        AutoMixAboutDialog(version, notice, onClose = { showAbout = false },
+        AutoMixAboutDialog(plugin, notice, onClose = { showAbout = false },
             onCheck = updates::checkManually, onToggle = updates::setEnabled)
     }
 }
@@ -93,7 +68,7 @@ internal fun AutoMixAboutAction(version: String, updates: AutoMixUpdates) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AutoMixAboutDialog(
-    version: String,
+    plugin: MainPlugin,
     notice: AutoMixUpdateNotice,
     onClose: () -> Unit,
     onCheck: () -> Unit,
@@ -124,103 +99,58 @@ private fun AutoMixAboutDialog(
             .withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(notice.checkedAt))
         else "尚无记录"
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(
-        dismissOnBackPress = true, dismissOnClickOutside = true, usePlatformDefaultWidth = false
-    )) {
-        val shape = skin.largeShape
-        Column(
-            Modifier.widthIn(max = 480.dp).fillMaxWidth().heightIn(max = 440.dp).clip(shape)
-                .background(skin.popupBackground()).border(1.dp, skin.line, shape)
-                .verticalScroll(rememberScrollState()).padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                BasicText("关于 AutoMix", Modifier.weight(1f), style = skin.main.copy(color = skin.text, fontWeight = FontWeight.SemiBold))
-                BasicText("v${version.removePrefix("v")}", style = skin.sub.copy(color = skin.muted))
+    val available = notice.available
+    val status = when {
+        notice.checking -> "正在检查…"
+        notice.checkError != null -> "检查失败"
+        available != null -> "有可用更新 v${available.version}"
+        notice.result is AutoMixReleaseCheck.Current -> "已是最新版本"
+        notice.result == AutoMixReleaseCheck.NoRelease -> "暂无正式版本"
+        else -> "尚未检查"
+    }
+    val statusColor = when {
+        notice.checking -> skin.muted
+        notice.checkError != null -> skin.error
+        available != null -> skin.accent
+        else -> skin.text
+    }
+    EditorDialog(
+        title = "关于 AutoMix", close = onClose,
+        titleAction = { Label("v${plugin.pluginContext.pluginVersion.removePrefix("v")}", small = true) },
+        footerStart = {
+            DialogButton("检查更新", enabled = !notice.checking, onClick = onCheck)
+            DialogButton("查看发布页", enabled = !openingLink) {
+                openLink(available?.releasePage ?: URI(AUTO_MIX_RELEASES))
             }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AboutActionButton("项目主页 ↗", enabled = !openingLink, link = true) { openLink(URI(AUTO_MIX_PROJECT)) }
-                    AboutActionButton("问题反馈 ↗", enabled = !openingLink, link = true) { openLink(URI("$AUTO_MIX_PROJECT/issues")) }
-                    AboutActionButton("开源许可", enabled = !openingLink, link = true) { openLink(URI("$AUTO_MIX_PROJECT/blob/HEAD/LICENSE")) }
-                }
-                Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BasicText("作者", style = skin.sub.copy(color = skin.muted))
-                    BasicText("Jethuit", style = skin.sub.copy(color = skin.text))
-                }
+        },
+        actions = { DialogButton("关闭", style = DialogButtonStyle.Outline, onClick = onClose) }
+    ) {
+        DialogInfoRow("作者", "Jethuit")
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogButton("项目主页 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
+                openLink(URI(AUTO_MIX_PROJECT))
             }
-
-            ItemSwitcher(
-                state = notice.enabled,
-                onChange = onToggle,
-                text = "自动检查更新",
-                sub = "每天检查一次，检查失败时不打扰",
-                enabled = notice.ready
-            )
-
-            val available = notice.available
-            val status = when {
-                notice.checking -> "正在检查…"
-                notice.checkError != null -> "检查失败"
-                available != null -> "有可用更新 v${available.version}"
-                notice.result is AutoMixReleaseCheck.Current -> "已是最新版本"
-                notice.result == AutoMixReleaseCheck.NoRelease -> "暂无正式版本"
-                else -> "尚未检查"
+            DialogButton("问题反馈 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
+                openLink(URI("$AUTO_MIX_PROJECT/issues"))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                BasicText("上次成功检查  $checkedTime", Modifier.weight(1f), style = skin.sub.copy(color = skin.muted))
-                BasicText(status, style = skin.sub.copy(color = when {
-                    notice.checking -> skin.muted
-                    notice.checkError != null -> skin.error
-                    available != null -> skin.accent
-                    else -> skin.muted
-                }))
-            }
-            if (!notice.checking) notice.checkError?.let { BasicText(it, style = skin.sub.copy(color = skin.error)) }
-            if (notice.preferenceError) BasicText("更新设置无法保存或读取，请重试。", style = skin.sub.copy(color = skin.error))
-            if (linkError) BasicText("无法打开浏览器。", style = skin.sub.copy(color = skin.error))
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AboutActionButton("检查更新", enabled = !notice.checking, onClick = onCheck)
-                AboutActionButton("查看发布页", enabled = !openingLink) {
-                    openLink(available?.releasePage ?: URI(AUTO_MIX_RELEASES))
-                }
-                Spacer(Modifier.weight(1f))
-                AboutActionButton("关闭", primary = true, onClick = onClose)
+            DialogButton("开源许可", enabled = !openingLink, style = DialogButtonStyle.Link) {
+                openLink(URI("$AUTO_MIX_PROJECT/blob/HEAD/LICENSE"))
             }
         }
-    }
-}
-
-@Composable
-internal fun AboutActionButton(label: String, enabled: Boolean = true, primary: Boolean = false, link: Boolean = false, onClick: () -> Unit) {
-    val skin = LocalSkin.current
-    var hovered by remember { mutableStateOf(false) }
-    val bg = when {
-        primary && enabled -> skin.accent
-        hovered && enabled -> skin.hover
-        link -> Color.Transparent
-        else -> skin.background
-    }
-    val fg = when {
-        primary && enabled -> skin.onAccent
-        link && enabled -> skin.accent
-        enabled -> skin.text
-        else -> skin.muted
-    }
-    BasicButton(
-        onClick = onClick,
-        modifier = Modifier
-            .onPointerEvent(PointerEventType.Enter) { hovered = true }
-            .onPointerEvent(PointerEventType.Exit) { hovered = false },
-        enabled = enabled,
-        size = ControlSize.Small,
-        shape = if (link) skin.smallShape else CircleShape,
-        colors = ButtonColors(bg, fg, if (link) Color.Transparent else skin.background, skin.muted),
-        contentPadding = PaddingValues(horizontal = if (link) 8.dp else 12.dp, vertical = 6.dp)
-    ) {
-        BasicText(label, style = skin.sub.copy(color = fg, fontWeight = if (primary) FontWeight.Medium else FontWeight.Normal))
+        DialogSectionDivider()
+        DialogSectionTitle("版本更新")
+        DialogSettingRow("自动检查更新", notice.enabled, enabled = notice.ready,
+            description = "每天检查一次，检查失败时不打扰", change = onToggle)
+        DialogInfoRow("上次成功检查", checkedTime)
+        DialogInfoRow("当前状态", status, statusColor)
+        if (!notice.checking) notice.checkError?.let { Label(it, small = true, color = skin.error) }
+        if (notice.preferenceError) Label("更新设置无法保存或读取，请重试。", small = true, color = skin.error)
+        if (linkError) Label("无法打开浏览器。", small = true, color = skin.error)
+        if (!plugin.configEmbedded) {
+            DialogSectionDivider()
+            Label("当前 SPW 无法在模组配置页显示以下设置，可在这里修改。", small = true)
+            ModSettings(plugin)
+        }
     }
 }

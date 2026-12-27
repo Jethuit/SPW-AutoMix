@@ -6,7 +6,7 @@
 )
 package automix
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
@@ -17,9 +17,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.popup.PopupMenuItem
+import com.xuncorp.spw.workshop.api.WorkshopApi
 
 private data class HeaderOption<T>(val value: T, val title: String, val subtitle: String)
 
@@ -40,13 +40,14 @@ private fun <T> HeaderAlgorithmMenuButton(
     }
 
     Box {
+        val current = options.first { it.value == selected }
         MaterialSymbolButton(
             symbol = symbol,
             enabled = !closing,
             buttonSize = 40.dp,
             iconSize = 20.dp,
             active = expanded,
-            contentDesc = menuTitle
+            contentDesc = "$menuTitle，当前为${current.title}"
         ) {
             expanded = !expanded
         }
@@ -66,9 +67,8 @@ private fun <T> HeaderAlgorithmMenuButton(
                     BasicText(
                         menuTitle,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = SaltTheme.textStyles.sub.copy(
+                        style = LocalSkin.current.type.secondary.copy(
                             color = colors.subText,
-                            fontSize = 11.sp,
                             fontWeight = FontWeight.Medium
                         ),
                         maxLines = 1
@@ -90,55 +90,85 @@ private fun <T> HeaderAlgorithmMenuButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun EditorHeaderActions(
-    skin: Skin,
-    plugin: MainPlugin,
-    algorithm: MixAlgorithm,
-    analysisAlgorithm: AnalysisAlgorithm
-) {
-    val mixOptions = remember {
+internal fun EditorHeaderActions(editor: EditorLibraryState, recommendations: RecommendationState) {
+    val skin = LocalSkin.current
+    val plugin = editor.plugin
+    val algorithm by plugin.algorithm.collectAsState()
+    val analysis by plugin.analysisAlgorithm.collectAsState()
+    val automatic by plugin.automatic.collectAsState()
+    val closing = LocalAutoMixPageClosing.current
+    var showLibrary by remember { mutableStateOf(false) }
+    LaunchedEffect(closing) { if (closing) showLibrary = false }
+
+    val cacheOnly = plugin.automaticPreferences.collectAsState().value.cacheOnly
+    val mode = when {
+        automatic != null -> TransitionMode.Gemini
+        algorithm == MixAlgorithm.Spotify -> TransitionMode.G
+        else -> TransitionMode.J
+    }
+    val mixOptions = remember(cacheOnly) {
+        val info = if (cacheOnly) "自动生成 AI 过渡已关闭" else "使用 Google AI Studio 密钥"
         listOf(
-            HeaderOption(MixAlgorithm.Original, MixAlgorithm.Original.label, "原版低频平衡过渡"),
-            HeaderOption(MixAlgorithm.Spotify, MixAlgorithm.Spotify.label, "多特征与短时响度规划")
+            HeaderOption(TransitionMode.J, "J 算法", "原版低频平衡过渡"),
+            HeaderOption(TransitionMode.G, "G 算法", "多特征与短时响度规划"),
+            HeaderOption(TransitionMode.Gemini, "Gemini", info)
         )
     }
     val analysisOptions = remember {
         AnalysisAlgorithm.entries.map { HeaderOption(it, it.label, it.subtitle) }
     }
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+        verticalAlignment = Alignment.CenterVertically) {
         if (plugin.morvaniumDisabled()) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.size(6.dp).background(skin.error, CircleShape))
-                BasicText(
-                    "未开启 Morvanium",
-                    style = skin.sub.copy(color = skin.muted),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Box(Modifier.size(6.dp).background(skin.error, CircleShape))
+            BasicText("未开启 Morvanium", style = skin.type.secondary.copy(color = skin.muted), maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+        TooltipArea(tooltip = {
+            BasicText(
+                MaterialSymbol.LibraryMusic.label,
+                Modifier.background(skin.popupBackground(), skin.smallShape)
+                    .border(1.dp, skin.line, skin.smallShape).padding(8.dp),
+                style = skin.type.secondary.copy(color = skin.text)
+            )
+        }) {
+            MaterialSymbolButton(
+                symbol = MaterialSymbol.LibraryMusic,
+                enabled = !closing,
+                buttonSize = 40.dp,
+                iconSize = 20.dp
+            ) { showLibrary = true }
         }
         HeaderAlgorithmMenuButton(
             symbol = MaterialSymbol.Route,
-            menuTitle = "规划算法",
+            menuTitle = "过渡算法",
             options = mixOptions,
-            selected = algorithm,
-            onSelect = { next -> runCatching { plugin.selectAlgorithm(next) } }
-        )
+            selected = mode
+        ) { next ->
+            runCatching { plugin.selectAlgorithm(next) }.onFailure {
+                WorkshopApi.ui.toast("过渡算法保存失败", WorkshopApi.Ui.ToastType.Error)
+            }
+        }
         HeaderAlgorithmMenuButton(
             symbol = MaterialSymbol.GraphicEq,
             menuTitle = "音频分析算法",
             options = analysisOptions,
-            selected = analysisAlgorithm,
-            onSelect = { next -> runCatching { plugin.selectAnalysisAlgorithm(next) } }
-        )
+            selected = analysis
+        ) { next ->
+            runCatching { plugin.selectAnalysisAlgorithm(next) }.onFailure {
+                WorkshopApi.ui.toast("音频分析算法保存失败", WorkshopApi.Ui.ToastType.Error)
+            }
+        }
         DataManagementAction(plugin)
-        plugin.updates?.let { AutoMixAboutAction(plugin.pluginContext.pluginVersion, it) }
+        plugin.updates?.let { AutoMixAboutAction(plugin, it) }
+    }
+
+    if (showLibrary && !closing) {
+        CompositionLocalProvider(LocalIndication provides FocusOnlyIndication(skin.accent)) {
+            LibraryDialog(editor, recommendations) { showLibrary = false }
+        }
     }
 }

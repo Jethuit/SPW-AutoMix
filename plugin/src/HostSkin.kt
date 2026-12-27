@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.SaltColors
@@ -49,6 +50,8 @@ internal data class Skin(
     val hover: Color = if (isDark) Color(0xFF383A40) else Color(0xFFE6E8EC),
     val selectedControl: Color = if (isDark) Color(0xFF3E414A) else Color.White
 ) {
+    val type = EditorTypography(main, sub, paragraph)
+
     fun popupBackground(): Color {
         val base = if (isDark) Color(0xFF191D23) else Color.White
         return popup.compositeOver(background.compositeOver(base))
@@ -67,6 +70,42 @@ internal data class Skin(
         warning = warning,
         error = error
     )
+}
+
+/** Keep the player's font family and relative size. Compose applies display scaling separately. */
+internal class EditorTypography(main: TextStyle, sub: TextStyle, paragraph: TextStyle) {
+    private val scale = if (main.fontSize.isSp && main.fontSize.value > 0f) main.fontSize.value / 14f else 1f
+
+    private fun TextStyle.tabularFeatures() =
+        if (fontFeatureSettings.isNullOrBlank()) "tnum" else "$fontFeatureSettings, tnum"
+
+    private fun TextStyle.sized(size: Int, height: Int, weight: FontWeight = FontWeight.Normal) = copy(
+        fontSize = (size * scale).sp,
+        lineHeight = (height * scale).sp,
+        fontWeight = weight,
+        fontFeatureSettings = tabularFeatures()
+    )
+
+    val dialogTitle = main.sized(20, 29, FontWeight.Bold)
+    val libraryCount = main.sized(28, 34, FontWeight.Bold)
+    val libraryPercent = main.sized(24, 32, FontWeight.SemiBold)
+    val dialogSection = main.sized(15, 23, FontWeight.SemiBold)
+    val playlistTitle = main.sized(16, 23, FontWeight.SemiBold)
+    val sectionTitle = main.sized(14, 20, FontWeight.Medium)
+    val body = main.sized(14, 20)
+    val paragraphText = paragraph.sized(14, 22)
+    val control = sub.sized(13, 18)
+    val trackTitle = sub.sized(13, 18, FontWeight.Medium)
+    val secondary = sub.sized(12, 17)
+    // Preserve Workshop's caption size and any larger line height supplied by the host.
+    private val hintSize = if (sub.fontSize.isSp && sub.fontSize.value > 0f) sub.fontSize.value else 12f * scale
+    val settingHint = sub.copy(
+        fontSize = hintSize.sp,
+        fontFeatureSettings = sub.tabularFeatures(),
+        lineHeight = maxOf(if (sub.lineHeight.isSp) sub.lineHeight.value else 0f, hintSize * 1.5f).sp
+    )
+    val number = sub.sized(12, 17, FontWeight.Medium)
+    val badge = sub.sized(11, 15, FontWeight.Medium)
 }
 
 internal val LocalSkin = staticCompositionLocalOf<Skin> { error("Missing SPW theme") }

@@ -98,6 +98,7 @@ internal class HostLiveFxController(
         val result = runCatching { install(spec) }
         if (result.getOrDefault(false)) return
         result.exceptionOrNull()?.let { failure ->
+            AutoMixLog.failure("实播效果器初始化", failure)
             if (spec.threeBand || spec.reverb != null) onFailure(failure.message ?: failure.javaClass.simpleName)
         }
         val key = spec.tempoKey ?: return
@@ -191,6 +192,7 @@ internal class HostLiveFxController(
                     if (active[stateKey] === state) active.remove(stateKey) else null
                 }
                 removed?.let(::detach)
+                AutoMixLog.failure("实播效果器更新", it)
                 if (state.spec.threeBand || state.spec.reverb != null) onFailure(it.message ?: it.javaClass.simpleName)
             }
     }

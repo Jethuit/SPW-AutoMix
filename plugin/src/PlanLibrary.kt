@@ -106,7 +106,7 @@ internal class PlanLibrary(private val file: Path) {
     companion object {
         fun readExport(path: Path): Map<String, SavedTransition> {
             val bytes = Files.newInputStream(path).use { it.readNBytes(16 * 1024 * 1024 + 1) }
-            require(bytes.size <= 16 * 1024 * 1024) { "方案文件超过 16 MiB" }
+            require(bytes.size <= 16 * 1024 * 1024) { "方案文件超过16MiB" }
             val data = Json.parseToJsonElement(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")).jsonObject
             val plans = when (val field = data["plans"]) {
                 is JsonPrimitive -> Json.parseToJsonElement(field.content).jsonObject
@@ -124,7 +124,7 @@ internal class PlanLibrary(private val file: Path) {
                 put("format", "spw-automix-1")
                 put("plans", JsonObject(plans.mapValues { it.value.json() }))
             }.toString().toByteArray()
-            require(data.size <= 16 * 1024 * 1024) { "方案数据超过 16 MiB" }
+            require(data.size <= 16 * 1024 * 1024) { "方案数据超过16MiB" }
             require(!Files.exists(file)) { "文件已存在，请选择新文件名" }
             val temp = Files.createTempFile(file.toAbsolutePath().parent, "automix-", ".tmp")
             try {

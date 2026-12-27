@@ -29,15 +29,15 @@ internal data class AuditionLoudness(
 
     fun explanation(lufsA: Double, lufsB: Double): String {
         val original = if (lufsA.isFinite() && lufsB.isFinite() && lufsA > -60.0 && lufsB > -60.0) {
-            String.format(Locale.ROOT, "全曲原始响度 A %.1f LUFS / B %.1f LUFS（B − A %+.1f dB）。",
+            String.format(Locale.ROOT, "全曲原始响度 A %.1fLUFS / B %.1fLUFS（B − A %+.1fdB）。",
                 lufsA, lufsB, lufsB - lufsA)
         } else ""
         val balance = when (balanceEnabled) {
             false -> "SPW 音量平衡已关闭，试听保留原始响度差。可在 SPW 播放设置中开启音量平衡。"
             true -> {
-                val applied = String.format(Locale.ROOT, "SPW 音量平衡已开启，试听 ReplayGain 为 A %+.1f dB / B %+.1f dB。",
+                val applied = String.format(Locale.ROOT, "SPW 音量平衡已开启，试听 ReplayGain 为 A %+.1fdB / B %+.1fdB。",
                     gains.aDb, gains.bDb)
-                if (gainA == null || gainB == null) applied + "读取不到宿主增益的曲目使用 0 dB。" else applied
+                if (gainA == null || gainB == null) applied + "读取不到宿主增益的曲目使用0dB。" else applied
             }
             null -> "暂时无法读取 SPW 音量平衡，试听保留原始响度差。"
         }
