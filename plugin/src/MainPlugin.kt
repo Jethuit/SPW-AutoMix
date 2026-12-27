@@ -121,17 +121,9 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         } else EventQueue.invokeLater { updateStatus(state, message) }
     }
 
-    private fun morvaniumStatus(host: HostPlayback, enabled: Boolean?): String = when (enabled) {
+    private fun morvaniumStatus(enabled: Boolean?): String = when (enabled) {
         false -> "SPW 的 Morvanium 智能过渡已关闭\u2002过渡仅可试听"
-        true -> {
-            val capabilities = buildList {
-                if (host.liveHighPass.value) add("高通")
-                if (host.liveThreeBand.value) add("三频段EQ")
-                if (host.liveReverb.value) add("混响")
-            }
-            if (capabilities.isEmpty()) "已就绪\u2002等待过渡"
-            else "已就绪\u2002等待过渡\u2002支持${capabilities.joinToString("/")}"
-        }
+        true -> "已就绪\u2002等待过渡"
         null -> "无法读取 SPW 的 Morvanium 智能过渡状态"
     }
 
@@ -147,7 +139,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         if (message != null && enabled != false) {
             updateStatus(state, message)
         } else if (changed) {
-            updateStatus(state, morvaniumStatus(host, enabled))
+            updateStatus(state, morvaniumStatus(enabled))
         }
     }
 
@@ -328,14 +320,15 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     @Composable internal fun keyRevision(): Int = activation?.keyRevision?.collectAsState()?.value ?: 0
 
     // Run the encrypted write and both notifications together, even if the user leaves the page.
-    internal suspend fun saveGeminiKeys(keys: List<GeminiKeyEntry>, expectedRevision: Int) {
+    internal suspend fun saveGeminiKeys(keys: List<GeminiKeyEntry>, expectedRevision: Int): Int {
         val state = checkNotNull(activation)
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
             synchronized(geminiKeys) {
                 check(activation === state && state.keyRevision.value == expectedRevision)
                 if (keys.isEmpty()) geminiKeys.clear() else geminiKeys.save(keys)
                 state.keyRevision.value++
                 state.transitionRevision.value++
+                state.keyRevision.value
             }
         }
     }
@@ -997,7 +990,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         if (transition.isSuccess) state.morvaniumEnabled.value = host.automixEnabled()
         AutoMixLog.info("宿主接入 transition=${transition.isSuccess} Morvanium=${state.morvaniumEnabled.value}")
         val messages = listOfNotNull(
-            transition.fold({ morvaniumStatus(host, state.morvaniumEnabled.value) },
+            transition.fold({ morvaniumStatus(state.morvaniumEnabled.value) },
                 { "过渡未接入\u2002${it.detail()}" }),
             navigation.fold({ warning -> warning?.let { "侧栏不可用，可从模组配置打开\u2002$it" } },
                 { "编辑器未接入\u2002${it.detail()}" }),

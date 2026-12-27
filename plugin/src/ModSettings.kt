@@ -5,6 +5,13 @@
 )
 package automix
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
@@ -12,13 +19,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
@@ -30,6 +40,7 @@ import com.moriafly.salt.ui.ItemSwitcher
 import com.moriafly.salt.ui.RoundedColumn
 import com.moriafly.salt.ui.popup.PopupMenuItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -70,6 +81,17 @@ internal fun ModSettings(plugin: MainPlugin) {
 private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     ItemOuterTitle(title)
     RoundedColumn(content = content)
+}
+
+@Composable
+private fun SettingsExpansion(expanded: Boolean, content: @Composable ColumnScope.() -> Unit) {
+    AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically(tween(180), expandFrom = Alignment.Top) + fadeIn(tween(150)),
+        exit = shrinkVertically(tween(140), shrinkTowards = Alignment.Top) + fadeOut(tween(110))
+    ) {
+        Column(Modifier.fillMaxWidth().blockPageInput(!expanded), content = content)
+    }
 }
 
 @Composable
@@ -119,8 +141,9 @@ private fun SettingRow(
         ) {
             SettingTitle(title, sub, Modifier.weight(1f))
             BasicText(value, style = skin.type.control.copy(color = skin.text.copy(alpha = skin.text.alpha * 0.88f)))
-            Canvas(Modifier.size(14.dp)) {
-                val dy = size.height * if (expanded) -0.16f else 0.16f
+            val angle by animateFloatAsState(if (expanded) 180f else 0f, tween(150))
+            Canvas(Modifier.size(14.dp).rotate(angle)) {
+                val dy = size.height * 0.16f
                 val tip = Offset(center.x, center.y + dy)
                 val line = 1.dp.toPx()
                 drawLine(skin.text, Offset(size.width * 0.18f, center.y - dy), tip, line, StrokeCap.Round)
@@ -132,7 +155,7 @@ private fun SettingRow(
 
 @Composable
 private fun TransitionRange(settings: AutomaticSettings, select: (Boolean) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(settings.cacheOnly) { mutableStateOf(false) }
     val density = LocalDensity.current
     val enabled = !settings.cacheOnly
     val hint = when {
@@ -155,7 +178,7 @@ private fun TransitionRange(settings: AutomaticSettings, select: (Boolean) -> Un
                 modifier = Modifier.width(224.dp),
                 popupPositionProvider = position
             ) {
-                Column(Modifier.fillMaxWidth().padding(6.dp)) {
+                Column(Modifier.fillMaxWidth().background(LocalSkin.current.popupBackground()).padding(6.dp)) {
                     for ((option, label) in options) {
                         PopupMenuItem(
                             text = label,
@@ -177,7 +200,8 @@ private fun TransitionRange(settings: AutomaticSettings, select: (Boolean) -> Un
 private fun PlaybackDetails(plugin: MainPlugin) {
     var expanded by remember { mutableStateOf(false) }
     val detail = plugin.playbackStatus
-    val summary = when (plugin.morvaniumEnabled()) {
+    val enabled = plugin.morvaniumEnabled()
+    val summary = when (enabled) {
         false -> "智能过渡已关闭"
         true -> "已接入"
         null -> when {
@@ -187,11 +211,43 @@ private fun PlaybackDetails(plugin: MainPlugin) {
         }
     }
     SettingRow("播放接入状态", summary, expanded) { expanded = !expanded }
-    if (expanded) SettingsDetails(indent = 16.dp) {
-        SettingHint(detail)
+    SettingsExpansion(expanded) {
+        val host = plugin.hosts.collectAsState().value
         val matching by plugin.songSelection.collectAsState()
         val status by plugin.songStatus.collectAsState()
-        if (matching && status != "等待播放") SettingHint("自动匹配 $status")
+        val preferences by plugin.matchingPreferences.collectAsState()
+        val analysis by plugin.libraryAnalysisStatus.collectAsState()
+        val pause by plugin.libraryAnalysisPause.collectAsState()
+        val automatic by plugin.automatic.collectAsState()
+        val transition by plugin.automaticStatus.collectAsState()
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val em = with(LocalDensity.current) { LocalSkin.current.type.settingHint.fontSize.toDp() }
+            val stacked = maxWidth < em * 30
+            val width = if (stacked) 0.dp else em * 6
+            SettingsDetails(indent = if (stacked) 0.dp else 16.dp, spacing = if (stacked) 12.dp else 0.dp) {
+                DetailRow("当前状态", width) { SettingHint(detail) }
+                if (enabled == true && host != null) {
+                    val highPass by host.liveHighPass.collectAsState()
+                    val threeBand by host.liveThreeBand.collectAsState()
+                    val reverb by host.liveReverb.collectAsState()
+                    val effects = buildList {
+                        if (highPass) add("高通")
+                        if (threeBand) add("三频段EQ")
+                        if (reverb) add("混响")
+                    }
+                    if (effects.isNotEmpty()) DetailRow("支持效果", width) { SettingHint(effects.joinToString(" ")) }
+                }
+                if (matching && status != "等待播放") {
+                    DetailRow("自动匹配", width) { SettingHint(status) }
+                }
+                if (preferences.analysis != null && (pause != null || analysis != "等待播放")) {
+                    DetailRow("自动分析", width) { SettingHint(pause?.let { "已暂停 $it" } ?: analysis) }
+                }
+                if (automatic != null && transition != "等待播放") {
+                    DetailRow("AI 过渡", width) { SettingHint(transition) }
+                }
+            }
+        }
     }
 }
 
@@ -200,12 +256,19 @@ private fun KeySettings(plugin: MainPlugin) {
     var expanded by remember(plugin) { mutableStateOf(false) }
     var draft by remember(plugin) { mutableStateOf<KeyDraft?>(null) }
     val revision = plugin.keyRevision()
-    var count by remember(plugin, revision) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(plugin, revision, expanded) {
-        if (count != null && (!expanded || draft != null)) return@LaunchedEffect
+    var count by remember(plugin) { mutableStateOf<Int?>(null) }
+    val editing = draft?.action != null || draft?.confirmClear == true
+    val saving = draft?.saving == true
+    LaunchedEffect(plugin, revision, expanded, editing, saving) {
+        if (saving || editing) return@LaunchedEffect
+        val current = draft
+        if (current != null && current.revision >= revision) {
+            count = current.keys.size
+            return@LaunchedEffect
+        }
         val keys = withContext(Dispatchers.IO) { runCatching { plugin.geminiKeys.readKeys() }.getOrNull() }
         count = keys?.size ?: -1
-        if (expanded && draft == null && keys != null) draft = KeyDraft(keys, revision)
+        draft = if (expanded && keys != null) KeyDraft(keys, revision) else null
     }
     val summary = when (count) {
         null -> "读取中…"
@@ -213,24 +276,24 @@ private fun KeySettings(plugin: MainPlugin) {
         0 -> "未配置"
         else -> "已配置${count}把"
     }
-    val changed = draft?.hasChanges == true
     SettingRow(
-        "Gemini API Key", if (changed) "未保存" else summary, expanded,
-        "建库和过渡可能向 Google 上传音频并消耗额度", enabled = draft?.saving != true
+        "Gemini API Key", if (draft?.pending == true) "未保存" else summary, expanded,
+        "建库和过渡可能向 Google 上传音频并消耗额度", enabled = !saving
     ) {
-        if (expanded && !changed) draft = null
         expanded = !expanded
     }
-    if (expanded) {
+    SettingsExpansion(expanded) {
+        DisposableEffect(plugin) {
+            onDispose {
+                if (draft?.action == null && draft?.saving != true) draft = null
+            }
+        }
         val editor = draft
-        val showKeyLink = editor?.showKeyLink == true
+        val showKeyLink = editor != null && !editor.confirmClear
         SettingsDetails(bottomPadding = if (showKeyLink) 4.dp else 16.dp) {
             SettingHint("密钥会加密保存到本地。按顺序轮询密钥。全部受限时改用G算法。")
             when {
-                editor != null -> KeyListEditor(plugin, editor) {
-                    draft = null
-                    expanded = false
-                }
+                editor != null -> KeyListEditor(plugin, editor)
                 count == -1 -> UnreadableKeys({ expanded = false }) { draft = KeyDraft(emptyList(), revision) }
                 else -> Label("正在读取密钥…", small = true)
             }
@@ -300,7 +363,7 @@ private fun EmbeddingUsage(plugin: MainPlugin) {
         else -> "$used/${limit}次"
     }
     SettingRow("自动分析用量", value, expanded, summary) { expanded = !expanded }
-    if (expanded) {
+    SettingsExpansion(expanded) {
         UsageDetails(used, limit)
         SettingsLink("在 Google AI Studio 查看限额", rateLimitPage)
     }
@@ -377,17 +440,47 @@ private fun DailyLimit(plugin: MainPlugin) {
     var input by remember(limit) { mutableStateOf(limit.toString()) }
     var error by remember(limit) { mutableStateOf(false) }
     var editing by remember(limit) { mutableStateOf(false) }
+    var savedValue by remember(plugin) { mutableStateOf<Int?>(null) }
+    val focus = LocalFocusManager.current
     val next = input.toIntOrNull()?.takeIf { it in 1..10000 }
+    LaunchedEffect(savedValue) {
+        if (savedValue != null) {
+            delay(1500)
+            savedValue = null
+        }
+    }
+    fun cancel() {
+        input = limit.toString()
+        error = false
+        editing = false
+        focus.clearFocus()
+    }
+    fun submit() {
+        if (next == null) return
+        if (next == limit) {
+            cancel()
+            return
+        }
+        error = runCatching {
+            plugin.saveMatching(plugin.matchingPreferences.value.copy(dailyLimit = next))
+        }.isFailure
+        if (!error) {
+            savedValue = next
+            focus.clearFocus()
+        }
+    }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SettingTitle("每日请求上限", "仅限本机自动分析，修改后保留今日用量", Modifier.weight(1f))
+        val hint = if (savedValue == limit && !editing) "已保存 今日用量不变" else "仅限本机自动分析，修改后保留今日用量"
+        SettingTitle("每日请求上限", hint, Modifier.weight(1f))
         LibraryNumberField(
             "每日请求上限", input, 10000, inline = true, unit = "次",
-            fieldModifier = Modifier.width(90.dp).onFocusChanged { if (it.isFocused) editing = true },
-            shape = LocalSkin.current.smallShape
+            fieldModifier = Modifier.width(90.dp).onFocusChanged { if (it.isFocused) editing = true }
+                .settingsKeys(::submit, ::cancel),
+            shape = LocalSkin.current.smallShape, selectAllOnFocus = true
         ) {
             input = it
             error = false
@@ -401,21 +494,23 @@ private fun DailyLimit(plugin: MainPlugin) {
                 input = DEFAULT_EMBEDDING_LIMIT.toString()
                 error = false
             }
-            DialogButton("取消", style = DialogButtonStyle.Link) {
-                input = limit.toString()
-                error = false
-                editing = false
-            }
-            if (next != limit) DialogButton("保存", style = DialogButtonStyle.Primary, enabled = next != null) {
-                if (next != null) {
-                    error = runCatching {
-                        plugin.saveMatching(plugin.matchingPreferences.value.copy(dailyLimit = next))
-                    }.isFailure
-                }
-            }
+            DialogButton("取消", style = DialogButtonStyle.Link, onClick = ::cancel)
+            if (next != limit) DialogButton("保存", style = DialogButtonStyle.Primary, enabled = next != null,
+                onClick = ::submit)
         }
     }
 }
+
+internal fun Modifier.settingsKeys(submit: () -> Unit, cancel: () -> Unit): Modifier =
+    onPreviewKeyEvent { event ->
+        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        when (event.key) {
+            Key.Enter, Key.NumPadEnter -> submit()
+            Key.Escape -> cancel()
+            else -> return@onPreviewKeyEvent false
+        }
+        true
+    }
 
 @Composable
 private fun TransitionPreferences(plugin: MainPlugin) {
@@ -427,18 +522,20 @@ private fun TransitionPreferences(plugin: MainPlugin) {
         failed = runCatching { plugin.saveAutomaticPreferences(next) }.isFailure
     }
 
-    TransitionRange(settings) { sections -> apply(settings.copy(sections = sections)) }
-    SaltDivider()
     val current = when {
         active == null -> " 在 AutoMix 中选择 Gemini 后生效"
         status == "等待播放" -> ""
         else -> " $status"
     }
+    val hint = if (settings.cacheOnly) "复用已有方案和分析结果，数据不足时使用 G 算法。"
+        else "优先复用已有方案和分析结果，数据不足时联网分析。"
     ItemSwitcher(
         state = !settings.cacheOnly,
         onChange = { enabled -> apply(settings.copy(cacheOnly = !enabled)) },
         text = "自动生成 AI 过渡",
-        sub = "已有方案会直接使用。缺少方案时，开启后联网分析，关闭后使用 G 算法。$current"
+        sub = hint + current
     )
+    SaltDivider()
+    TransitionRange(settings) { sections -> apply(settings.copy(sections = sections)) }
     if (failed) SettingsDetails { Label("过渡设置保存失败，请重试。", small = true, color = LocalSkin.current.error) }
 }

@@ -181,7 +181,7 @@ internal fun AutoMixMotionLayers(
     }
 }
 
-private fun Modifier.blockPageInput(blocked: Boolean): Modifier {
+internal fun Modifier.blockPageInput(blocked: Boolean): Modifier {
     if (!blocked) return this
     return onPreviewKeyEvent { true }.pointerInput(Unit) {
         awaitPointerEventScope {

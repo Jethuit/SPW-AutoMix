@@ -17,6 +17,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
@@ -24,7 +25,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.xuncorp.spw.workshop.api.WorkshopApi
@@ -274,19 +277,29 @@ internal fun LibraryNumberField(
     fieldModifier: Modifier = Modifier,
     unit: String = "首",
     shape: Shape = CircleShape,
+    selectAllOnFocus: Boolean = false,
     onChange: (String) -> Unit
 ) {
     val skin = LocalSkin.current
     val valid = value.toIntOrNull()?.let { it in 1..maximum } == true
+    var field by remember { mutableStateOf(TextFieldValue(value)) }
+    var focused by remember { mutableStateOf(false) }
+    if (selectAllOnFocus && focused) LaunchedEffect(Unit) {
+        field = TextFieldValue(value, TextRange(0, value.length))
+    }
     Row(Modifier.heightIn(min = 34.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (!inline) {
             BasicText(label, Modifier.widthIn(min = 72.dp), style = skin.type.control.copy(color = skin.muted))
         }
         BasicTextField(
-            value = value,
-            onValueChange = { text ->
-                if (text.length <= 9 && text.all { it in '0'..'9' }) onChange(text)
+            value = field.copy(text = value),
+            onValueChange = { updated ->
+                val text = updated.text
+                if (text.length <= 9 && text.all { it in '0'..'9' }) {
+                    field = updated
+                    if (value != text) onChange(text)
+                }
             },
             singleLine = true,
             enabled = enabled,
@@ -307,11 +320,13 @@ internal fun LibraryNumberField(
                     input()
                 }
             },
-            modifier = fieldModifier.width(104.dp).semantics {
+            modifier = fieldModifier.width(104.dp).onFocusChanged { focused = it.isFocused }.semantics {
                 contentDescription = "$label，1至${maximum}$unit"
                 if (enabled && value.isNotEmpty() && !valid) error("请输入1至${maximum}之间的整数。")
             }
-                .background(skin.background, shape).padding(horizontal = 10.dp, vertical = 8.dp)
+                .background(skin.background, shape)
+                .then(if (focused && selectAllOnFocus) Modifier.border(1.dp, skin.accent, shape) else Modifier)
+                .padding(horizontal = 10.dp, vertical = 8.dp)
         )
         BasicText(unit, style = skin.type.control.copy(color = skin.muted))
     }
