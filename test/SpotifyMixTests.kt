@@ -1,16 +1,19 @@
 package automix
 
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -21,7 +24,6 @@ import javax.sound.sampled.AudioInputStream
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.BooleanControl
 import javax.sound.sampled.FloatControl
-import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
@@ -38,6 +40,7 @@ fun main(args: Array<String>) {
     val plan = comparison.plan
     check(plan.valid() && plan.window(120_000, 120_000)?.durationMs == 7830L) { comparison }
     val tempo = checkNotNull(plan.beatTempo)
+    check("变速" in FusionCandidate("G", plan).buttonLabel)
     check(Plan.read(plan.json()) == plan)
     check(Plan.read(plan.copy(snap = false).json()).beatTempo == tempo)
     check(plan.copy(volume = "off").originalSpeed().noMix)
@@ -63,33 +66,20 @@ fun main(args: Array<String>) {
     checkSpotifyCues(outgoing, outgoingFeatures)
     checkQuietProgramAndGainCurves()
 
-    val profiles = listOf(
-        fixture(125.0, "10B").first, fixture(156.0, "3A").first, fixture(120.0, "9B").first,
-        null, fixture(122.0, "9B").first, fixture(122.0, "9B").first
-    )
-    val input = profiles.mapIndexed { i, profile -> profile?.let { SpotifyMixPlanning.sequenceTrack(i, it, null) } }
-    val ordered = SpotifyMixPlanning.sequence(input)
-    check(ordered.all.sorted() == input.indices.toList() && ordered.all.last() == 3)
-    check(ordered.matched.toSet() == setOf(0, 2, 4, 5) && ordered.weakLinks == 2) { ordered }
-    check(SpotifyMixPlanning.sequence(emptyList()).weakLinks == 0)
-    val anchored = SpotifyMixPlanning.sequence(input, anchorFirst = true)
-    check(anchored.all.first() == 0 && anchored.all.sorted() == input.indices.toList())
     checkDirectedEdges()
-    checkSpotifySequencing()
-    checkOriginalQueueAnchor()
-    checkQueueReordering()
     checkPhraseAndForegroundSeparation()
-    println("PASS harmonic sequencing, duplicate tracks, and unavailable entries")
     checkIdleAnalysisAfterCancellation()
 
     if (args.isNotEmpty()) {
         check(args.size == 1) { "Expected a scratch directory" }
-        checkNativeQueueBatch()
         val root = Files.createTempDirectory(Path.of(args.single()), "spotify-mix-")
         checkSpotifyDropInput(root, outgoing)
-        checkAuditionLoudness(root)
+        checkAuditionLoudness(Files.createDirectories(Path.of(args.single()).resolve("audition")))
         val a = synthesize(root.resolve("outgoing.wav"), 120.0, doubleArrayOf(196.0, 247.0, 294.0))
         val b = synthesize(root.resolve("incoming.wav"), 125.0, doubleArrayOf(294.0, 370.0, 440.0))
+        checkGeminiAudio(root, a, b, outgoing)
+        checkAutomaticGemini(root.resolve("automatic"), a, b, plan)
+        checkManualPresetCache(root.resolve("presets"), a.toString(), b.toString())
         checkLiveTempo(a, tempo)
         checkDataLifecycle(root, a, plan)
         validateCache(root.resolve("cache"), a.toString(), b.toString())
@@ -97,6 +87,188 @@ fun main(args: Array<String>) {
             verifyProgressiveBeats(root.resolve("ai"), a.toString(), b.toString())
         }
     }
+}
+
+/** Exercise the packaged JNA encoder and all upload paths without a key or network request. */
+private fun checkAutomaticGemini(root: Path, a: Path, b: Path, plan: Plan) {
+    val options = AutomaticSettings(cacheOnly = true, sections = false)
+    check(AutomaticSettings.read("Fusion") == null)
+    check(AutomaticSettings.read(options.selection) == options)
+    check(AutomaticSettings.read("Gemini/0/false") == options)
+    check(AutomaticSettings.read("Gemini/200/true") == AutomaticSettings())
+    check(AutomaticSettings.read("Gemini/online/true") == AutomaticSettings())
+    check(AutomaticSettings.read("Gemini/-1/true") == null)
+    val db = GeminiCache(root.resolve("gemini.sqlite3"))
+    val day = java.time.LocalDate.of(2026, 1, 1)
+    check(!db.reserveEmbedding(0, day) && db.reserveEmbedding(1, day))
+    db.clear()
+    check(!db.reserveEmbedding(1, day) && db.embeddingUsage(day) == 1)
+    check(db.reserveEmbedding(1, day.plusDays(1)))
+    val mode = AnalysisAlgorithm.Legacy
+    val gains = PreviewGains()
+    val (key, sectionKey) = DspTrackCache(root).use { tracks ->
+        val first = tracks.source(a.toString())
+        val second = tracks.source(b.toString())
+        val id = AutomaticTransition.key(first, second, mode, gains, false)
+        check(id != AutomaticTransition.key(second, first, mode, gains, false))
+        check(id != AutomaticTransition.key(first, second, mode, gains, true))
+        check(id != AutomaticTransition.key(first, second, mode, PreviewGains(-3f), false))
+        id to AutomaticTransition.key(first, second, mode, gains, true)
+    }
+    db.writeBinary(GeminiCache.Store.Automatic, key, AutomaticTransition.pack(plan))
+    val worker = Worker(root)
+    try {
+        val result = runBlocking {
+            val pair = PairSnapshotKey("1:AB", a.toString(), b.toString(), MixAlgorithm.Spotify, mode)
+            val editor = EditorAutomaticTransition()
+            editor.load(worker, pair, options, gains, isCurrent = { true }) {
+                check(editor.plan == null)
+            }
+            check(editor.plan == plan && !editor.busy)
+            // A legacy result for either analysis range is now reusable. Start the sharing test cold.
+            check(worker.cachedPresets(pair, gains, true)?.candidates?.single()?.plan == plan)
+            db.clear()
+            val advice = PairAdvice(StructurePlanning.Style.entries.associateWith { .1 }, .2, .3, .4, .5)
+            val choices = listOf(FusionCandidate("旋律衔接", plan, advice), FusionCandidate("自然衔接", plan.originalSpeed()))
+            val sections = options.copy(sections = true)
+            val started = CompletableDeferred<Unit>()
+            val playback = async {
+                worker.automaticTransitions(pair.pathA, pair.pathB, mode, gains,
+                    AutomaticRequest(sections) { started.complete(Unit) }) {
+                    // Supply a completed analysis without sending a network request.
+                    db.writeBinary(GeminiCache.Store.Automatic, sectionKey, AutomaticTransition.packCandidates(choices))
+                }
+            }
+            started.await()
+            val following = EditorAutomaticTransition()
+            following.load(worker, pair, sections, gains, isCurrent = { true }) {}
+            val shared = checkNotNull(playback.await())
+            check(shared === following.result && shared.candidates == choices && following.plan == plan)
+            val reopened = EditorAutomaticTransition()
+            reopened.load(worker, pair, sections, gains, isCurrent = { true }) {}
+            check(reopened.result?.candidates == choices && reopened.plan == plan)
+            println("PASS Gemini playback and editor share the recommendation and cached alternatives")
+            db.writeBinary(GeminiCache.Store.Automatic, key, AutomaticTransition.pack(plan))
+            worker.generateTransitions(a.toString(), b.toString(), null, null, null, gains,
+                automatic = AutomaticRequest(options) {})
+        }
+        check(result?.candidates?.single()?.plan == plan && result.cacheHits == 1)
+        println("PASS Gemini settings migration, tempo round-trip, offline reuse and embedding limit")
+    } finally {
+        worker.stop()
+    }
+}
+
+private fun checkManualPresetCache(root: Path, a: String, b: String) = runBlocking {
+    val db = GeminiCache(root.resolve("gemini.sqlite3"))
+    val pair = PairSnapshotKey("1:AB", a, b, MixAlgorithm.Original)
+    val gains = PreviewGains()
+    // Supply only the audio judgments. The manual path must still rank and persist the presets.
+    DspTrackCache(root).use { tracks ->
+        fun regions(path: String, outgoing: Boolean): List<GeminiStructure> {
+            val (profile, features) = tracks.mix(path)
+            val levels = MixLoudness(profile, features)
+            val edge = GeminiStructure(profile, levels, 72_000L, outgoing)
+            val middle = SectionSearch.find(profile, features, edge, outgoing)
+            return listOfNotNull(edge, middle?.let { GeminiStructure(profile, levels, 72_000L, outgoing, it.time) })
+        }
+        fun cells(region: GeminiStructure) = listOf(MusicCell(region.start, region.end, .1, .8, .2, .7, .6, .2))
+        val advice = PairAdvice(StructurePlanning.Style.entries.associateWith { .1 }, .2, .1, .1, .1)
+        val heads = regions(b, false)
+        for (tail in regions(a, true)) for (head in heads) {
+            val key = GeminiPair(tail, head).key(tracks.source(a), tracks.source(b))
+            db.writeBinary(GeminiCache.Store.Pair, key, PairAssessment(cells(tail), cells(head), advice).pack())
+        }
+    }
+    val manual = Worker(root)
+    val generated = try {
+        checkNotNull(manual.generateTransitions(a, b, 72_000L, 72_000L, null, gains))
+    } finally {
+        manual.stop()
+    }
+    check(generated.candidates.isNotEmpty())
+    check(generated.sourceLabel == "已复用 Gemini 分析结果，在本机重新计算过渡")
+    val reopened = Worker(root)
+    try {
+        for (mode in MixAlgorithm.entries) {
+            val editor = EditorAutomaticTransition()
+            editor.restoreCards(reopened, pair.copy(mode = mode), gains, false)
+            check(editor.result?.candidates == generated.candidates && editor.plan == null)
+            check(editor.result?.sourceLabel == "已复用之前生成的 Gemini 过渡方案")
+        }
+        check(reopened.cachedPresets(pair.copy(pathA = b, pathB = a), gains, false) == null)
+        val playback = reopened.automaticTransitions(a, b, AnalysisAlgorithm.Ai, PreviewGains(-3f),
+            AutomaticRequest(AutomaticSettings(cacheOnly = true, sections = false)) {}) { error("Unexpected analysis: $it") }
+        checkNotNull(playback)
+        check(playback.candidates == generated.candidates && playback.clips == 0)
+        db.clear()
+        check(reopened.cachedPresets(pair, gains, true) == null)
+        println("PASS Gemini manual presets survive restart, restore silently in J/G and serve automatic playback")
+    } finally {
+        reopened.stop()
+    }
+}
+
+private fun checkGeminiAudio(root: Path, a: Path, b: Path, profile: DspProfile) {
+    val levels = MixLoudness(profile, null)
+    val tail = GeminiStructure(profile, levels, 60_000, true)
+    val head = GeminiStructure(profile, levels, 60_000, false)
+    val pair = GeminiPair(tail, head).request(a.toString(), b.toString(), true, true)
+    fun verify(body: ByteArray, count: Int): ByteArray {
+        val input = Json.parseToJsonElement(body.decodeToString()).jsonObject.getValue("input").jsonArray
+        val clips = input.map { it.jsonObject }.filter { it.getValue("type").jsonPrimitive.content == "audio" }
+        check(clips.size == count)
+        return clips.map { clip ->
+            check(clip.getValue("mime_type").jsonPrimitive.content == "audio/opus")
+            val bytes = Base64.getDecoder().decode(clip.getValue("data").jsonPrimitive.content)
+            check(bytes.decodeToString(0, 4) == "OggS" && bytes.decodeToString(28, 36) == "OpusHead")
+            val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            check(header.get(37).toInt() == 2 && header.getInt(40) == 48_000)
+            // Each 20 ms audio packet at 64 kbps occupies one 160-byte Ogg segment.
+            var offset = 0
+            var packets = 0
+            while (offset < bytes.size) {
+                val segments = bytes[offset + 26].toInt() and 255
+                var size = 27 + segments
+                for (index in 0 until segments) {
+                    val length = bytes[offset + 27 + index].toInt() and 255
+                    if (header.getInt(offset + 18) >= 2) {
+                        check(length == 160) { "Unexpected Opus segment size: $length" }
+                        packets++
+                    }
+                    size += length
+                }
+                offset += size
+            }
+            check(offset == bytes.size && packets in 1400..1402) { "Unexpected packet count: $packets" }
+            bytes
+        }.first()
+    }
+    val opus = Files.write(root.resolve("decision.opus"), verify(pair, 2))
+    val decoded = DspPcm.read(opus.toString(), 48_000, 2)
+    check(abs(decoded.size / 2 - 28 * 48_000) < 960 && decoded.any { abs(it) > 0.01f })
+    val source = DspTrackCache.Source(a, Files.size(a), 0)
+    val clip = EmbeddingIndex.Clip(source, 0, 20_000)
+    check(clip.id != source.key("gemini-embedding-2:mono16-v1:3072:0:20000"))
+    val embedding = clip.request()
+    val parts = Json.parseToJsonElement(embedding.decodeToString()).jsonObject.getValue("content").jsonObject.getValue("parts")
+    val data = parts.jsonArray.single().jsonObject.getValue("inline_data").jsonObject
+    check(data.getValue("mime_type").jsonPrimitive.content == "audio/mpeg")
+    val mp3 = Base64.getDecoder().decode(data.getValue("data").jsonPrimitive.content)
+    // MPEG-1 Layer III at 128 kbps and 48 kHz has 384 bytes per 1152-sample frame.
+    val frameBytes = 384
+    check(mp3.size % frameBytes == 0 && mp3.size / frameBytes in 834..837) { "MP3 size: ${mp3.size}" }
+    val frames = ByteBuffer.wrap(mp3)
+    for (offset in mp3.indices step frameBytes) {
+        val header = frames.getInt(offset)
+        check((header ushr 16) == 0xfffb && (header ushr 10 and 63) == 0b100101 && (header ushr 6 and 3) <= 1) {
+            "Unexpected MP3 header at $offset: ${header.toUInt().toString(16)}"
+        }
+    }
+    val mp3File = Files.write(root.resolve("embedding.mp3"), mp3)
+    val audio = DspPcm.read(mp3File.toString(), 48_000, 2)
+    check(abs(audio.size / 2 - 20 * 48_000) < 4 * 1152 && audio.any { abs(it) > 0.01f })
+    println("PASS Decision 2 Opus 64 kbps, pair request ${pair.size} bytes, Embedding MP3 48 kHz stereo CBR 128 kbps, request ${embedding.size} bytes")
 }
 
 private fun checkIdleAnalysisAfterCancellation() {
@@ -162,8 +334,8 @@ private fun checkPreviewMasterVolume() {
 }
 
 private fun checkAuditionLoudness(root: Path) {
-    fun tone(name: String, amplitude: Double): String {
-        val frames = 48_000 * 7
+    fun tone(name: String, amplitude: Double, seconds: Int = 7): String {
+        val frames = 48_000 * seconds
         val pcm = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN)
         repeat(frames) { i ->
             val level = sin(2.0 * PI * 440.0 * i / 48_000) * amplitude
@@ -201,60 +373,74 @@ private fun checkAuditionLoudness(root: Path) {
     check(abs(rms(adjusted, before) / rms(raw, before) - 0.5) < 0.01)
     check(abs(rms(adjusted, after) / rms(raw, after) - 2.0) < 0.01)
     check(AuditionLoudness(balanceEnabled = true, gainA = -3f).gains == PreviewGains(-3f, 0f))
-    check(natural.explanation(-12.0, -24.0).contains("− A -12.0 dB"))
+    check(natural.explanation(-12.0, -24.0).contains("− A -12.0dB"))
     val protected = DspPreview.render(a, b, 7.0, plan, window, PreviewGains(16f))
     val pcm = ByteBuffer.wrap(protected).order(ByteOrder.LITTLE_ENDIAN).apply { position(44) }
     var peak = 0
     while (pcm.hasRemaining()) peak = maxOf(peak, abs(pcm.short.toInt()))
     check(peak <= 29_210) { "Audition limiter exceeded -1 dBTP: $peak" }
     println("PASS audition preserves source loudness with balance off, applies ReplayGain with balance on, and limits peaks")
-}
 
-private fun checkNativeQueueBatch() = runBlocking {
-    val loader = HostPlayback::class.java.classLoader
-    val symbols = HostSymbols.read(HostSymbols.source(loader), loader)
-    val config = symbols.resolve(symbols.named("com.xuncorp.voxzen.util.AppConfig"))
-    check(config.getMethod("getVolume").returnType == Float::class.javaPrimitiveType)
-    val queue = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueue")
-    val item = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueueItem")
-    val state = symbols.named("com.xuncorp.spc.core.queue.PlaybackQueueState")
-    val nativeQueue = symbols.resolve(queue).getConstructor().newInstance()
-    val queueStates = symbols.method(queue.method("test native queue state") {
-        it.isPublic && it.symbol.descriptor == "()Lkotlinx/coroutines/flow/StateFlow;"
-    }.symbol)
-    val setQueue = symbols.method(queue.method("test initialize native queue") {
-        it.isPublic && it.symbol.descriptor == "(Ljava/util/List;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;"
-    }.symbol)
-    val itemId = symbols.field(item.dataField("id", "I"))
-    val normalQueue = symbols.field(state.dataField("normalQueue", "Ljava/util/List;"))
-    val normalIndex = symbols.field(state.dataField("normalIndex", "I"))
-    val tracks = listOf("played", "current", "next", "later", "last")
-    suspendCoroutineUninterceptedOrReturn<Any?> { setQueue.invoke(nativeQueue, tracks, 1, it) }
+    // Both decks end exactly at EOF but use different amounts of source audio.
+    // Include another audition so neither stretch starts at the shared buffer's origin.
+    val tempo = checkNotNull(MixTempo.fit(List(9) { it * 250 }, List(9) { it * 240 }))
+    val mapped = Plan(5.0, 5.08, 240.0, 250.0, 2, "mix-power", false, .5, snap = true, tempo = tempo)
+    val mappedWindow = checkNotNull(mapped.window(7000, 7000))
+    val both = listOf(window, mappedWindow)
+    val shared = DspPreview.Sources(a, b, 7.0, both)
+    val solo = DspPreview.Sources(a, b, 7.0, listOf(mappedWindow))
+    val mix = DspPreview.mix(shared, mapped, mappedWindow, balanced.gains)
+    check(mix.frames == mix.before + mix.overlap && mix.overlap == 1955 * 48)
+    check(mix.samples.contentEquals(DspPreview.mix(solo, mapped, mappedWindow, balanced.gains).samples))
+    val renderer = RenderedMixScorer(a, b, 7.0)
+    renderer.prepare(both)
+    check(renderer.cost(mapped, mappedWindow, balanced.gains).isFinite() && renderer.rendered == 1)
+    println("PASS shared tempo render matches standalone preview at both source ends")
 
-    val states = queueStates.invoke(nativeQueue) as StateFlow<*>
-    val original = normalQueue.get(states.value) as List<*>
-    val ids = original.map(itemId::getInt)
-    val initial = QueueOrder(ids, 1, false)
-    val indices = listOf(0, 1, 4, 3, 2)
-    val target = indices.map(ids::get)
-    val batch = HostQueueBatch(symbols, queue, itemId, queueStates)
-    val publications = mutableListOf<Any?>()
-    val collector = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
-        states.collect { publications.add(it) }
+    // A remote entry must use its own PCM origin even when the same A tail
+    // also competes against the start of B.
+    val longB = tone("distant.wav", .1, 147)
+    val overlay = Plan(3.0, 119.1, 120.0, 109.0, 4, "full-overlap", true, .375, filter = "low-in")
+    val late = checkNotNull(overlay.window(7000, 147000))
+    val comparison = RenderedMixScorer(a, longB, 147.0)
+    comparison.prepare(listOf(window, late))
+    val combined = comparison.cost(overlay, late, natural.gains)
+    check(combined.isFinite() && comparison.rendered == 1)
+    comparison.prepare(listOf(late))
+    check(comparison.cost(overlay, late, natural.gains) == combined)
+    println("PASS distant overlay scoring matches isolated rendering")
+
+    // Identical per-track levels and spectra, but one pair cancels at the handoff.
+    // A feature-only estimator cannot distinguish these two mixes.
+    val inverted = tone("inverted.wav", -0.4)
+    // Moving B by an extra millisecond turns 440 Hz almost back into phase.
+    val later = plan.copy(cueA = 4.0, cueB = 1.001)
+    val laterWindow = checkNotNull(later.window(7_000, 7_000))
+    val aligned = RenderedMixScorer(a, a, 7.0)
+    val opposed = RenderedMixScorer(a, inverted, 7.0)
+    val windows = listOf(window, laterWindow)
+    aligned.prepare(windows)
+    opposed.prepare(windows)
+    val stable = aligned.cost(plan, window, natural.gains)
+    val dip = opposed.cost(plan, window, natural.gains)
+    check(dip > stable + .1) { "Phase cancellation missed: stable=$stable dip=$dip" }
+    val shifted = opposed.cost(later, laterWindow, natural.gains)
+    check(shifted + .1 < dip && opposed.rendered == 2)
+    val limited = aligned.cost(plan, window, PreviewGains(12f, 12f))
+    check(limited > stable + .1)
+    println("PASS rendered mix scoring: stable=$stable dip=$dip shifted=$shifted limited=$limited")
+
+    val fixture = FusionFixture(root)
+    val estimates = fixture.generate(null)
+    val scorer = fixture.renderer()
+    val ranked = fixture.generate(scorer)
+    check(estimates.first().plan.cueB == .0 && ranked.first().plan.cueB == 1.001) {
+        "Expected a different entry after rendering: $estimates -> $ranked"
     }
-    try {
-        check(batch.reorder(nativeQueue, initial, target) { false } == null)
-        check(batch.reorder(nativeQueue, initial, target) { true } == QueueReorderOutcome(true, 1))
-        val after = states.value
-        val ordered = normalQueue.get(after) as List<*>
-        check(normalIndex.getInt(after) == 1)
-        check(indices.indices.all { ordered[it] === original[indices[it]] })
-        check(batch.reorder(nativeQueue, initial, target) { true } == QueueReorderOutcome(false, 0))
-        check(publications.size == 2 && publications.last() === after) { "Native queue published more than once" }
-    } finally {
-        collector.cancel()
-    }
-    println("PASS native upcoming reorder preserves the current entry and publishes once")
+    check(scorer.rendered in 2..25)
+    val truncated = RenderedMixScorer(a, tone("truncated.wav", .1, 1), 7.0)
+    check(fixture.generate(truncated) == estimates && truncated.rendered == 0)
+    println("PASS actual mix reranks entry points and truncated input restores the full estimate order")
 }
 
 private fun checkDirectedEdges() {
@@ -263,23 +449,16 @@ private fun checkDirectedEdges() {
     val outgoing = legacy.copy(outroBpm = 124.0, outroKey = key("2B"))
     val third = legacy.copy(introBpm = 80.0, introKey = key("10B"))
     val second = legacy.copy(introBpm = 124.0, introKey = key("2B"), outroBpm = 80.0, outroKey = key("10B"))
-    val summaries = listOf(outgoing, third, second).mapIndexed { index, profile ->
-        SpotifyMixPlanning.sequenceTrack(index, profile, null)
-    }
-    val ordered = SpotifyMixPlanning.sequence(summaries, anchorFirst = true)
-    check(ordered.all == listOf(0, 2, 1) && ordered.weakLinks == 0) { ordered }
-
-    val originalOrdered = DspPlanning.sequence(listOf(outgoing, third, second), anchorFirst = true)
-    check(originalOrdered.all == listOf(0, 2, 1) && originalOrdered.weakLinks == 0) { originalOrdered }
+    fun audio(profile: DspProfile) = AutomaticSongRanking.Audio(SpotifyMixPlanning.trackEdges(profile, null), null)
+    val source = audio(outgoing)
+    check(source.penalty(audio(second)) < source.penalty(audio(third)))
 
     check(Plan.canAlignBeatMatch(70.0, 140.0, 4) && Plan.canAlignBeatMatch(120.0, 60.0, 4))
     check(!Plan.canAlignBeatMatch(120.0, 93.0, 4))
-    val halfDoublePair = listOf(legacy.copy(outroBpm = 70.0, outroKey = key("8B")),
-        legacy.copy(introBpm = 140.0, introKey = key("8B"))).mapIndexed { i, p ->
-        SpotifyMixPlanning.sequenceTrack(i, p, null)
-    }
-    check(SpotifyMixPlanning.sequence(halfDoublePair, anchorFirst = true).weakLinks == 0)
-    println("PASS directed G/J sequencing uses each outgoing tail and incoming intro, including half/double beat alignment")
+    val slow = audio(legacy.copy(outroBpm = 70.0))
+    val fast = audio(legacy.copy(introBpm = 140.0))
+    check(slow.penalty(fast) < slow.penalty(audio(third)))
+    println("PASS next-song audio scoring uses directed edges and half/double beat alignment")
 }
 
 private fun checkPhraseAndForegroundSeparation() {
@@ -534,50 +713,6 @@ private fun checkQuietProgramAndGainCurves() {
     println("PASS short-term analysis recognizes quiet audio, and automatic envelopes retain mix power")
 }
 
-private fun checkOriginalQueueAnchor() {
-    val current = fixture(129.0, "9B").first.copy(lufs2s = DoubleArray(60) { if (it >= 52) -2.0 else -14.0 })
-    val upcoming = listOf(120.0, 123.0, 126.0).map { fixture(it, "9B").first }
-    val profiles = listOf(current) + upcoming
-
-    val unanchored = DspPlanning.sequence(profiles)
-    check(unanchored.all == listOf(1, 2, 3, 0)) { unanchored }
-    val anchored = DspPlanning.sequence(profiles, anchorFirst = true)
-    check(anchored.all == listOf(0, 3, 2, 1) && anchored.weakLinks == 0) { anchored }
-
-    for (unavailable in listOf(null, current.copy(bpmConfidence = 0.1))) {
-        val result = DspPlanning.sequence(listOf(unavailable) + upcoming, anchorFirst = true)
-        check(result.all.first() == 0 && result.all.sorted() == profiles.indices.toList()) { result }
-    }
-    println("PASS original queue sequencing optimizes the first transition from the playing track")
-}
-
-private fun checkQueueReordering() = runBlocking {
-    val initial = QueueOrder(listOf(43, 3, 51, 52, 19, 24), currentIndex = 1, shuffled = false)
-    val target = listOf(43, 3, 24, 51, 19, 52)
-    var state = initial
-    val outcome = applyUpcomingQueueOrder(initial, target, { state }) { before, from, to ->
-        check(from >= initial.fixedPrefix && to >= initial.fixedPrefix)
-        state = before.copy(ids = before.ids.toMutableList().apply { add(to, removeAt(from)) })
-        state
-    }
-    check(outcome.complete && outcome.moves == 2 && state.ids == target && state.currentIndex == initial.currentIndex)
-
-    val stale = applyUpcomingQueueOrder(initial, target, { state }) { _, _, _ -> error("Stale reorder must not move") }
-    check(!stale.complete && stale.moves == 0)
-    state = initial
-    val duringPlaybackChange = applyUpcomingQueueOrder(initial, target, { state }) { before, from, to ->
-        state = before.copy(
-            ids = before.ids.toMutableList().apply { add(to, removeAt(from)) }, currentIndex = 2
-        )
-        state
-    }
-    check(!duringPlaybackChange.complete && state.currentIndex == 2)
-    val shuffled = initial.copy(shuffled = true)
-    val skipped = applyUpcomingQueueOrder(shuffled, target, { shuffled }) { _, _, _ -> error("Shuffle must not move") }
-    check(!skipped.complete && skipped.moves == 0)
-    println("PASS current queue keeps its playback anchor and stops on stale order or playback changes")
-}
-
 private fun fixture(bpm: Double, key: String, activity: Float = 0.08f): Pair<DspProfile, DspMixFeatures> {
     val duration = 120.0
     val times = DoubleArray((duration * bpm / 60).toInt()) { it * 60 / bpm }
@@ -710,6 +845,15 @@ private fun checkDataLifecycle(root: Path, audio: Path, plan: Plan) {
     val library = PlanLibrary(root.resolve("library.sqlite3"))
     val key = pairKey("old-a", "old-b")
     val pair = SavedPairTracks(SavedTrack("a", "A", "artist"), SavedTrack("b", "B", "artist"))
+    val upcoming = UpcomingTransition(PlaybackTrack("old-a", "a"), PlaybackTrack("old-b", "b"))
+    val active = mapOf(key to plan)
+    val sources = mapOf(key to pair)
+    check(upcoming.hasSavedPlan(active, sources))
+    check(!upcoming.hasSavedPlan(emptyMap(), sources))
+    check(!upcoming.hasSavedPlan(active, emptyMap()))
+    check(!upcoming.copy(to = PlaybackTrack("old-b", "replacement")).hasSavedPlan(active, sources))
+    check(!UpcomingTransition(upcoming.to, upcoming.from).hasSavedPlan(active, sources))
+    println("PASS saved transition protection requires active plan, matching sources and direction")
     val original = mapOf(key to SavedTransition(plan, pair))
     val loaded = library.load { original }
     PluginDatabase.open(root.resolve("library.sqlite3")).use { db ->

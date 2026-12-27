@@ -58,27 +58,29 @@ internal object SpotifyMixPlanning {
 
         val out = Deck(a, x, dropsA)
         val into = Deck(b, y, dropsB)
-        val match = search(out, into, Grid.Downbeat) ?: search(out, into, Grid.Beat)
+        val match = search(out, into, Grid.Downbeat, intArrayOf(4, 2, 8, 1))
+            ?: search(out, into, Grid.Beat, intArrayOf(4, 2, 1))
             ?: return SpotifySpectralHandoff.plan(a, b, x, y, "原速拍点漂移过大或可用拍点窗口不足")
         val chosen = match.candidate
         val plan = chosen.plan
         val rhythm = if (chosen.ratio.straight) match.grid.label else "倍半速${match.grid.label}"
         val timing = if (plan.beatTempo != null) {
-            String.format(Locale.ROOT, "逐拍保调变速 %.1f → %.1f BPM", plan.bpmA, plan.bpmB)
-        } else String.format(Locale.ROOT, "原速偏差最大 %.0f ms", chosen.drift * 1000)
+            String.format(Locale.ROOT, "逐拍保调变速%.1f → %.1fBPM", plan.bpmA, plan.bpmB)
+        } else String.format(Locale.ROOT, "原速偏差最大%.0fms", chosen.drift * 1000)
         return DspRecommendation(plan, listOf(
-            "G算法 · 比较 ${match.compared} 组${rhythm}窗口，按音色、和声、响度、人声、段落与 Drop 归一化选点",
-            String.format(Locale.ROOT, "A %.3fs → B %.3fs，%d 小节，%s", plan.cueA, plan.cueB, plan.bars, timing),
-            String.format(Locale.ROOT, "人声重叠代理 %.0f%% / 低频重叠 %.0f%% · %s + %s + %s",
+            "G算法\u2002比较${match.compared}组${rhythm}窗口，按音色、和声、响度、人声、段落与 Drop 归一化选点",
+            String.format(Locale.ROOT, "A %.3fs → B %.3fs，%d小节，%s", plan.cueA, plan.cueB, plan.bars, timing),
+            String.format(Locale.ROOT, "人声重叠代理%.0f%% / 低频重叠%.0f%%\u2002%s + %s + %s",
                 chosen.vocalOverlap * 100, chosen.bass * 100, Plan.volumes.getValue(plan.volume), plan.eq, plan.filter)
         ))
     }
 
-    private fun search(out: Deck, into: Deck, grid: Grid): Match? {
+    private fun search(
+        out: Deck, into: Deck, grid: Grid, lengths: IntArray
+    ): Match? {
         var compared = 0
         var best: Candidate? = null
         var bestCost = Double.POSITIVE_INFINITY
-        val lengths = if (grid == Grid.Downbeat) intArrayOf(4, 2, 8, 1) else intArrayOf(4, 2, 1)
         val ratios = listOf(BeatRatio(1, 1), BeatRatio(1, 2), BeatRatio(2, 1))
         val entrances = mutableMapOf<Int, List<Span>>()
         for (bars in lengths) {
@@ -114,10 +116,11 @@ internal object SpotifyMixPlanning {
                     if (score >= localBest) break
                     val blend = SpotifyBlendCost.estimate(candidate.plan, out.levels, into.levels,
                         out.features, into.features)
+                    val total = candidate.absolute + candidate.penalty + blend
                     if (score + blend < localBest) {
                         localBest = score + blend
                         winner = candidate
-                        absoluteCost = candidate.absolute + candidate.penalty + blend
+                        absoluteCost = total
                     }
                 }
                 if (winner != null && absoluteCost < bestCost) {
@@ -340,10 +343,9 @@ internal object SpotifyMixPlanning {
         val voice: Double = 0.0
     )
 
-    data class Track(val index: Int, val reliable: Boolean, val intro: EdgeProfile, val outro: EdgeProfile) :
-        PlaylistTrackSummary
+    data class Track(val reliable: Boolean, val intro: EdgeProfile, val outro: EdgeProfile)
 
-    fun sequenceTrack(index: Int, profile: DspProfile, features: DspMixFeatures?): Track {
+    fun trackEdges(profile: DspProfile, features: DspMixFeatures?): Track {
         val levels = MixLoudness(profile, features)
         val start = if (levels.detailed) levels.audibleStart else features?.audibleStart ?: 0.0
         val end = if (levels.detailed) levels.audibleEnd else features?.audibleEnd ?: profile.duration
@@ -356,11 +358,8 @@ internal object SpotifyMixPlanning {
         }
         val intro = edge(start, minOf(start + span, end), profile.introBpm, profile.introKey)
         val outro = edge(maxOf(start, end - span), end, profile.outroBpm, profile.outroKey)
-        return Track(index, profile.bpmConfidence >= 0.35, intro, outro)
+        return Track(profile.bpmConfidence >= 0.35, intro, outro)
     }
-
-    fun sequence(input: List<Track?>, anchorFirst: Boolean = false): PlaylistSequenceResult =
-        SpotifySequencing.sequence(input, anchorFirst)
 
     private fun cueMillis(seconds: Double) = kotlin.math.round(seconds * 1000.0).toLong()
 }

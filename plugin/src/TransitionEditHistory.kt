@@ -18,6 +18,7 @@ internal class TransitionEditHistory {
     private val past = mutableStateListOf<TransitionEdit>()
     private val future = mutableStateListOf<TransitionEdit>()
     private var gestureStart by mutableStateOf<TransitionEdit?>(null)
+    val editingGesture get() = gestureStart != null
     var selection by mutableStateOf(TransitionSelection())
         private set
     val canUndo get() = gestureStart == null && past.isNotEmpty()

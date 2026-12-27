@@ -21,6 +21,13 @@ internal class MixTempo private constructor(
 ) {
     val duration get() = output.last() / 1000.0
     fun sourceSeconds(outgoing: Boolean) = (if (outgoing) a else b).last() / 1000.0
+    fun writeGrid(stream: java.io.DataOutput) {
+        check(!legacy)
+        stream.writeByte(a.size)
+        a.forEach(stream::writeInt)
+        b.forEach(stream::writeInt)
+    }
+    fun sourceOffset(phase: Double, outgoing: Boolean) = sourcePhase(phase, outgoing) * sourceSeconds(outgoing)
     fun fitsSources(remainingAms: Long, remainingBms: Long) =
         remainingAms >= a.last() && remainingBms >= b.last()
 

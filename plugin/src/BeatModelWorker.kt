@@ -67,6 +67,7 @@ internal class BeatModelWorker(private val runtimeRoot: Path) {
                     if (Thread.interrupted() || closed) {
                         throw InterruptedException("Beat model inference interrupted").apply { initCause(failure) }
                     }
+                    AutoMixLog.failure("Beat This! 推理 cpuOnly=$cpuOnly", failure)
                 }
                 killProcessLocked()
                 if (cpuOnly) return null

@@ -54,7 +54,8 @@ internal enum class TransitionParameter(val label: String, val hasCurve: Boolean
 internal class ParameterMenuPosition(
     private val gap: Int,
     private val margin: Int,
-    private val preferBelow: Boolean = false
+    private val preferBelow: Boolean = false,
+    private val alignEnd: Boolean = false
 ) : PopupPositionProvider {
     override fun calculatePosition(
         anchorBounds: IntRect,
@@ -66,9 +67,10 @@ internal class ParameterMenuPosition(
         val maxY = (windowSize.height - popupContentSize.height - margin).coerceAtLeast(0)
         val minX = minOf(margin, maxX)
         val minY = minOf(margin, maxY)
-        val anchorX = when (layoutDirection) {
-            LayoutDirection.Ltr -> anchorBounds.left
-            LayoutDirection.Rtl -> anchorBounds.right - popupContentSize.width
+        val anchorX = if ((layoutDirection == LayoutDirection.Ltr) == alignEnd) {
+            anchorBounds.right - popupContentSize.width
+        } else {
+            anchorBounds.left
         }
         val above = anchorBounds.top - gap - popupContentSize.height
         val below = anchorBounds.bottom + gap

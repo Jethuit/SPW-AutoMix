@@ -39,7 +39,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.BasicButton
 import com.moriafly.salt.ui.ButtonColors
 import com.moriafly.salt.ui.ControlSize
@@ -70,7 +69,7 @@ internal fun PlaylistToolbar(
             val expanded = !pageClosing && pickerOpen && canPick
             ToolbarButton(
                 title = current?.title ?: "选择歌单",
-                detail = current?.let { "${it.members.size} 首" },
+                detail = current?.let { "${it.members.size}首" },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = canPick && playlists.isNotEmpty(),
                 dropdown = true,
@@ -114,7 +113,7 @@ private fun ToolbarButton(
     BasicButton(
         onClick = onClick,
         modifier = modifier
-            .height(34.dp)
+            .height(with(LocalDensity.current) { maxOf(34.dp, subStyle.lineHeight.toDp() + 12.dp) })
             .onPointerEvent(PointerEventType.Enter) { hovered = true }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
             .then(if (description == null) Modifier else Modifier.semantics { contentDescription = description }),
@@ -144,7 +143,7 @@ private fun ToolbarButton(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            detail?.let { BasicText(it, style = subStyle.copy(color = colors.subText), maxLines = 1) }
+            detail?.let { BasicText(it, style = LocalSkin.current.type.secondary.copy(color = colors.subText), maxLines = 1) }
             if (dropdown) {
                 Canvas(Modifier.size(8.dp, 5.dp)) {
                     val edgeY = if (expanded) size.height else 0f
@@ -287,7 +286,7 @@ private fun PlaylistPickerPopup(
                 itemsIndexed(matches, key = { _, playlist -> playlist.id }) { index, playlist ->
                     ToolbarOption(
                         title = playlist.title,
-                        detail = "${playlist.members.size} 首",
+                        detail = "${playlist.members.size}首",
                         checked = playlist.id == current?.id,
                         highlighted = index == activeIndex
                     ) {
@@ -354,8 +353,8 @@ private fun ToolbarOption(
             val titleStyle = subStyle.copy(color = if (enabled) colors.text else colors.subText,
                 fontWeight = if (checked) FontWeight.Medium else subStyle.fontWeight)
             BasicText(title, style = titleStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            description?.let { BasicText(it, style = subStyle.copy(color = colors.subText, fontSize = 10.sp)) }
+            description?.let { BasicText(it, style = LocalSkin.current.type.secondary.copy(color = colors.subText)) }
         }
-        detail?.let { BasicText(it, style = subStyle.copy(color = colors.subText), maxLines = 1) }
+        detail?.let { BasicText(it, style = LocalSkin.current.type.secondary.copy(color = colors.subText), maxLines = 1) }
     }
 }

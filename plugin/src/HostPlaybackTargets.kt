@@ -153,11 +153,13 @@ internal class HostQueueTargets(symbols: HostSymbols) {
         check(it.type == String::class.java) { "播放项属性已变化 · $name" }
     }
     val mediaId = mediaField(symbols, "id")
-    val mediaTitle = mediaField(symbols, "title")
-    val mediaArtist = mediaField(symbols, "artist")
     val mediaPath = mediaField(symbols, "path")
     private val shuffledMove = runCatching { HostShuffledQueueMove(symbols, controller, queueItemId) }.getOrNull()
     val canMoveShuffled: Boolean get() = shuffledMove != null
+    val canRemoveEntry: Boolean get() = shuffledMove?.canRemoveEntry == true
+
+    suspend fun removeEntry(state: Any, row: PlayingSlot): Boolean =
+        shuffledMove?.removeEntry(state, row) == true
 
     fun states(): StateFlow<*> = observe.invoke(instance.get(null)) as StateFlow<*>
     fun move(from: Int, to: Int) { move.invoke(instance.get(null), from, to) }
@@ -166,9 +168,6 @@ internal class HostQueueTargets(symbols: HostSymbols) {
     fun index(state: Any, shuffled: Boolean): Int = (if (shuffled) randomIndex else normalIndex).getInt(state)
     suspend fun moveShuffled(state: Any, id: Int, before: Int?): Boolean =
         shuffledMove?.move(state, id, before) == true
-
-    suspend fun reorderNative(initial: QueueOrder, target: List<Int>): QueueReorderOutcome? =
-        shuffledMove?.reorder(initial, target)
 
     fun isShuffled(state: Any) = (queueMode.get(state) as Enum<*>).name == "Random"
 
@@ -203,15 +202,46 @@ internal class HostShuffledQueueMove(symbols: HostSymbols, controller: HostType,
         moveBefore.declaringClass.classLoader).getField("Companion")
     private val remoteSession = remoteCompanion.type.getMethod("getCurrent")
 
-    private val batch = runCatching { HostQueueBatch(symbols, queue, itemId, queueStates) }.getOrNull()
-
     private fun isLocalPlayback() = remoteSession.invoke(remoteCompanion.get(null)) == null
+
+    // Resolve the same row identifier that SPW uses when applying RemoveQueueEntries.
+    // Removing by media ID alone could remove a different occurrence of the same song.
+    private val entryRemoval = runCatching {
+        val remove = serviceType.method("按队列行移除") {
+            it.isPublic && !it.isStatic && it.symbol.name.startsWith("removeQueueEntries\$") &&
+                it.symbol.descriptor == "($LIST$CONTINUATION)$OBJECT"
+        }
+        val predicate = serviceType.method("队列行标识") { method ->
+            method.symbol.returns == "Z" && method.calls.any {
+                it.owner.endsWith("/PlaybackCommand\$RemoveQueueEntries") && it.name == "getEntryIds"
+            }
+        }
+        val rowKey = predicate.calls.single { it.descriptor == "(I$STRING)$STRING" }
+        symbols.method(remove.symbol) to symbols.method(rowKey)
+    }.getOrNull()
+
+    val canRemoveEntry get() = entryRemoval != null && isLocalPlayback()
+
+    suspend fun removeEntry(state: Any, row: PlayingSlot): Boolean {
+        val (remove, rowKey) = entryRemoval ?: return false
+        val playbackService = service.get(null) ?: return false
+        val nativeQueue = playbackQueue.get(playbackService) ?: return false
+        val states = queueStates.invoke(nativeQueue) as StateFlow<*>
+        val id = rowKey.invoke(null, row.queueId, row.track.id) as String
+        if (!isLocalPlayback() || service.get(null) !== playbackService || states.value !== state) return false
+        // This service command acquires playbackQueueMutex itself.
+        suspendCoroutineUninterceptedOrReturn { continuation: Continuation<Unit> ->
+            try {
+                remove.invoke(playbackService, listOf(id), continuation)
+            } catch (failure: java.lang.reflect.InvocationTargetException) {
+                throw failure.targetException
+            }
+        }
+        return true
+    }
 
     suspend fun move(state: Any, id: Int, before: Int?): Boolean =
         withServiceQueue { nativeQueue -> moveBefore(nativeQueue, state, id, before, ::isLocalPlayback) } == true
-
-    suspend fun reorder(initial: QueueOrder, target: List<Int>): QueueReorderOutcome? =
-        withServiceQueue { nativeQueue -> batch?.reorder(nativeQueue, initial, target, ::isLocalPlayback) }
 
     private suspend fun <T> withServiceQueue(action: suspend (Any) -> T): T? {
         val playbackService = service.get(null) ?: return null

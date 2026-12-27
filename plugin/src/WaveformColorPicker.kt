@@ -30,7 +30,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.SaltTheme
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -491,7 +490,7 @@ private fun WaveformColorPickerPopup(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BasicText("HEX", style = subStyle.copy(color = colors.subText, fontSize = 11.sp))
+                BasicText("HEX", style = LocalSkin.current.type.secondary.copy(color = colors.subText))
                 Box(
                     Modifier
                         .weight(1f)

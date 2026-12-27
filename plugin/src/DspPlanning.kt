@@ -7,11 +7,12 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
-import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sin
 
-internal data class DspRecommendation(val plan: Plan, val reasons: List<String>)
+internal data class DspRecommendation(
+    val plan: Plan, val reasons: List<String>
+)
 
 internal object DspPlanning {
     private data class Entry(val cue: Double, val mainSection: Double?)
@@ -25,7 +26,7 @@ internal object DspPlanning {
         val bassOverlap: Double = 0.0
     ) {
         fun describe() = if (count == 0) "响度剖面不足，采用出入点附近的拍点" else format(
-            "比较 %d 组拍点组合，所选方案的重叠响度差 %.1f dB，低频重叠指标 %.0f%%",
+            "比较%d组拍点组合，所选方案的重叠响度差%.1fdB，低频重叠指标%.0f%%",
             count, levelGap, bassOverlap * 100.0
         )
     }
@@ -36,22 +37,6 @@ internal object DspPlanning {
         val level: DoubleArray,
         val bass: DoubleArray
     )
-    data class SequenceTrack(
-        val bpm: Double,
-        val reliable: Boolean,
-        val camelot: String?,
-        val introDb: Double,
-        val outroDb: Double,
-        val introBass: Double,
-        val outroBass: Double,
-        val introBpm: Double = bpm,
-        val outroBpm: Double = bpm,
-        val introCamelot: String? = camelot,
-        val outroCamelot: String? = camelot
-    ) : PlaylistTrackSummary
-    private data class Edge(val cost: Double, val from: Int, val to: Int)
-    private data class Chain(val indices: List<Int>, val cost: Double)
-
     fun transition(a: DspProfile, b: DspProfile): DspRecommendation {
         val intro = entry(b)
         val tail = outro(a)
@@ -124,19 +109,19 @@ internal object DspPlanning {
         val tempoReason = when {
             !reliable -> "至少一轨的拍网置信度不足，采用原速短淡化"
             alignment != null -> "按两轨 BPM 评估漂移，在原速下对齐交接$anchorLabel"
-            !shortCanAlign -> "原速下拍点漂移较大，采用 2 小节短淡化"
+            !shortCanAlign -> "原速下拍点漂移较大，采用2小节短淡化"
             else -> "可用区间无法对齐拍点，采用原速短淡化"
         }
         val reasons = buildList {
             add(format(
-                "节奏与拍网：A %.2f BPM（置信度 %.2f）→ B %.2f BPM（相对 A %+.1f%%），%s",
+                "节奏与拍网：A %.2fBPM（置信度%.2f）→ B %.2fBPM（相对 A %+.1f%%），%s",
                 bpmA, a.bpmConfidence, bpmB, (bpmB - bpmA) / bpmA * 100.0, tempoReason
             ))
-            val main = intro.mainSection?.let { format("B 约 %.1fs 进入持续主段，", it) }.orEmpty()
-            val handoff = if (alignment != null) format("双轨%s在过渡开始后 %.2fs 对齐，", anchorLabel, alignment.anchor)
+            val main = intro.mainSection?.let { format("B 约%.1fs进入持续主段，", it) }.orEmpty()
+            val handoff = if (alignment != null) format("双轨%s在过渡开始后%.2fs对齐，", anchorLabel, alignment.anchor)
                 else "按原速做短淡化，"
             add(format(
-                "切点：A 尾段收束 %.1fs / 淡出 %.1fs，%s%s选取 A=%.3fs → B=%.3fs（%d 小节，%.1fs 重叠）",
+                "切点：A 尾段收束%.1fs / 淡出%.1fs，%s%s选取 A=%.3fs → B=%.3fs（%d小节，%.1fs重叠）",
                 tail.bodyEnd, tail.fadeEnd, main, handoff, cueA, cueB, bars, overlap
             ))
             alignment?.let { add("候选评分：" + it.score.describe()) }
@@ -146,101 +131,11 @@ internal object DspPlanning {
                 else -> "（仅在交接半窗内扫频）"
             }
             add(format(
-                "频段与半窗滤波：A 退出低频占比 %.0f%% / B 进入低频占比 %.0f%%，采用 %s + %s + %s%s",
+                "频段与半窗滤波：A 退出低频占比%.0f%% / B 进入低频占比%.0f%%，采用 %s + %s + %s%s",
                 lowA * 100.0, lowB * 100.0, style.volume, style.eq, style.filter, filterDescription
             ))
         }
         return DspRecommendation(plan, reasons)
-    }
-
-    fun sequence(profiles: List<DspProfile?>, anchorFirst: Boolean = false): PlaylistSequenceResult =
-        sequenceSummaries(profiles.map { it?.let(::sequenceTrack) }, anchorFirst)
-
-    fun sequenceSummaries(tracks: List<SequenceTrack?>, anchorFirst: Boolean): PlaylistSequenceResult {
-        val anchor = 0.takeIf { anchorFirst && tracks.isNotEmpty() }
-        val tempos = tracks.indices.filter { tracks[it]?.reliable == true }
-            .sortedWith(compareBy({ requireNotNull(tracks[it]).introBpm }, { it }))
-        val introBpms = DoubleArray(tempos.size) { requireNotNull(tracks[tempos[it]]).introBpm }
-        val edges = buildList {
-            for (outgoing in tempos) {
-                checkInterrupted()
-                val a = requireNotNull(tracks[outgoing])
-                val minIntro = a.outroBpm * 0.96
-                val maxIntro = a.outroBpm * 1.04
-                var cursor = introBpms.binarySearch(minIntro).let { if (it >= 0) it else -it - 1 }
-                while (cursor > 0 && introBpms[cursor - 1] >= minIntro) cursor--
-                val candidates = ArrayList<Edge>()
-                while (cursor < tempos.size && introBpms[cursor] <= maxIntro) {
-                    val incoming = tempos[cursor++]
-                    if (incoming == outgoing) continue
-                    val b = requireNotNull(tracks[incoming])
-                    if (Plan.canAlign(a.outroBpm, b.introBpm, 4)) {
-                        candidates += Edge(sequenceCost(a, b), outgoing, incoming)
-                    }
-                }
-                if (candidates.size <= 25) {
-                    addAll(candidates)
-                } else {
-                    candidates.sortWith(compareBy(Edge::cost, Edge::to))
-                    addAll(candidates.subList(0, 25))
-                }
-            }
-        }
-
-        val parent = IntArray(tracks.size) { it }
-        val next = IntArray(tracks.size) { -1 }
-        val hasPrevious = BooleanArray(tracks.size)
-        val costs = DoubleArray(tracks.size)
-
-        fun root(index: Int): Int {
-            var i = index
-            while (parent[i] != i) {
-                parent[i] = parent[parent[i]]
-                i = parent[i]
-            }
-            return i
-        }
-
-        // Reserve the anchor's best successor before linking the rest of the queue.
-        val edgeOrder = compareBy<Edge>({ it.from != anchor }, Edge::cost, Edge::from, Edge::to)
-        for (edge in edges.sortedWith(edgeOrder)) {
-            if (edge.to == anchor || next[edge.from] >= 0 || hasPrevious[edge.to]) continue
-            val first = root(edge.from)
-            val second = root(edge.to)
-            if (first == second) continue
-            parent[second] = first
-            next[edge.from] = edge.to
-            hasPrevious[edge.to] = true
-            costs[edge.from] = edge.cost
-        }
-
-        val chains = tempos.filterNot { hasPrevious[it] }.map { start ->
-            val chain = ArrayList<Int>()
-            var cost = 0.0
-            var index = start
-            while (index >= 0) {
-                chain.add(index)
-                cost += costs[index]
-                index = next[index]
-            }
-            Chain(chain, cost)
-        }
-        val matched = chains.minWithOrNull(compareBy({ -it.indices.size }, Chain::cost, { it.indices.first() }))
-            ?.indices?.takeIf { it.size >= 2 }.orEmpty()
-        val anchoredChain = chains.firstOrNull { it.indices.first() == anchor }
-        val ordered = buildList {
-            if (anchor != null) addAll(anchoredChain?.indices ?: listOf(anchor))
-            for (chain in chains) {
-                if (chain !== anchoredChain) addAll(chain.indices)
-            }
-            addAll(tracks.indices.filter { it != anchor && tracks[it]?.reliable != true })
-        }
-        val weakLinks = ordered.zipWithNext().count { (from, to) ->
-            val a = tracks[from]
-            val b = tracks[to]
-            a == null || b == null || !a.reliable || !b.reliable || !Plan.canAlign(a.outroBpm, b.introBpm, 4)
-        }
-        return PlaylistSequenceResult(matched, ordered, tracks.count { it != null }, weakLinks)
     }
 
     private fun chooseAlignment(
@@ -389,46 +284,6 @@ internal object DspPlanning {
         val body = track.lufs2s.indexOfLast { it >= bodyThreshold }.takeIf { it >= 0 }
             ?.let { minOf(fade, it * 2.0 + 2.0) } ?: fade
         return Outro(body, fade)
-    }
-
-    fun sequenceTrack(track: DspProfile): SequenceTrack {
-        val entry = entry(track)
-        val outro = outro(track)
-        val introStart = maxOf(entry.cue, (entry.mainSection ?: entry.cue) - 4.0)
-        val outroStart = minOf(outro.bodyEnd, outro.fadeEnd - 8.0).coerceAtLeast(0.0)
-        fun level(start: Double): Double {
-            val index = (start / 2.0).toInt()
-            return if (index in track.lufs2s.indices) mean(track.lufs2s, index, index + 4) - track.lufs else 0.0
-        }
-        val introBpm = track.introBpm ?: track.bpm
-        val outroBpm = track.outroBpm ?: track.bpm
-        val introCamelot = track.introKey?.camelot ?: track.camelot
-        val outroCamelot = track.outroKey?.camelot ?: track.camelot
-        val reliable = introBpm in 30.0..300.0 && outroBpm in 30.0..300.0 &&
-            track.bpmConfidence >= 0.35 && track.downbeats.isNotEmpty()
-        return SequenceTrack(
-            track.bpm, reliable, track.camelot, level(introStart), level(outroStart),
-            mean(track.lowRatio1s, introStart.toInt(), introStart.toInt() + 8),
-            mean(track.lowRatio1s, outroStart.toInt(), outroStart.toInt() + 8),
-            introBpm = introBpm, outroBpm = outroBpm,
-            introCamelot = introCamelot, outroCamelot = outroCamelot
-        )
-    }
-
-    private fun sequenceCost(a: SequenceTrack, b: SequenceTrack): Double {
-        fun keyCost(first: String?, second: String?): Double {
-            if (first.isNullOrEmpty() || second.isNullOrEmpty()) return 0.45
-            if (first == second) return 0.0
-            val from = first.dropLast(1).toIntOrNull() ?: return 0.45
-            val to = second.dropLast(1).toIntOrNull() ?: return 0.45
-            val delta = abs(from - to)
-            return if (delta == 0 || first.last() == second.last() && (delta == 1 || delta == 11)) 0.15 else 1.0
-        }
-
-        val tempo = minOf(1.0, abs(ln(b.introBpm / a.outroBpm)) / 0.12)
-        val level = minOf(1.0, abs(a.outroDb - b.introDb) / 12.0)
-        val bass = minOf(1.0, minOf(a.outroBass, b.introBass) / 0.45)
-        return 0.58 * tempo + 0.24 * keyCost(a.outroCamelot, b.introCamelot) + 0.12 * level + 0.06 * bass
     }
 
     private fun sample(values: DoubleArray, seconds: Double, step: Double): Double {

@@ -13,22 +13,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.moriafly.salt.ui.SaltTheme
 import kotlinx.coroutines.*
 import kotlin.math.*
 
 private val transitionLengths = linkedMapOf(
-    1 to "1 小节",
-    2 to "2 小节",
-    4 to "4 小节",
-    8 to "8 小节",
-    12 to "12 小节",
-    16 to "16 小节"
+    1 to "1小节",
+    2 to "2小节",
+    4 to "4小节",
+    8 to "8小节",
+    12 to "12小节",
+    16 to "16小节"
 )
 
 @Composable
@@ -89,7 +85,7 @@ internal fun TransitionControls(
         ) {
             BasicText(
                 "过渡预设",
-                style = SaltTheme.textStyles.main.copy(color = skin.text, fontWeight = FontWeight.Medium)
+                style = skin.type.sectionTitle.copy(color = skin.text)
             )
             if (reasons.isNotEmpty()) {
                 Chip(if (showReasons) "收起依据" else "分析依据", selected = showReasons, compact = true, quiet = !showReasons) {
@@ -123,12 +119,7 @@ internal fun TransitionControls(
                 }
             }
             val spacing = 6.dp
-            val density = LocalDensity.current
-            val singleRowMinWidth = with(density) {
-                val maxChars = entries.maxOfOrNull { it.label.length } ?: 2
-                val tileMin = (maxChars * 12).sp.toDp() + 16.dp
-                tileMin * entries.size + spacing * (entries.size - 1)
-            }
+            val columns = presetColumns(maxWidth, spacing, entries.map { it.label })
             @Composable
             fun AlignedPresetRow(rowItems: List<PresetAction>, slots: Int) {
                 if (slots % 3 == 0 && rowItems.size == slots) {
@@ -166,25 +157,14 @@ internal fun TransitionControls(
                                 click = entry.onClick
                             )
                         }
-                        if (rowItems.size < slots) {
-                            Spacer(Modifier.weight((slots - rowItems.size).toFloat()))
-                        }
+                        repeat(slots - rowItems.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
 
-            if (maxWidth >= singleRowMinWidth) {
-                AlignedPresetRow(entries, entries.size)
-            } else {
-                val firstRowCount = (entries.size + 1) / 2
-                val rows = listOf(entries.take(firstRowCount), entries.drop(firstRowCount))
-                Column(
-                    Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(spacing)
-                ) {
-                    for (rowItems in rows) {
-                        AlignedPresetRow(rowItems, firstRowCount)
-                    }
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing)) {
+                for (rowItems in entries.chunked(columns)) {
+                    AlignedPresetRow(rowItems, columns)
                 }
             }
         }
@@ -261,7 +241,7 @@ internal fun TransitionControls(
         if (showReasons && reasons.isNotEmpty()) {
             SaltDivider()
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                for (r in reasons) Label("· $r", small = true)
+                for (r in reasons) Label(r, small = true)
             }
         }
     }
