@@ -2,3 +2,9 @@
 __pycache__/
 /build/
 *.spmod
+
+# 本地协作、开发日志和实验工具
+/AGENTS.md
+/docs/releases/v*-dev.*.md
+/tools/decision_lab/
+/tools/embedding_lab/
