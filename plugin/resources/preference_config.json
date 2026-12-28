@@ -15,6 +15,12 @@
         "title": "使用文档",
         "arrow_type": "link",
         "on_click": "automix.MainPlugin.openUserGuide"
+      },
+      {
+        "type": "button",
+        "title": "QQ交流群",
+        "arrow_type": "link",
+        "on_click": "automix.MainPlugin.openQQGroup"
       }
     ]
   }]

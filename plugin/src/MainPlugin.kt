@@ -27,6 +27,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.*
 import java.awt.Desktop
 import java.awt.EventQueue
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -1065,19 +1066,23 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     companion object {
         @Volatile internal var current: MainPlugin? = null
         @JvmStatic fun openPage() { EventQueue.invokeLater { AutoMixNav.requestOpen() } }
-        @JvmStatic fun openUserGuide() {
+        @JvmStatic fun openUserGuide() = openSettingsLink("使用文档", userGuidePage)
+        @JvmStatic fun openQQGroup() = openSettingsLink("QQ交流群", URI("https://qm.qq.com/q/mrvvlUR1lK"))
+
+        private fun openSettingsLink(label: String, page: URI) {
             val state = current?.activation ?: return
             state.scope.launch(Dispatchers.IO) {
                 try {
-                    Desktop.getDesktop().browse(userGuidePage)
+                    Desktop.getDesktop().browse(page)
                 } catch (failure: Exception) {
-                    AutoMixLog.failure("打开使用文档", failure)
+                    AutoMixLog.failure("打开$label", failure)
                     EventQueue.invokeLater {
-                        WorkshopApi.ui.toast("无法打开使用文档，请在浏览器打开 $userGuidePage", WorkshopApi.Ui.ToastType.Error)
+                        WorkshopApi.ui.toast("无法打开$label，请在浏览器打开 $page", WorkshopApi.Ui.ToastType.Error)
                     }
                 }
             }
         }
+
         @JvmStatic fun openLogs() {
             val plugin = current ?: return
             val state = plugin.activation ?: return

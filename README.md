@@ -4,7 +4,7 @@
 
 Salt Player for Windows 双轨混音插件
 
-[下载插件](https://github.com/Jethuit/SPW-AutoMix/releases/latest)  [使用文档](https://spw-automix-docs.pages.dev)  [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)   QQ交流群：1051086957
+[下载插件](https://github.com/Jethuit/SPW-AutoMix/releases/latest)  [使用文档](https://spw-automix-docs.pages.dev)  [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)   [QQ交流群：1051086957](https://qm.qq.com/q/mrvvlUR1lK)
 
 </div>
 
