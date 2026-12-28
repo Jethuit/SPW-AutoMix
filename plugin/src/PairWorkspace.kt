@@ -435,9 +435,10 @@ internal fun PairWorkspace(
                 Modifier
                     .widthIn(max = 1100.dp)
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 10.dp, top = titleBarInset + 8.dp, bottom = playerBarInset)
+                    .padding(start = 20.dp, end = 10.dp, top = titleBarInset + 8.dp)
                     .verticalScroll(scroll)
-                    .padding(bottom = 20.dp),
+                    // Scroll under the floating player, with room to bring the last control above it.
+                    .padding(bottom = 20.dp + playerBarInset),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 val ready = p != null && !analyzing && !writingPlan && !pageEntering && !pageClosing
