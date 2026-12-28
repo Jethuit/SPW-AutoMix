@@ -11,7 +11,7 @@
 ![Host](https://img.shields.io/badge/Salt%20Player-1.21.0%20build-0284C7?style=flat-square)
 [![License](https://img.shields.io/badge/License-MIT-0F766E?style=flat-square)](LICENSE)
 
-[**下载安装包（.spmod）**](https://github.com/Jethuit/SPW-AutoMix/releases) [v2.0.1 更新说明](docs/releases/v2.0.1.md) [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)
+[**下载安装包（.spmod）**](https://github.com/Jethuit/SPW-AutoMix/releases) [v2.0.2 更新说明](docs/releases/v2.0.2.md) [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)
 
 </div>
 
@@ -36,7 +36,7 @@
 
 ## 安装与启用
 
-> 运行环境为 **Windows x64** 上的 Salt Player for Windows，v2.0.1 使用 **SPW 1.21.0** 构建。插件通过宿主 BASS 解码，安装包包含 `Beat This! small0` 模型和 Worker，由 SPW 的 ONNX Runtime 执行。
+> 运行环境为 **Windows x64** 上的 Salt Player for Windows，v2.0.2 使用 **SPW 1.21.0** 构建。插件通过宿主 BASS 解码，安装包包含 `Beat This! small0` 模型和 Worker，由 SPW 的 ONNX Runtime 执行。
 
 1. 前往 [Releases](https://github.com/Jethuit/SPW-AutoMix/releases) 下载 `SPW-AutoMix-v*.spmod`，在 SPW 的 **创意工坊** 中导入。
 2. 授予两项权限并启用插件：
