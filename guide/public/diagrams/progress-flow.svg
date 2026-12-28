@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 176" role="img" aria-labelledby="title">
+  <title id="title">网络或限流问题解决后，手动批次在右侧栏继续，后台任务在向量曲库的自动分析中继续</title>
+  <style>
+    text { font: 500 16px system-ui, "Microsoft YaHei", sans-serif; text-anchor: middle; fill: #34455c }
+    .link { fill: none; stroke: #889bae; stroke-width: 1.6; marker-end: url(#arrow) }
+    .blue { fill: #1988dc }
+    .orange { fill: #ef6829 }
+    .hint { font-size: 14px; fill: #55677d }
+    rect { fill-opacity: .12 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #edf3fb }
+      .hint { fill: #bdd0e4 }
+      rect { fill-opacity: .24 }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M2 1L9 5L2 9" fill="none" stroke="#889bae" stroke-width="1.5"/>
+    </marker>
+  </defs>
+  <rect class="blue" x="6" y="65" width="154" height="46" rx="10"/>
+  <text x="83" y="94">网络或额度恢复</text>
+  <path class="link" d="M166 88H190Q200 88 200 78V52Q200 42 210 42H253"/>
+  <path class="link" d="M200 88V124Q200 134 210 134H253"/>
+  <rect class="blue" x="260" y="19" width="214" height="46" rx="10"/>
+  <text x="367" y="48">编辑器右侧栏顶部</text>
+  <rect class="orange" x="260" y="111" width="214" height="46" rx="10"/>
+  <text x="367" y="140">向量曲库 → 自动分析</text>
+  <text class="hint" x="200" y="25">手动批次</text>
+  <text class="hint" x="200" y="159">后台任务</text>
+  <path class="link" d="M480 42H500Q510 42 510 52V78Q510 88 520 88H534"/>
+  <path class="link" d="M480 134H500Q510 134 510 124V98Q510 88 520 88H534"/>
+  <rect class="blue" x="540" y="65" width="110" height="46" rx="10"/>
+  <text x="595" y="94">继续分析</text>
+</svg>

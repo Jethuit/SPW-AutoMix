@@ -1,0 +1,90 @@
+<button id="to-top" hidden aria-label="返回顶部" title="返回顶部">
+  <i class="symbol" aria-hidden="true" style="--icon: url(/symbols/arrow_upward.svg)"></i>
+</button>
+<dialog id="image-view" aria-label="查看大图">
+  <img alt="" />
+  <button aria-label="关闭大图" autofocus>×</button>
+</dialog>
+<script>
+  document.addEventListener('astro:page-load', () => {
+    const topButton = document.querySelector<HTMLButtonElement>('#to-top')!
+    function updateProgress() {
+      const range = document.documentElement.scrollHeight - innerHeight
+      topButton.hidden = range < 200 || scrollY < Math.min(320, range / 2)
+      if (!topButton.hidden) topButton.style.setProperty('--read', Math.min(1, scrollY / range) + 'turn')
+    }
+    topButton.onclick = () => {
+      const heading = document.getElementById('_top')
+      if (heading) {
+        heading.tabIndex = -1
+        heading.focus({ preventScroll: true })
+      }
+      window.scrollTo({ top: 0 })
+    }
+    window.addEventListener('scroll', updateProgress, { passive: true })
+    window.addEventListener('resize', updateProgress)
+    const observer = new ResizeObserver(updateProgress)
+    observer.observe(document.body)
+    document.addEventListener('astro:before-swap', () => {
+      observer.disconnect()
+      window.removeEventListener('scroll', updateProgress)
+      window.removeEventListener('resize', updateProgress)
+    }, { once: true })
+    updateProgress()
+
+    const viewer = document.querySelector<HTMLDialogElement>('#image-view')!
+    const large = viewer.querySelector('img')!
+    viewer.onclick = () => viewer.close()
+    for (const image of document.querySelectorAll<HTMLImageElement>('.sl-markdown-content img')) {
+      if (image.closest('a,button')) continue
+      const trigger = document.createElement('button')
+      trigger.className = 'zoom-image'
+      trigger.setAttribute('aria-label', '放大查看' + image.alt)
+      image.replaceWith(trigger)
+      trigger.append(image)
+      trigger.onclick = () => {
+        large.src = image.currentSrc || image.src
+        large.alt = image.alt
+        viewer.showModal()
+      }
+    }
+  })
+</script>
+<style>
+  #to-top {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    width: 42px;
+    height: 42px;
+    padding: 0;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    background: linear-gradient(var(--sl-color-bg-nav) 0 0) padding-box,
+      conic-gradient(var(--sl-color-accent) var(--read), var(--line) 0) border-box;
+    color: var(--sl-color-accent);
+    cursor: pointer;
+    z-index: 2;
+  }
+  #to-top:not([hidden]) { display: grid; place-items: center }
+  #to-top .symbol { width: 21px; height: 21px }
+  :global(.zoom-image) { display: block; width: 100%; padding: 0; background: transparent; border: none; cursor: zoom-in }
+  #image-view { margin: auto; padding: 0; border: none; border-radius: 10px; cursor: zoom-out }
+  #image-view::backdrop { background: #080b10bd }
+  #image-view img { width: min(92vw, 1600px); max-height: 90vh; object-fit: contain }
+  #image-view button {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    border-radius: 50%;
+    border: 0;
+    font-size: 22px;
+    width: 36px;
+    height: 36px;
+    color: white;
+    background: #111c;
+    cursor: pointer;
+  }
+  :global(html:has(#image-view[open])) { overflow: hidden }
+  @media print { #to-top:not([hidden]) { display: none } }
+</style>

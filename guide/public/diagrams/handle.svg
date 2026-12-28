@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 222" role="img" aria-labelledby="title">
+<title id="title">示例中开头和结尾已分析，主体前段正在分析，主体后段分析失败</title>
+<style>text {font-family: Inter, system-ui, "Microsoft YaHei", sans-serif}
+  @media (prefers-color-scheme: dark) {
+    text[fill="#35465b"], text[fill="#55677d"] { fill: #dae6f5 }
+    text[fill="#0869aa"] { fill: #81caff }
+    text[fill="#b64112"] { fill: #ffa57d }
+    text[fill="#098366"] { fill: #5addbc }
+  }
+</style>
+<rect x="260" y="56" width="136" height="12" rx="6" fill="#098366" opacity="1"/>
+<path d="M255 62H195" fill="none" stroke="#94a5b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="179" y="67" fill="#35465b" font-size="16" text-anchor="end" font-weight="500">开头</text>
+<path d="M401 62H460" fill="none" stroke="#94a5b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="476" y="67" fill="#098366" font-size="16" text-anchor="start" font-weight="500">已分析</text>
+<rect x="260" y="154" width="136" height="12" rx="6" fill="#098366" opacity="1"/>
+<path d="M255 160H195" fill="none" stroke="#94a5b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="179" y="165" fill="#35465b" font-size="16" text-anchor="end" font-weight="500">结尾</text>
+<path d="M401 160H460" fill="none" stroke="#94a5b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="476" y="165" fill="#098366" font-size="16" text-anchor="start" font-weight="500">已分析</text>
+<rect x="260" y="105" width="64" height="12" rx="6" fill="#1988dc" opacity="1"/>
+<rect x="332" y="105" width="64" height="12" rx="6" fill="#dc711e" opacity="1"/>
+<path d="M255 111H195M401 111H460" fill="none" stroke="#94a5b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="179" y="105" fill="#35465b" font-size="16" text-anchor="end" font-weight="500">主体前段</text>
+<text x="179" y="127" fill="#0869aa" font-size="15" text-anchor="end" font-weight="500">分析中</text>
+<text x="476" y="105" fill="#35465b" font-size="16" text-anchor="start" font-weight="500">主体后段</text>
+<text x="476" y="127" fill="#b64112" font-size="15" text-anchor="start" font-weight="500">分析失败</text>
+</svg>

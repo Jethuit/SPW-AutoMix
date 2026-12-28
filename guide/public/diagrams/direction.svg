@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 182" role="img" aria-labelledby="title">
+<title id="title">保存 A 到 B 后，反向播放 B 到 A 仍需单独设置，前后顺序决定使用哪组记录</title>
+<style>text {font-family: Inter, system-ui, "Microsoft YaHei", sans-serif}
+  @media (prefers-color-scheme: dark) {
+    text[fill="#35465b"], text[fill="#55677d"] { fill: #dae6f5 }
+    text[fill="#0869aa"] { fill: #81caff }
+    text[fill="#b64112"] { fill: #ffa57d }
+    text[fill="#098366"] { fill: #5addbc }
+  }
+</style>
+<rect x="30" y="27" width="94" height="38" rx="8" fill="#1988dc" opacity="0.1"/>
+<text x="77" y="52" fill="#0869aa" font-size="16" text-anchor="middle" font-weight="600">A</text>
+<rect x="268" y="27" width="94" height="38" rx="8" fill="#ef6829" opacity="0.1"/>
+<text x="315" y="52" fill="#b64112" font-size="16" text-anchor="middle" font-weight="600">B</text>
+<path d="M137 47H254m-6 -5 6 5-6 5" fill="none" stroke="#55677d" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="196" y="39" fill="#55677d" font-size="14" text-anchor="middle" font-weight="500">保存方向</text>
+<text x="410" y="52" fill="#098366" font-size="16" text-anchor="start" font-weight="600">使用已保存的过渡</text>
+<rect x="30" y="99" width="94" height="38" rx="8" fill="#ef6829" opacity="0.1"/>
+<text x="77" y="124" fill="#b64112" font-size="16" text-anchor="middle" font-weight="600">B</text>
+<rect x="268" y="99" width="94" height="38" rx="8" fill="#1988dc" opacity="0.1"/>
+<text x="315" y="124" fill="#0869aa" font-size="16" text-anchor="middle" font-weight="600">A</text>
+<path d="M137 119H254m-6 -5 6 5-6 5" fill="none" stroke="#55677d" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="196" y="111" fill="#55677d" font-size="14" text-anchor="middle" font-weight="500">反向播放</text>
+<text x="410" y="124" fill="#55677d" font-size="16" text-anchor="start" font-weight="600">需要单独设置</text>
+<path d="M30 82H626" fill="none" stroke="#e0e7ee" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

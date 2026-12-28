@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 214" role="img" aria-labelledby="title">
+<title id="title">换歌后 A 继续播放，C 提到下一首，B 顺延，D 的位置不变</title>
+<style>text {font-family: Inter, system-ui, "Microsoft YaHei", sans-serif}
+  @media (prefers-color-scheme: dark) {
+    text[fill="#35465b"], text[fill="#55677d"] { fill: #dae6f5 }
+    text[fill="#0869aa"] { fill: #81caff }
+    text[fill="#b64112"] { fill: #ffa57d }
+    text[fill="#098366"] { fill: #5addbc }
+  }
+</style>
+<text x="172" y="31" fill="#55677d" font-size="15" text-anchor="middle" font-weight="500">播放中</text>
+<rect x="122" y="46" width="100" height="38" rx="8" fill="#1988dc" opacity="0.1"/>
+<text x="172" y="71" fill="#0869aa" font-size="16" text-anchor="middle" font-weight="600">A</text>
+<rect x="122" y="152" width="100" height="38" rx="8" fill="#1988dc" opacity="0.1"/>
+<text x="172" y="177" fill="#0869aa" font-size="16" text-anchor="middle" font-weight="600">A</text>
+<text x="303" y="31" fill="#55677d" font-size="15" text-anchor="middle" font-weight="500">下一首</text>
+<rect x="253" y="46" width="100" height="38" rx="8" fill="#35465b" opacity="0.1"/>
+<text x="303" y="71" fill="#35465b" font-size="16" text-anchor="middle" font-weight="600">B</text>
+<rect x="253" y="152" width="100" height="38" rx="8" fill="#ef6829" opacity="0.1"/>
+<text x="303" y="177" fill="#b64112" font-size="16" text-anchor="middle" font-weight="600">C</text>
+<text x="434" y="31" fill="#55677d" font-size="15" text-anchor="middle" font-weight="500">待播</text>
+<rect x="384" y="46" width="100" height="38" rx="8" fill="#ef6829" opacity="0.1"/>
+<text x="434" y="71" fill="#b64112" font-size="16" text-anchor="middle" font-weight="600">C</text>
+<rect x="384" y="152" width="100" height="38" rx="8" fill="#35465b" opacity="0.1"/>
+<text x="434" y="177" fill="#35465b" font-size="16" text-anchor="middle" font-weight="600">B</text>
+<text x="565" y="31" fill="#55677d" font-size="15" text-anchor="middle" font-weight="500">待播</text>
+<rect x="515" y="46" width="100" height="38" rx="8" fill="#55677d" opacity="0.1"/>
+<text x="565" y="71" fill="#55677d" font-size="16" text-anchor="middle" font-weight="600">D</text>
+<rect x="515" y="152" width="100" height="38" rx="8" fill="#55677d" opacity="0.1"/>
+<text x="565" y="177" fill="#55677d" font-size="16" text-anchor="middle" font-weight="600">D</text>
+<text x="24" y="71" fill="#35465b" font-size="16" text-anchor="start" font-weight="500">换歌前</text>
+<text x="24" y="177" fill="#35465b" font-size="16" text-anchor="start" font-weight="500">换歌后</text>
+<path d="M172 90V146M565 90V146" fill="none" stroke="#94a5b7" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 5"/>
+<path d="M303 90C303 102 328 109 355 115M382 121C410 127 434 134 434 145m-5 -6 5 6 5 -6" fill="none" stroke="#55677d" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M434 90C434 119 303 117 303 145m-5 -6 5 6 5 -6" fill="none" stroke="#ef6829" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

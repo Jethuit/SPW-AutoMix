@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 220" role="img" aria-labelledby="title">
+  <title id="title">两首歌的音量随时间交接</title>
+  <style>
+    text {font: 16px system-ui, sans-serif; fill: #565656}
+    .a {fill: #1470b8}
+    .b {fill: #b84318}
+    @media (prefers-color-scheme: dark) {
+      text {fill: #dae6f5}
+      .a {fill: #81caff}
+      .b {fill: #ffa57d}
+    }
+  </style>
+  <rect x="224" y="36" width="208" height="133" fill="#999" fill-opacity=".09" rx="4"/>
+  <g fill="none" stroke="#929292">
+    <path d="M32 169H624l-7 -5m7 5-7 5"/>
+    <path d="M224 36V169M432 36V169" stroke-dasharray="4 5"/>
+  </g>
+  <g fill="none" stroke-linecap="round" stroke-width="4">
+    <path d="M32 66H224C316 66 340 164 432 164" stroke="#2191e5"/>
+    <path d="M224 164C316 164 340 66 432 66H624" stroke="#fa6327"/>
+  </g>
+  <text x="328" y="23" text-anchor="middle">过渡长度</text>
+  <text x="32" y="51" class="a">A 轨淡出</text>
+  <text x="623" y="51" text-anchor="end" class="b">B 轨淡入</text>
+  <text x="224" y="198" text-anchor="middle">B 开始</text>
+  <text x="432" y="198" text-anchor="middle">A 退出</text>
+  <text x="622" y="198" text-anchor="end">时间</text>
+</svg>

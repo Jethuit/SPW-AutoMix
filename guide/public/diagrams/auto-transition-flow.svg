@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 197" role="img" aria-labelledby="title">
+  <title id="title">关闭自动生成后先复用已有方案，再尝试本机计算，数据不足时使用 G 算法</title>
+  <style>
+    text { font: 500 16px system-ui, "Microsoft YaHei", sans-serif; text-anchor: middle; fill: #34455c }
+    .link { fill: none; stroke: #889bae; stroke-width: 1.6; marker-end: url(#arrow) }
+    .blue { fill: #1988dc }
+    .orange { fill: #ef6829 }
+    .hint { font-size: 14px; fill: #55677d }
+    rect { fill-opacity: .12 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #edf3fb }
+      .hint { fill: #bdd0e4 }
+      rect { fill-opacity: .24 }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M2 1L9 5L2 9" fill="none" stroke="#889bae" stroke-width="1.5"/>
+    </marker>
+  </defs>
+  <rect class="blue" x="8" y="14" width="172" height="46" rx="10"/>
+  <text x="94" y="43">有可用过渡方案？</text>
+  <path class="link" d="M186 37H246"/>
+  <text class="hint" x="216" y="26">没有</text>
+  <rect class="blue" x="252" y="14" width="182" height="46" rx="10"/>
+  <text x="343" y="43">有足够的分析结果？</text>
+  <path class="link" d="M440 37H488"/>
+  <text class="hint" x="464" y="26">没有</text>
+  <rect class="orange" x="494" y="14" width="154" height="46" rx="10"/>
+  <text x="571" y="43">使用 G 算法</text>
+  <path class="link" d="M94 66V128"/>
+  <text class="hint" x="114" y="102">有</text>
+  <path class="link" d="M343 66V128"/>
+  <text class="hint" x="363" y="102">有</text>
+  <rect class="blue" x="8" y="135" width="172" height="46" rx="10"/>
+  <text x="94" y="164">直接使用方案</text>
+  <rect class="blue" x="252" y="135" width="182" height="46" rx="10"/>
+  <text x="343" y="164">在本机计算过渡</text>
+  <text class="hint" x="571" y="99">三种情况都无需</text>
+  <text class="hint" x="571" y="121">自动上传音频</text>
+</svg>

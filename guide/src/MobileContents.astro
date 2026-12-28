@@ -1,0 +1,32 @@
+---
+const { toc } = Astro.locals.starlightRoute
+---
+<details id="starlight__mobile-toc">
+  <summary>本页内容<span></span></summary>
+  <nav aria-label="本页内容">
+    {toc?.items.map(item => <a href={'#' + item.slug}>{item.text}</a>)}
+  </nav>
+</details>
+<style>
+  details {
+    position: fixed;
+    inset-inline: var(--sl-content-inline-start, 0) 0;
+    top: var(--sl-nav-height);
+    z-index: var(--sl-z-index-toc);
+    background: var(--sl-color-bg-nav);
+    border-bottom: 1px solid var(--line);
+    font-size: .875rem;
+  }
+  summary {
+    cursor: pointer;
+    padding-inline: var(--sl-content-pad-x);
+    line-height: var(--sl-mobile-toc-height);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  span { margin-left: 1rem; color: var(--subtle) }
+  nav { max-height: 65vh; overflow: auto; overscroll-behavior: contain }
+  a { display: block; padding: .6rem var(--sl-content-pad-x); color: inherit; border-top: 1px solid var(--line) }
+  a[aria-current] { color: var(--sl-color-accent) }
+</style>

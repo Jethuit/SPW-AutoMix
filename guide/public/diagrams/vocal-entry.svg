@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 216" role="img" aria-labelledby="title">
+<title id="title">将 B 的人声向后移，避开 A 的最后一句，虚线标出 A 人声结束的位置</title>
+<style>text {font-family: Inter, system-ui, "Microsoft YaHei", sans-serif}
+  @media (prefers-color-scheme: dark) {
+    text[fill="#35465b"], text[fill="#55677d"] { fill: #dae6f5 }
+    text[fill="#0869aa"] { fill: #81caff }
+    text[fill="#b64112"] { fill: #ffa57d }
+    text[fill="#098366"] { fill: #5addbc }
+  }
+</style>
+<text x="26" y="37" fill="#35465b" font-size="17" text-anchor="start" font-weight="600">人声位置示意</text>
+<path d="M450 32H620m-6 -5 6 5-6 5" fill="none" stroke="#94a5b7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="534" y="24" fill="#55677d" font-size="14" text-anchor="middle" font-weight="500">时间</text>
+<rect x="290" y="53" width="66" height="86" rx="5" fill="#ef6829" opacity="0.12"/>
+<text x="26" y="75" fill="#35465b" font-size="16" text-anchor="start" font-weight="500">A 最后一句</text>
+<path d="M147 70H624" fill="none" stroke="#e0e7ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M151 57v26M155 54v32M159 56v28M163 59v22M167 59v22M171 56v28M175 60v20M179 56v28M183 55v30M187 55v30M191 57v26M195 56v28M199 58v24M203 63v14M207 61v18M211 66v8M215 64v12M219 64v12M223 61v18M227 61v18M231 58v24M235 55v30M239 58v24M243 56v28M247 58v24M251 57v26M255 60v20M259 57v26M263 58v24M267 59v22M271 53v34M275 54v32M279 56v28M283 54v32M287 51v38M291 58v24M295 57v26M299 59v22M303 62v16M307 62v16M311 63v14M315 61v18M319 64v12M323 58v24M327 59v22M331 60v20M335 58v24M339 59v22M343 61v18M347 62v16M351 59v22M355 63v14" fill="none" stroke="#1988dc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="127" fill="#35465b" font-size="16" text-anchor="start" font-weight="500">B 调整前</text>
+<path d="M147 122H624" fill="none" stroke="#e0e7ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M291 116v12M295 112v20M299 113v18M303 113v18M307 111v22M311 110v24M315 111v22M319 113v18M323 110v24M327 115v14M331 114v16M335 115v14M339 114v16M343 114v16M347 111v22M351 108v28M355 111v22M359 104v36M363 105v34M367 107v30M371 107v30M375 106v32M379 110v24M383 111v22M387 108v28M391 112v20M395 110v24M399 109v26M403 107v30M407 111v22M411 108v28M415 110v24M419 114v16M423 113v18M427 117v10M431 116v12M435 118v8M439 113v18M443 114v16M447 111v22M451 107v30M455 108v28M459 108v28M463 108v28M467 107v30M471 113v18M475 108v28M479 110v24M483 111v22M487 107v30M491 106v32M495 107v30" fill="none" stroke="#ef6829" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="179" fill="#35465b" font-size="16" text-anchor="start" font-weight="500">B 调整后</text>
+<path d="M147 174H624" fill="none" stroke="#e0e7ee" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M377 168v12M381 164v20M385 165v18M389 165v18M393 163v22M397 162v24M401 163v22M405 165v18M409 162v24M413 167v14M417 166v16M421 167v14M425 166v16M429 166v16M433 163v22M437 160v28M441 163v22M445 156v36M449 157v34M453 159v30M457 159v30M461 158v32M465 162v24M469 163v22M473 160v28M477 164v20M481 162v24M485 161v26M489 159v30M493 163v22M497 160v28M501 162v24M505 166v16M509 165v18M513 169v10M517 168v12M521 170v8M525 165v18M529 166v16M533 163v22M537 159v30M541 160v28M545 160v28M549 160v28M553 159v30M557 165v18M561 160v28M565 162v24M569 163v22M573 159v30M577 158v32M581 159v30" fill="none" stroke="#ef6829" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M356 47V197" fill="none" stroke="#94a5b7" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 5"/>
+<text x="505" y="76" fill="#b64112" font-size="16" text-anchor="middle" font-weight="500">两段人声重叠</text>
+<path d="M440 71H396L334 98" fill="none" stroke="#ef6829" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M292 174H370m-6 -5 6 5-6 5" fill="none" stroke="#ef6829" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

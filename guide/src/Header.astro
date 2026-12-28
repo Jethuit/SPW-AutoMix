@@ -1,0 +1,14 @@
+---
+import SiteTitle from './SiteTitle.astro'
+import Search from '@astrojs/starlight/components/Search.astro'
+import ThemeSelect from './ThemeSelect.astro'
+import SocialIcons from '@astrojs/starlight/components/SocialIcons.astro'
+---
+<div class="toolbar">
+  <SiteTitle />
+  <div class="search-slot"><Search /></div>
+  <div class="desktop-tools">
+    <SocialIcons />
+    <ThemeSelect />
+  </div>
+</div>
