@@ -2,13 +2,13 @@
 title: 安装与启用
 ---
 
-AutoMix 适用于 Windows x64 上的 Salt Player for Windows（SPW）。v2.0.2 使用 SPW 1.21.0 构建。第一次使用可以先选本地算法，无需配置密钥。
+AutoMix 适用于 Windows x64 上的 Salt Player for Windows（SPW）。v2.0.3 使用 SPW 1.21.0 构建。第一次使用可以先选本地算法，无需配置密钥。
 
 ## 导入插件
 
 ![导入并授权启用后即可试听，实际播放还需开启智能过渡并确认接入](/diagrams/install-flow.svg)
 
-1. 打开 [v2.0.2 发布页](https://github.com/Jethuit/SPW-AutoMix/releases/tag/v2.0.2)，在附件（Assets）中下载 `SPW-AutoMix-v2.0.2.spmod`。无需解压。
+1. 打开 [v2.0.3 发布页](https://github.com/Jethuit/SPW-AutoMix/releases/tag/v2.0.3)，在附件（Assets）中下载 `SPW-AutoMix-v2.0.3.spmod`。无需解压。
 2. 打开 SPW 的「设置 → 创意工坊」，导入下载的 `.spmod` 文件。
 3. 授予「曲库读取」和「类变换」权限，启用 AutoMix。前者用于读取歌曲和歌单，后者让插件能在实际播放时处理过渡。
 4. 在 SPW 左侧栏点击「AutoMix」。也可以打开「设置 → 创意工坊 → 模组管理」，左键点击 AutoMix 进入「配置」，再点击「打开 AutoMix」。
