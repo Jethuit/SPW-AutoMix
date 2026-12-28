@@ -157,7 +157,7 @@ internal class HostSkin(symbols: HostSymbols) {
     private fun themeValue(target: java.lang.reflect.Method, composer: Composer): Any =
         if (nativeTheme == null) target.invoke(null, composer) else target.invoke(nativeTheme, composer, 0)
 
-    fun read(composer: Composer): Skin {
+    fun read(composer: Composer, target: SkinTarget, backdrop: WindowBackdrop): Skin {
         val cfg = themeValue(configs, composer)
         val c = themeValue(colors, composer)
         val s = themeValue(styles, composer)
@@ -180,7 +180,7 @@ internal class HostSkin(symbols: HostSymbols) {
         val strokeCol = if (isDark) Color(0xFF393B41) else Color(0xFFE7E8EC)
         val hoverCol = if (isDark) Color(0xFF383A40) else Color(0xFFE6E8EC)
         val selectedCtrl = if (isDark) Color(0xFF3E414A) else Color.White
-        return Skin(
+        val base = Skin(
             isDark = isDark,
             accent = p[0],
             text = p[1],
@@ -204,8 +204,13 @@ internal class HostSkin(symbols: HostSymbols) {
             hover = hoverCol,
             selectedControl = selectedCtrl
         )
+        val styled = materialSkin(base, backdrop)
+        // Match Workshop's RoundedColumn and ItemDivider exactly, including their alpha.
+        return if (target == SkinTarget.ModSettings) styled.copy(surface = p[4], line = p[6]) else styled
     }
 }
+
+internal enum class SkinTarget { Editor, Overlay, ModSettings }
 
 internal fun fallbackSkin(dark: Boolean) = Skin(
     isDark = dark,

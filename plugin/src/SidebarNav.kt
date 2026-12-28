@@ -399,22 +399,23 @@ internal class SidebarBridge(symbols: HostSymbols) {
     val localNavigator get() = navigation.localNavigator
 
     @Composable
-    fun skin(useHostMaterial: Boolean): Skin {
+    fun skin(target: SkinTarget): Skin {
+        // Only the fallback overlay must cover an existing page. AppConfig tracks material changes.
+        val material = if (target == SkinTarget.Overlay) WindowBackdrop.Solid else {
+            runCatching { appearance?.backdrop() }.getOrNull() ?: WindowBackdrop.Solid
+        }
         val composer = currentComposer
-        val base = runCatching { theme?.read(composer) }.getOrNull() ?: fallbackSkin(
-            UIManager.getColor("Panel.background")?.let { it.red + it.green + it.blue < 384 } ?: false
-        )
+        val base = runCatching { theme?.read(composer, target, material) }.getOrNull() ?: run {
+            val dark = UIManager.getColor("Panel.background")?.let { it.red + it.green + it.blue < 384 } ?: false
+            materialSkin(fallbackSkin(dark), material)
+        }
         val family = font?.family(base.main.fontFamily) ?: base.main.fontFamily
-        val styled = if (family == null) base else base.copy(
+        return if (family == null) base else base.copy(
             main = base.main.copy(fontFamily = family),
             sub = base.sub.copy(fontFamily = family),
             paragraph = base.paragraph.copy(fontFamily = family),
             largeTitle = base.largeTitle.copy(fontFamily = family)
         )
-        if (!useHostMaterial) return styled
-        // AppConfig backs these getters with Compose state.
-        val material = runCatching { appearance?.backdrop() }.getOrNull() ?: WindowBackdrop.Solid
-        return materialSkin(styled, material)
     }
 
     fun currentRoute(nav: Any): Any? = (navigation.stack.get(nav) as? List<*>)?.lastOrNull()
@@ -495,7 +496,7 @@ internal class SidebarBridge(symbols: HostSymbols) {
                                     forwardFadeIn,
                                     entries
                                 ) {
-                                    AutoMixPage(plugin, this@SidebarBridge, useHostMaterial = true)
+                                    AutoMixPage(plugin, this@SidebarBridge, SkinTarget.Editor)
                                 }
                             }
                         })
@@ -554,8 +555,8 @@ internal class SidebarBridge(symbols: HostSymbols) {
                     target.parameters, 40, object : ComposableHook() {
                         @Composable override fun Content(call: UiHookCall) {
                             if (isActive() && call.getArgument(1) == plugin.pluginContext.pluginId) {
-                                AutoMixTheme(skin(useHostMaterial = false), useHostTextStyles = true) {
-                                    ModSettings(plugin)
+                                AutoMixTheme(skin(SkinTarget.ModSettings), useHostTextStyles = true) {
+                                    ModSettings(plugin, target.roundedColumn)
                                 }
                             }
                         }
@@ -634,13 +635,13 @@ private fun AutoMixOverlay(plugin: MainPlugin, bridge: SidebarBridge) {
     }
     if (!AutoMixNav.visible || bridge.backdrop?.isMounted == true) return
     AutoMixPageMotion(bridge.forwardFadeIn) {
-        AutoMixPage(plugin, bridge, useHostMaterial = false)
+        AutoMixPage(plugin, bridge, SkinTarget.Overlay)
     }
 }
 
 @Composable
-private fun AutoMixPage(plugin: MainPlugin, bridge: SidebarBridge, useHostMaterial: Boolean) {
-    val skin = bridge.skin(useHostMaterial)
+private fun AutoMixPage(plugin: MainPlugin, bridge: SidebarBridge, target: SkinTarget) {
+    val skin = bridge.skin(target)
     DisposableEffect(plugin) {
         onDispose { plugin.worker.stopPreview() }
     }
