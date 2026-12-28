@@ -2,17 +2,19 @@
 
 package automix
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,6 +64,21 @@ internal fun AutoMixAboutAction(plugin: MainPlugin, updates: AutoMixUpdates) {
     if (showAbout && !closing) {
         AutoMixAboutDialog(plugin, notice, onClose = { showAbout = false },
             onCheck = updates::checkManually, onToggle = updates::setEnabled)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AboutInfoRow(leading: @Composable () -> Unit, trailing: @Composable () -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(Modifier.padding(end = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            leading()
+        }
+        trailing()
     }
 }
 
@@ -119,34 +136,52 @@ private fun AutoMixAboutDialog(
         titleAction = { Label("v${plugin.pluginContext.pluginVersion.removePrefix("v")}", small = true) },
         footerStart = {
             DialogButton("检查更新", enabled = !notice.checking, onClick = onCheck)
-            DialogButton("查看发布页", enabled = !openingLink) {
-                openLink(available?.releasePage ?: URI(AUTO_MIX_RELEASES))
+            DialogButton("前往下载", enabled = !openingLink) {
+                openLink(available?.releasePage ?: URI("$AUTO_MIX_RELEASES/latest"))
             }
         },
-        actions = { DialogButton("关闭", style = DialogButtonStyle.Outline, onClick = onClose) }
+        actions = { DialogButton("关闭", style = DialogButtonStyle.Primary, onClick = onClose) }
     ) {
-        DialogInfoRow("作者", "Jethuit")
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            DialogButton("项目主页 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
-                openLink(URI(AUTO_MIX_PROJECT))
+        AboutInfoRow(leading = {
+            Label("作者", color = skin.muted)
+            Label("Jethuit")
+        }) {
+            Label("QQ交流群：1051086957")
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FlowRow(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DialogButton("项目主页 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
+                    openLink(URI(AUTO_MIX_PROJECT))
+                }
+                DialogButton("问题反馈 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
+                    openLink(URI("$AUTO_MIX_PROJECT/issues"))
+                }
+                DialogButton("开源许可", enabled = !openingLink, style = DialogButtonStyle.Link) {
+                    openLink(URI("$AUTO_MIX_PROJECT/blob/HEAD/LICENSE"))
+                }
             }
-            DialogButton("使用文档 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
+            DialogButton("使用文档", enabled = !openingLink, style = DialogButtonStyle.Primary) {
                 openLink(userGuidePage)
-            }
-            DialogButton("问题反馈 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
-                openLink(URI("$AUTO_MIX_PROJECT/issues"))
-            }
-            DialogButton("开源许可", enabled = !openingLink, style = DialogButtonStyle.Link) {
-                openLink(URI("$AUTO_MIX_PROJECT/blob/HEAD/LICENSE"))
             }
         }
         DialogSectionDivider()
-        DialogSectionTitle("版本更新")
-        DialogSettingRow("自动检查更新", notice.enabled, enabled = notice.ready,
-            description = "每天检查一次，检查失败时不打扰", change = onToggle)
-        DialogInfoRow("上次成功检查", checkedTime)
-        DialogInfoRow("当前状态", status, statusColor)
+        CompositionLocalProvider(LocalIndication provides FocusOnlyIndication(skin.accent)) {
+            DialogSettingRow("自动检查更新", notice.enabled, enabled = notice.ready,
+                description = "每天检查一次，检查失败时不打扰", change = onToggle)
+        }
+        AboutInfoRow(leading = {
+            Label("上次成功检查：$checkedTime", color = skin.muted)
+        }) {
+            Label(status, color = statusColor)
+        }
         if (!notice.checking) notice.checkError?.let { Label(it, small = true, color = skin.error) }
         if (notice.preferenceError) Label("更新设置无法保存或读取，请重试。", small = true, color = skin.error)
         if (linkError) Label("无法打开浏览器。", small = true, color = skin.error)
