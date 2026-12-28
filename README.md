@@ -4,7 +4,11 @@
 
 Salt Player for Windows 双轨混音插件
 
-[下载插件](https://github.com/Jethuit/SPW-AutoMix/releases/latest)  [使用文档](https://spw-automix-docs.pages.dev)  [反馈问题](https://github.com/Jethuit/SPW-AutoMix/issues)   [QQ交流群：1051086957](https://qm.qq.com/q/mrvvlUR1lK)
+[![下载插件](docs/buttons/download.svg)](https://github.com/Jethuit/SPW-AutoMix/releases/latest) [![使用文档](docs/buttons/guide.svg)](https://spw-automix-docs.pages.dev)
+
+[\[反馈问题\]](https://github.com/Jethuit/SPW-AutoMix/issues) [\[QQ交流群\]](https://qm.qq.com/q/mrvvlUR1lK)
+
+[![版本 v2.0.4](docs/badges/version.svg)](https://github.com/Jethuit/SPW-AutoMix/releases/latest) [![许可 MIT](docs/badges/license.svg)](LICENSE) [![QQ 群 1051086957](docs/badges/qq.svg)](https://qm.qq.com/q/mrvvlUR1lK)
 
 </div>
 
@@ -28,7 +32,7 @@ Salt Player for Windows 双轨混音插件
 3. **选择歌曲**　从左侧导航栏打开 AutoMix，在「队列」中单击一首歌。蓝色是当前歌曲，粉色是下一首。
 4. **试听并保存**　点击两条波形之间的播放键。需要调整时拖动波形，满意后点击「保存」。方案只对当前播放顺序生效。
 
-### 可选设置：使用 Gemini Embedding/Decision模型匹配歌曲或生成过渡
+### 增强功能：使用 Gemini Embedding/Decision模型匹配歌曲或生成过渡
 
 ~~Google的免费额度很大方，多开几个项目并生成密钥即可享受非常够用的额度~~
 

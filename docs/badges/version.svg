@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="102" height="21" viewBox="0 0 102 21">
+  <title>版本 v2.0.4</title>
+  <rect width="102" height="21" rx="2.5" fill="#39424e"/>
+  <path d="M52 0h47.5a2.5 2.5 0 0 1 2.5 2.5v16a2.5 2.5 0 0 1-2.5 2.5H52Z" fill="#256bce"/>
+  <g fill="none" stroke="white" stroke-width="1.1" stroke-linejoin="round">
+    <path d="M6 5.5h5l6 6-5 5-6-6Z"/>
+    <circle cx="9.2" cy="8.6" r="0.9"/>
+  </g>
+  <g fill="white" font-family="Verdana, Arial, sans-serif" font-size="11" text-anchor="middle">
+    <text x="34" y="14.5">版本</text>
+    <text x="77" y="14.5">v2.0.4</text>
+  </g>
+</svg>
