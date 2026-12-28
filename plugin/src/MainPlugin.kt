@@ -1065,6 +1065,19 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     companion object {
         @Volatile internal var current: MainPlugin? = null
         @JvmStatic fun openPage() { EventQueue.invokeLater { AutoMixNav.requestOpen() } }
+        @JvmStatic fun openUserGuide() {
+            val state = current?.activation ?: return
+            state.scope.launch(Dispatchers.IO) {
+                try {
+                    Desktop.getDesktop().browse(userGuidePage)
+                } catch (failure: Exception) {
+                    AutoMixLog.failure("打开使用文档", failure)
+                    EventQueue.invokeLater {
+                        WorkshopApi.ui.toast("无法打开使用文档，请在浏览器打开 $userGuidePage", WorkshopApi.Ui.ToastType.Error)
+                    }
+                }
+            }
+        }
         @JvmStatic fun openLogs() {
             val plugin = current ?: return
             val state = plugin.activation ?: return

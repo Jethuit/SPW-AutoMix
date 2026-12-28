@@ -9,6 +9,12 @@
         "summary": "进入双轨过渡编辑器",
         "arrow_type": "arrow",
         "on_click": "automix.MainPlugin.openPage"
+      },
+      {
+        "type": "button",
+        "title": "使用文档",
+        "arrow_type": "link",
+        "on_click": "automix.MainPlugin.openUserGuide"
       }
     ]
   }]

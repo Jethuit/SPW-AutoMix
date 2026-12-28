@@ -52,18 +52,12 @@ import java.lang.reflect.Method
 import java.net.URI
 import java.util.Locale
 
-// Set this to the published guide URI to show its row below SPW's "打开 AutoMix".
-private val userGuidePage: URI? = null
+internal val userGuidePage: URI = URI.create("https://spw-automix-docs.pages.dev/")
 
 /** Keep all sections in SPW's existing scroll container. */
 @Composable
 internal fun ModSettings(plugin: MainPlugin, hostColumn: Method? = null) {
     Column(Modifier.fillMaxWidth()) {
-        userGuidePage?.let { page ->
-            SettingsGroup(hostColumn) {
-                SettingsLink("使用文档", page)
-            }
-        }
         SettingsGroup(hostColumn, "Gemini 密钥管理") { KeySettings(plugin) }
         SettingsGroup(hostColumn, "向量曲库") {
             EmbeddingUsage(plugin)
@@ -80,8 +74,8 @@ internal fun ModSettings(plugin: MainPlugin, hostColumn: Method? = null) {
 }
 
 @Composable
-private fun SettingsGroup(hostColumn: Method?, title: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    if (title != null) ItemOuterTitle(title)
+private fun SettingsGroup(hostColumn: Method?, title: String, content: @Composable ColumnScope.() -> Unit) {
+    ItemOuterTitle(title)
     if (hostColumn == null) {
         RoundedColumn(content = content)
     } else {

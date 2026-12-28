@@ -131,6 +131,9 @@ private fun AutoMixAboutDialog(
             DialogButton("项目主页 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
                 openLink(URI(AUTO_MIX_PROJECT))
             }
+            DialogButton("使用文档 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
+                openLink(userGuidePage)
+            }
             DialogButton("问题反馈 ↗", enabled = !openingLink, style = DialogButtonStyle.Link) {
                 openLink(URI("$AUTO_MIX_PROJECT/issues"))
             }
