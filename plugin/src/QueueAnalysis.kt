@@ -19,8 +19,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
 import kotlinx.coroutines.CancellationException
@@ -70,27 +72,29 @@ internal fun AnalysisHandle(vectors: QueueVectors, track: MediaItem, enabled: Bo
         song.body.isEmpty() -> listOf(QueueVectors.Status.Skipped)
         else -> song.body.map { vectors.status(it) }
     }
-    val hint = buildString {
+    val heading = buildString {
         append(if (enabled) "拖动调整歌曲位置" else "当前无法调整顺序")
         if (song == null) {
             append(if (vectors.index == null) "\n正在读取向量曲库…" else "\n暂无可用的曲库数据")
-        } else {
-            append("\n开头　${top.label}")
-            if (song.body.isEmpty()) append("\n主体　歌曲较短，无需单独分析")
-            for ((i, clip) in song.body.withIndex()) append("\n${clip.part.label}　${middle[i].label}")
-            append("\n结尾　${bottom.label}")
         }
     }
-    TooltipArea(tooltip = {
-        BasicText(
-            hint,
-            Modifier.background(skin.popupBackground(), skin.smallShape)
-                .border(1.dp, skin.line, skin.smallShape).padding(10.dp),
-            style = skin.type.secondary.copy(color = skin.text)
-        )
-    }) {
+    val rows = remember(song, top, middle, bottom) {
+        buildList {
+            if (song == null) return@buildList
+            add(EmbeddingIndex.Part.Head.label to top.label)
+            if (song.body.isEmpty()) add(EmbeddingIndex.Part.Middle.label to "歌曲较短，无需单独分析")
+            for ((i, clip) in song.body.withIndex()) add(clip.part.label to middle[i].label)
+            add(EmbeddingIndex.Part.Tail.label to bottom.label)
+        }
+    }
+    TooltipArea(tooltip = { AnalysisHandleTooltip(heading, rows) }) {
         Box(
-            Modifier.size(playlistHandleWidth, playlistHandleHeight).semantics { contentDescription = hint },
+            Modifier.size(playlistHandleWidth, playlistHandleHeight).semantics {
+                contentDescription = buildString {
+                    append(heading)
+                    for ((part, status) in rows) append("\n$part\u2002$status")
+                }
+            },
             contentAlignment = Alignment.CenterEnd
         ) {
             Canvas(Modifier.padding(end = 2.dp).size(16.dp, 14.dp)) {
@@ -115,6 +119,29 @@ internal fun AnalysisHandle(vectors: QueueVectors, track: MediaItem, enabled: Bo
                     segment(middle.first(), 1)
                 }
                 segment(bottom, 2)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnalysisHandleTooltip(heading: String, rows: List<Pair<String, String>>) {
+    val skin = LocalSkin.current
+    val style = skin.type.secondary.copy(color = skin.text)
+    Column(
+        Modifier.background(skin.popupBackground(), skin.smallShape)
+            .border(1.dp, skin.line, skin.smallShape).padding(10.dp)
+    ) {
+        BasicText(heading, style = style)
+        if (rows.isEmpty()) return@Column
+        val measurer = rememberTextMeasurer()
+        val partWidth = with(LocalDensity.current) {
+            rows.maxOf { (part, _) -> measurer.measure(part, style, softWrap = false).size.width }.toDp()
+        }
+        for ((part, status) in rows) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                BasicText(part, Modifier.width(partWidth).alignByBaseline(), style = style)
+                BasicText(status, Modifier.alignByBaseline(), style = style)
             }
         }
     }
