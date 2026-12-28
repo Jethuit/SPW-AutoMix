@@ -172,7 +172,7 @@ private fun LibrarySummary(progress: LibraryProgress, canRecommend: Boolean, exp
     val skin = LocalSkin.current
     val percent = 100.0 * progress.complete / progress.total.coerceAtLeast(1)
     Column(
-        Modifier.fillMaxWidth().background(skin.background.copy(alpha = 0.78f), skin.largeShape)
+        Modifier.fillMaxWidth().background(skin.background.copy(alpha = skin.background.alpha * 0.78f), skin.largeShape)
             .padding(horizontal = 18.dp, vertical = 10.dp)
     ) {
         BasicText("已分析", style = skin.type.trackTitle.copy(color = skin.muted))

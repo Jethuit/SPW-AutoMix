@@ -35,7 +35,13 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                              onUpdate: (AutoMixReleaseCheck.Available) -> Unit) {
         val handles = mutableListOf<AutoCloseable>() // EDT only
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val manualAnalysis = ManualLibraryAnalysis(worker, scope)
+        val manualAnalysis = ManualLibraryAnalysis(worker, scope) { count ->
+            EventQueue.invokeLater {
+                if (current?.activation === this) {
+                    runCatching { WorkshopApi.ui.toast("批量分析完成 ${count}首", WorkshopApi.Ui.ToastType.Success) }
+                }
+            }
+        }
         val updates = AutoMixUpdates(version, scope, openSettings = openUpdateConfig, onUpdate = onUpdate)
         var discovery: Thread? = null
         val morvaniumEnabled = MutableStateFlow<Boolean?>(null)
