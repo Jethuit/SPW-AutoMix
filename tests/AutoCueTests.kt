@@ -206,6 +206,22 @@ private fun libraryMatchesAreDirectionalAndCached() {
     try {
         val blank = index()
         check(blank.pending(2).size == 8)
+        val queued = library.map { PlaybackTrack(it.id, it.path) }
+        val (aRow, bRow, cRow) = queued
+        val other = PlaybackTrack("other", "other.wav")
+        fun pickSaved(queue: SongQueue, vararg targets: PlaybackTrack) = runBlocking {
+            queue.savedNext(queue.remaining(library), { it.from == aRow && it.to in targets }) { candidates ->
+                worker.nextSong(library.first(), candidates) {}?.b
+            }
+        }
+        // No embeddings yet. Prefer the first eligible saved row, then a library insertion.
+        val unranked = SongQueue(listOf(aRow, other, cRow, bRow), 0)
+        check(pickSaved(unranked, bRow, cRow)?.id == "C")
+        check(pickSaved(SongQueue(listOf(aRow, cRow), 0), bRow)?.id == "B")
+        check(pickSaved(SongQueue(listOf(cRow, aRow, other, bRow), 1), cRow) == null)
+        check(pickSaved(SongQueue(listOf(aRow, other, cRow, bRow), 0, listOf(cRow)), cRow, bRow)?.id == "B")
+        check(pickSaved(SongQueue(listOf(aRow, other, bRow.copy(id = "alias")), 0), bRow) == null)
+        check(pickSaved(unranked) == null)
         val one = vector(1f, 0f, 0f)
         val different = vector(0f, 1f, 0f)
         val values = listOf(different, one, vector(.6f, 0f, .8f), one, vector(.8f, .6f, 0f), different)
@@ -236,7 +252,11 @@ private fun libraryMatchesAreDirectionalAndCached() {
         val options = history.remaining(library)
         check(options.single().id == "B")
         check(runBlocking { worker.nextSong(anchor, options) {} }?.b?.id == "B")
-        val queued = library.map { PlaybackTrack(it.id, it.path) }
+        // C scores higher than B, but may compete only when A → C is also saved.
+        val ranked = SongQueue(listOf(aRow, other, bRow, cRow), 0)
+        check(pickSaved(ranked, bRow)?.id == "B")
+        check(pickSaved(ranked, bRow, cRow)?.id == "C")
+        println("PASS saved transitions before ordinary scoring, queue fallback and exclusions")
         val replacements = SongQueue(queued, 0).remaining(library, 0, listOf(queued[2]))
         check(runBlocking { worker.nextSong(anchor, replacements) {} }?.b?.id == "B")
         val pages = List(512) { library[1] } + library.last()

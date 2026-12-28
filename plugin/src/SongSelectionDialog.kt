@@ -58,7 +58,7 @@ internal fun MatchingConsentDialog(plugin: MainPlugin, preferences: MatchingPref
             DialogButton("允许上传并同时开启", style = DialogButtonStyle.Primary, enabled = hasKey == true) { enable(true) }
         }
     ) {
-        BasicText("自动匹配会从已分析的歌曲中选择下一首。开启自动分析后，播放时还会补齐当前歌曲和接下来10首的分析片段。",
+        BasicText("自动匹配会优先使用已保存的过渡，没有可用方案时再从已分析的歌曲中选择下一首。开启自动分析后，播放时还会补齐当前歌曲和接下来10首的分析片段。",
             style = skin.type.paragraphText.copy(color = skin.muted))
         BasicText("每段最多20秒，每首最多4次请求",
             style = skin.type.dialogSection.copy(color = skin.text))

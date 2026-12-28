@@ -139,6 +139,32 @@ internal class SongQueue(
             song.id !in ids && path !in paths && (queuedPath == null || queuedPath == path)
         }
     }
+
+    suspend fun savedNext(
+        remaining: List<MediaItem>,
+        hasSavedTransition: (UpcomingTransition) -> Boolean,
+        rank: suspend (List<MediaItem>) -> MediaItem?
+    ): MediaItem? {
+        val from = items[current] ?: return null
+        val saved = remaining.filter { song ->
+            hasSavedTransition(UpcomingTransition(from, PlaybackTrack(song.id, song.path)))
+        }
+        if (saved.isEmpty()) return null
+
+        // selectNextSong moves the first row with this path. Its ID must also fit the saved plan.
+        val firstRow = mutableMapOf<String, Int>()
+        for (index in current + 1..items.lastIndex) {
+            val row = items[index] ?: continue
+            firstRow.putIfAbsent(normPathStr(row.path), index)
+        }
+        val candidates = saved.filter { song ->
+            val index = firstRow[normPathStr(song.path)]
+            index == null || items[index]?.id == song.id
+        }.sortedBy { firstRow[normPathStr(it.path)] ?: Int.MAX_VALUE }
+        if (candidates.size <= 1) return candidates.firstOrNull()
+        // Stable queue order breaks ties and works even without a vector library.
+        return rank(candidates) ?: candidates.first()
+    }
 }
 
 internal class AutomaticSongPicker(
@@ -206,19 +232,39 @@ internal class AutomaticSongPicker(
                     if (now + 10000 >= anchor.duration) throw GeminiFailure("临近切歌")
                 }
                 checkWindow()
-                var song = worker.libraryIndex(anchor, emptyList()).songs.first()
-                if (!song.complete && analysis.enabled) {
-                    message.value = "等待当前歌曲分析完成…"
-                    analysis.awaitCurrent(slot)
-                    checkWindow()
-                    song = worker.libraryIndex(anchor, emptyList()).songs.first()
+                val remaining = view.remaining(library)
+                val saved = view.savedNext(remaining, hasSavedTransition) { candidates ->
+                    worker.nextSong(anchor, candidates, ::checkWindow)?.b
                 }
-                if (!song.ready) throw GeminiFailure("当前歌曲尚未分析")
-                val best = worker.nextSong(anchor, view.remaining(library), ::checkWindow)
-                    ?: throw GeminiFailure("没有其他已分析的未播歌曲")
-                checkWindow()
-                val existing = view.indexOf(best.b)
-                if (!host.selectNextSong(snapshot, best.b, ::checkWindow)) {
+                val next: MediaItem
+                val reason: String
+                if (saved != null) {
+                    next = saved
+                    reason = "已保存的过渡"
+                } else {
+                    var song = worker.libraryIndex(anchor, emptyList()).songs.first()
+                    if (!song.complete && analysis.enabled) {
+                        message.value = "等待当前歌曲分析完成…"
+                        analysis.awaitCurrent(slot)
+                        checkWindow()
+                        song = worker.libraryIndex(anchor, emptyList()).songs.first()
+                    }
+                    if (!song.ready) throw GeminiFailure("当前歌曲尚未分析")
+                    val best = worker.nextSong(anchor, remaining, ::checkWindow)
+                        ?: throw GeminiFailure("没有其他已分析的未播歌曲")
+                    next = best.b
+                    reason = "首尾相似度" + String.format(Locale.ROOT, "%.3f", best.similarity)
+                }
+                val savedPair = saved?.let { UpcomingTransition(slot.track, PlaybackTrack(it.id, it.path)) }
+                fun checkSelection() {
+                    checkWindow()
+                    if (savedPair != null && !hasSavedTransition(savedPair)) {
+                        throw GeminiFailure("保存方案已变化")
+                    }
+                }
+                checkSelection()
+                val existing = view.indexOf(next)
+                if (!host.selectNextSong(snapshot, next, ::checkSelection)) {
                     throw GeminiFailure("未能确认下一首")
                 }
                 val action = when (existing) {
@@ -226,9 +272,8 @@ internal class AutomaticSongPicker(
                     -1 -> "插入"
                     else -> "前移"
                 }
-                val score = String.format(Locale.ROOT, "%.3f", best.similarity)
-                message.value = "$action\u2002${best.b.title}\u2002首尾相似度$score"
-                AutoMixLog.info("自动选歌 · $action · 首尾相似度 $score")
+                message.value = "$action\u2002${next.title}\u2002$reason"
+                AutoMixLog.info("自动选歌 · $action · $reason")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
