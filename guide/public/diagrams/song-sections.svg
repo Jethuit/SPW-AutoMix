@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 193" role="img" aria-labelledby="title">
+<title id="title">一首歌最多取开头、约三分之一处、约三分之二处和结尾4段，每段最多20秒</title>
+<style>text {font-family: Inter, system-ui, "Microsoft YaHei", sans-serif}
+  @media (prefers-color-scheme: dark) {
+    text[fill="#35465b"], text[fill="#55677d"] { fill: #dae6f5 }
+    text[fill="#0869aa"] { fill: #81caff }
+    text[fill="#b64112"] { fill: #ffa57d }
+    text[fill="#098366"] { fill: #5addbc }
+  }
+</style>
+<path d="M34 68v46M38 62v58M42 65v52M46 71v40M50 72v38M54 65v52M58 74v34M62 65v52M66 64v54M70 64v54M74 68v46M78 66v50M82 70v42M86 80v22M90 76v30M94 86v10M98 82v18M102 82v18M106 75v32M110 76v30M114 70v42M118 63v56M122 70v42M126 65v52M130 69v44M134 68v46M138 74v34M142 67v48M146 69v44M150 72v38M154 60v62M158 61v60M162 65v52M166 62v58M170 56v70M174 70v42M178 68v46M182 72v38M186 78v26M190 79v24M194 81v20M198 76v30M202 81v20M206 69v44M210 72v38M214 73v36M218 69v44M222 72v38M226 77v28M230 78v26M234 72v38M238 80v22M242 70v42M246 67v48M250 64v54M254 62v58M258 54v74M262 57v68M266 66v50M270 58v66M274 71v40M278 73v36M282 74v34M286 71v40M290 77v28M294 71v40M298 66v50M302 74v34M306 68v46M310 74v34M314 73v36M318 80v22M322 77v28M326 81v20M330 82v18M334 76v30M338 76v30M342 73v36M346 68v46M350 58v66M354 68v46M358 59v64M362 60v62M366 69v44M370 67v48M374 69v44M378 69v44M382 74v34M386 61v60M390 67v48M394 67v48M398 61v60M402 65v52M406 73v36M410 75v32M414 74v34M418 86v10M422 80v22M426 83v16M430 79v24M434 76v30M438 70v42M442 69v44M446 71v40M450 61v60M454 72v38M458 71v40M462 71v40M466 69v44M470 75v32M474 67v48M478 62v58M482 69v44M486 57v68M490 60v62M494 61v60M498 66v50M502 62v58M506 72v38M510 77v28M514 75v32M518 81v20M522 79v24M526 80v22M530 71v40M534 78v26M538 68v46M542 69v44M546 75v32M550 73v36M554 77v28M558 76v30M562 81v20M566 69v44M570 73v36M574 67v48M578 59v64M582 58v66M586 63v56M590 58v66M594 57v68M598 74v34M602 65v52M606 72v38M610 74v34M614 73v36M618 70v42M622 71v40" fill="none" stroke="#cbd5e1" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="28" y="48" width="80" height="86" rx="6" fill="#1988dc" opacity="0.09"/>
+<path d="M34 68v46M38 62v58M42 65v52M46 71v40M50 72v38M54 65v52M58 74v34M62 65v52M66 64v54M70 64v54M74 68v46M78 66v50M82 70v42M86 80v22M90 76v30M94 86v10M98 82v18M102 82v18" fill="none" stroke="#1988dc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="68" y="32" fill="#35465b" font-size="16" text-anchor="middle" font-weight="500">开头</text>
+<path d="M34 141v5h68v-5" fill="none" stroke="#94a5b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="68" y="171" fill="#55677d" font-size="15" text-anchor="middle" font-weight="500">起点</text>
+<rect x="196" y="48" width="80" height="86" rx="6" fill="#ef6829" opacity="0.09"/>
+<path d="M202 81v20M206 73v36M210 76v30M214 76v30M218 71v40M222 69v44M226 71v40M230 75v32M234 69v44M238 80v22M242 78v26M246 80v22M250 78v26M254 79v24M258 72v38M262 65v52M266 72v38M270 57v68" fill="none" stroke="#ef6829" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="236" y="32" fill="#35465b" font-size="16" text-anchor="middle" font-weight="500">主体前段</text>
+<path d="M202 141v5h68v-5" fill="none" stroke="#94a5b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="236" y="171" fill="#55677d" font-size="15" text-anchor="middle" font-weight="500">约 1/3</text>
+<rect x="376" y="48" width="80" height="86" rx="6" fill="#ef6829" opacity="0.09"/>
+<path d="M382 77v28M386 74v34M390 65v52M394 74v34M398 67v48M402 68v46M406 73v36M410 73v36M414 72v38M418 70v42M422 73v36M426 59v64M430 63v56M434 63v56M438 56v70M442 57v68M446 69v44M450 67v48" fill="none" stroke="#ef6829" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="416" y="32" fill="#35465b" font-size="16" text-anchor="middle" font-weight="500">主体后段</text>
+<path d="M382 141v5h68v-5" fill="none" stroke="#94a5b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="416" y="171" fill="#55677d" font-size="15" text-anchor="middle" font-weight="500">约 2/3</text>
+<rect x="548" y="48" width="80" height="86" rx="6" fill="#1988dc" opacity="0.09"/>
+<path d="M554 69v44M558 60v62M562 65v52M566 70v42M570 73v36M574 65v52M578 73v36M582 66v50M586 62v58M590 64v54M594 65v52M598 65v52M602 66v50M606 79v24M610 74v34M614 82v18M618 83v16M622 82v18" fill="none" stroke="#1988dc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="588" y="32" fill="#35465b" font-size="16" text-anchor="middle" font-weight="500">结尾</text>
+<path d="M554 141v5h68v-5" fill="none" stroke="#94a5b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="588" y="171" fill="#55677d" font-size="15" text-anchor="middle" font-weight="500">终点</text>
+</svg>

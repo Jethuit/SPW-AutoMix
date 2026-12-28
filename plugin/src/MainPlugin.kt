@@ -35,7 +35,13 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                              onUpdate: (AutoMixReleaseCheck.Available) -> Unit) {
         val handles = mutableListOf<AutoCloseable>() // EDT only
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val manualAnalysis = ManualLibraryAnalysis(worker, scope)
+        val manualAnalysis = ManualLibraryAnalysis(worker, scope) { count ->
+            EventQueue.invokeLater {
+                if (current?.activation === this) {
+                    runCatching { WorkshopApi.ui.toast("批量分析完成 ${count}首", WorkshopApi.Ui.ToastType.Success) }
+                }
+            }
+        }
         val updates = AutoMixUpdates(version, scope, openSettings = openUpdateConfig, onUpdate = onUpdate)
         var discovery: Thread? = null
         val morvaniumEnabled = MutableStateFlow<Boolean?>(null)
@@ -277,19 +283,18 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         }
     }
 
-    @Synchronized internal fun selectAlgorithm(mode: TransitionMode) {
+    // A missing key leaves the current algorithm intact. The editor shows the configuration path.
+    @Synchronized internal fun selectAlgorithm(mode: TransitionMode): Boolean {
         check(running)
         val next = mode.localAlgorithm
         val settings = if (mode == TransitionMode.Gemini) geminiPreferences.value else null
-        if (next == algorithm.value && settings == automatic.value) return
-        if (settings != null && !settings.cacheOnly && !geminiKeys.exists()) {
-            WorkshopApi.ui.toast("请先在 AutoMix 插件配置中保存 Gemini API Key。", WorkshopApi.Ui.ToastType.Error)
-            return
-        }
+        if (settings != null && !settings.cacheOnly && !geminiKeys.exists()) return false
+        if (next == algorithm.value && settings == automatic.value) return true
         // Earlier builds stored the preferences only in the active Gemini selection.
         automatic.value?.let { rememberGeminiPreferences(it) }
         saveConfig("algorithm", settings?.selection ?: next.name, "算法设置写入失败")
         applyAlgorithm(next, settings)
+        return true
     }
 
     private fun rememberGeminiPreferences(settings: AutomaticSettings) {

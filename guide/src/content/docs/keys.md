@@ -4,14 +4,22 @@ title: 配置 Gemini 密钥
 
 分析向量曲库和在线生成 AI 过渡需要 Gemini API Key。使用本地 J 或 G 算法编辑、试听和保存过渡无需密钥。
 
+:::tip[可以先用免费额度]
+Google 为 AutoMix 用到的两款模型都提供了[免费层](https://ai.google.dev/gemini-api/docs/pricing)。在 Google AI Studio 中为免费层项目创建一把密钥，就能用它分析曲库和生成 AI 过渡。
+
+两款模型分别计算额度，同一项目下的多把密钥共享额度。[查看免费额度表和用量换算](/usage/#每天能用多少免费额度)。
+:::
+
 ## 获取并保存
 
-1. 在 SPW 模组管理中打开 AutoMix 的「配置」。
-2. 展开「Gemini 密钥管理 → Gemini API Key」，点击 [在 Google AI Studio 获取密钥](https://aistudio.google.com/apikey)。
+1. 打开 SPW 的「设置 → 创意工坊 → 模组管理」，左键点击 AutoMix 进入「配置」。
+2. 在「Gemini 密钥管理」中展开「Gemini API Key」，点击 [在 Google AI Studio 获取密钥](https://aistudio.google.com/apikey)。
 3. 回到插件，点击「＋ 添加密钥」，输入密钥。按 Tab 可填写备注。
 4. 点击「**添加密钥**」或按回车保存。密钥列表保持展开，可以继续添加。
 
-密钥和备注会在当前 Windows 账户下加密保存在本机。编辑器里临时输入的密钥只用于本次操作，后台播放不会使用它。
+如果「配置」里没有「Gemini 密钥管理」，打开编辑器右上角的「关于 AutoMix」，在这里查找同一组设置。
+
+密钥和备注会在当前 Windows 账户下加密保存在本机。在线生成 AI 过渡只使用已保存的密钥。[批量分析歌曲](/library/)时输入的临时密钥仅用于当次分析。
 
 ## 多把密钥怎么用
 

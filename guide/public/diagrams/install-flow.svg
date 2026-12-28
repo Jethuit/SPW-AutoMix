@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 178" role="img" aria-labelledby="title">
+  <title id="title">导入并授权启用后即可试听，实际播放还需开启智能过渡并确认接入</title>
+  <style>
+    text { font: 500 16px system-ui, "Microsoft YaHei", sans-serif; text-anchor: middle; fill: #34455c }
+    .link { fill: none; stroke: #889bae; stroke-width: 1.6; marker-end: url(#arrow) }
+    .blue { fill: #1988dc }
+    .orange { fill: #ef6829 }
+    .hint { font-size: 14px; fill: #55677d }
+    rect { fill-opacity: .12 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #edf3fb }
+      .hint { fill: #bdd0e4 }
+      rect { fill-opacity: .24 }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M2 1L9 5L2 9" fill="none" stroke="#889bae" stroke-width="1.5"/>
+    </marker>
+  </defs>
+  <rect class="blue" x="6" y="66" width="118" height="46" rx="10"/>
+  <text x="65" y="95">导入模组</text>
+  <path class="link" d="M130 89H162"/>
+  <rect class="blue" x="169" y="66" width="136" height="46" rx="10"/>
+  <text x="237" y="95">授权并启用</text>
+  <path class="link" d="M311 89H327Q337 89 337 79V47Q337 37 347 37H377"/>
+  <path class="link" d="M337 89V131Q337 141 347 141H377"/>
+  <rect class="blue" x="384" y="14" width="122" height="46" rx="10"/>
+  <text x="445" y="43">打开编辑器</text>
+  <path class="link" d="M512 37H536"/>
+  <rect class="blue" x="542" y="14" width="108" height="46" rx="10"/>
+  <text x="596" y="43">试听过渡</text>
+  <rect class="orange" x="384" y="118" width="122" height="46" rx="10"/>
+  <text x="445" y="147">开智能过渡</text>
+  <path class="link" d="M512 141H536"/>
+  <rect class="orange" x="542" y="118" width="108" height="46" rx="10"/>
+  <text x="596" y="147">确认已接入</text>
+  <text class="hint" x="445" y="105">SPW 播放设置</text>
+</svg>

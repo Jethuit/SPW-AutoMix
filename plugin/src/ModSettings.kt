@@ -1,4 +1,5 @@
 @file:OptIn(
+    androidx.compose.runtime.InternalComposeApi::class,
     androidx.compose.ui.ExperimentalComposeUiApi::class,
     com.moriafly.salt.ui.UnstableSaltUiApi::class,
     com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi::class
@@ -47,6 +48,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.Desktop
+import java.lang.reflect.Method
 import java.net.URI
 import java.util.Locale
 
@@ -55,21 +57,21 @@ private val userGuidePage: URI? = null
 
 /** Keep all sections in SPW's existing scroll container. */
 @Composable
-internal fun ModSettings(plugin: MainPlugin) {
+internal fun ModSettings(plugin: MainPlugin, hostColumn: Method? = null) {
     Column(Modifier.fillMaxWidth()) {
         userGuidePage?.let { page ->
-            RoundedColumn {
+            SettingsGroup(hostColumn) {
                 SettingsLink("使用文档", page)
             }
         }
-        SettingsGroup("Gemini 密钥管理") { KeySettings(plugin) }
-        SettingsGroup("向量曲库") {
+        SettingsGroup(hostColumn, "Gemini 密钥管理") { KeySettings(plugin) }
+        SettingsGroup(hostColumn, "向量曲库") {
             EmbeddingUsage(plugin)
             SaltDivider()
             DailyLimit(plugin)
         }
-        SettingsGroup("Gemini 自动过渡") { TransitionPreferences(plugin) }
-        SettingsGroup("其他") {
+        SettingsGroup(hostColumn, "Gemini 自动过渡") { TransitionPreferences(plugin) }
+        SettingsGroup(hostColumn, "其他") {
             PlaybackDetails(plugin)
             SaltDivider()
             Item(text = "打开诊断日志目录", onClick = { MainPlugin.openLogs() })
@@ -78,9 +80,15 @@ internal fun ModSettings(plugin: MainPlugin) {
 }
 
 @Composable
-private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    ItemOuterTitle(title)
-    RoundedColumn(content = content)
+private fun SettingsGroup(hostColumn: Method?, title: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    if (title != null) ItemOuterTitle(title)
+    if (hostColumn == null) {
+        RoundedColumn(content = content)
+    } else {
+        // Let SPW supply the modifier, padding and material background, just like its own settings.
+        val defaults = (1 shl 0) or (1 shl 1) or (1 shl 2)
+        hostColumn.invoke(null, null, null, 0L, content, currentComposer, 0, defaults)
+    }
 }
 
 @Composable

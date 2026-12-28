@@ -161,6 +161,16 @@ internal class HostSidebarTargets(symbols: HostSymbols) {
 internal class HostModConfigTarget(symbols: HostSymbols) {
     private val group = symbols.named("com.xuncorp.voxzen.ui.screen.workshop.ConfigGroup")
     val parameters = listOf(symbols.resolve(group).name, String::class.java.name)
+    // The host's RoundedColumn can see Workshop's material source. Bundled SaltUI has separate locals.
+    val roundedColumn = runCatching {
+        val column = symbols.actual("com/moriafly/salt/ui/RoundedColumnKt").method("宿主设置分组容器") {
+            it.isStatic && it.isPublic && it.symbol.name.startsWith("RoundedColumn-") &&
+                it.symbol.descriptor == "(Landroidx/compose/ui/Modifier;Landroidx/compose/foundation/layout/PaddingValues;" +
+                    "JLkotlin/jvm/functions/Function3;${COMPOSER}II)V"
+        }
+        symbols.method(column.symbol)
+    }.getOrNull()
+
     private val renderer = symbols.methods.filter { method ->
         method.isStatic && method.isPublic &&
             method.symbol.descriptor == "(${group.descriptor}Ljava/lang/String;${COMPOSER}I)V" &&

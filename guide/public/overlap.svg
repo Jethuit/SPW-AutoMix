@@ -4,8 +4,12 @@
     text {font: 16px system-ui, sans-serif; fill: #565656}
     .a {fill: #1470b8}
     .b {fill: #b84318}
+    @media (prefers-color-scheme: dark) {
+      text {fill: #dae6f5}
+      .a {fill: #81caff}
+      .b {fill: #ffa57d}
+    }
   </style>
-  <rect width="656" height="220" fill="#fafafa" rx="10"/>
   <rect x="224" y="36" width="208" height="133" fill="#999" fill-opacity=".09" rx="4"/>
   <g fill="none" stroke="#929292">
     <path d="M32 169H624l-7 -5m7 5-7 5"/>

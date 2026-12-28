@@ -43,6 +43,7 @@ internal fun PairWorkspace(
     covers: PlaylistCoverStore,
     savedPlan: Plan?,
     algorithm: MixAlgorithm,
+    selectionNeedsKey: Boolean,
     analysisAlgorithm: AnalysisAlgorithm,
     waitingForSong: Boolean,
     writingPlans: MutableMap<String, PlanWrite>,
@@ -103,12 +104,12 @@ internal fun PairWorkspace(
     val lengthB = effectiveLengthMs(b, waveB)
     val previewGains = auditionLoudness.gains
     val automatic by plugin.automatic.collectAsState()
-    val preferences by plugin.automaticPreferences.collectAsState()
+    val geminiSelected = automatic != null && algorithm == MixAlgorithm.Spotify
     val ai = remember(snapshotKey, automatic, previewGains) { EditorAutomaticTransition() }
     val generated = ai.result
-    val wantsAutomatic = automatic != null && algorithm == MixAlgorithm.Spotify &&
+    val wantsAutomatic = geminiSelected &&
         draft == null && savedPlan == null && !writingPlan && !ai.skipped
-    val readyForPresets = gainsReady && !pageEntering && !pageClosing
+    val readyForPresets = geminiSelected && gainsReady && !pageEntering && !pageClosing
     val canAnalyze = wantsAutomatic && readyForPresets && !waitingForSong &&
         !analyzing && waveA != null && waveB != null
     val restoreOnly = readyForPresets && !wantsAutomatic
@@ -121,12 +122,13 @@ internal fun PairWorkspace(
         }.first { it }
     }
 
-    LaunchedEffect(ai, canAnalyze, restoreOnly, generated) {
+    val keyRevision = plugin.keyRevision()
+    LaunchedEffect(ai, canAnalyze, restoreOnly, generated, keyRevision) {
+        val settings = automatic ?: return@LaunchedEffect
         if (restoreOnly) {
-            ai.restoreCards(plugin.worker, snapshotKey, previewGains, preferences.sections)
+            ai.restoreCards(plugin.worker, snapshotKey, previewGains, settings.sections)
             return@LaunchedEffect
         }
-        val settings = automatic ?: return@LaunchedEffect
         if (!canAnalyze || (generated != null && ai.plan == generated.candidates.first().plan)) return@LaunchedEffect
         ai.load(plugin.worker, snapshotKey, settings, previewGains, isCurrent = {
             plugin.running && plugin.automatic.value == settings && plugin.algorithm.value == algorithm &&
@@ -433,9 +435,10 @@ internal fun PairWorkspace(
                 Modifier
                     .widthIn(max = 1100.dp)
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 10.dp, top = titleBarInset + 8.dp, bottom = playerBarInset)
+                    .padding(start = 20.dp, end = 10.dp, top = titleBarInset + 8.dp)
                     .verticalScroll(scroll)
-                    .padding(bottom = 20.dp),
+                    // Scroll under the floating player, with room to bring the last control above it.
+                    .padding(bottom = 20.dp + playerBarInset),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 val ready = p != null && !analyzing && !writingPlan && !pageEntering && !pageClosing
@@ -529,24 +532,30 @@ internal fun PairWorkspace(
                     WaveformPlaceholder("下一首\u2002${b.title}\u2002$hint")
                 }
 
-                if (!pageClosing) {
+                if (!pageClosing && !geminiSelected && selectionNeedsKey) {
+                    TransitionKeyNotice(plugin.configEmbedded)
+                }
+                if (!pageClosing && geminiSelected) {
                     refresh.Panel {
                         if (p == null || wA == null || wB == null) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(Modifier.weight(1f)) {
-                                    Label("AI 过渡", small = true)
+                                    if (selectionNeedsKey) TransitionKeyNotice(plugin.configEmbedded)
+                                    else Label("AI 过渡", small = true)
                                 }
                                 replaceSongAction(!analyzing && !pageEntering && !writingPlan && !waitingForSong)
                             }
                         } else key(snapshotKey, lengthA, lengthB) {
                             FusionPanel(
-                                plugin.worker, snapshotKey, lengthA, lengthB, p, ready,
+                                plugin, snapshotKey, lengthA, lengthB, p, ready,
                                 ai, { options ->
                                     ai.replacePresets(options)
                                     plugin.presetsChanged(snapshotKey)
                                 }, previewGains,
                                 wantsAutomatic = wantsAutomatic,
+                                selectionNeedsKey = selectionNeedsKey,
+                                keyRevision = keyRevision,
                                 usingSavedPlan = savedPlan != null && p == savedPlan,
                                 cacheOnly = automatic?.cacheOnly == true,
                                 waitingForSong = waitingForSong,

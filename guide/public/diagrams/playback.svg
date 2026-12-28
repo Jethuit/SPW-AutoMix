@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 226" role="img" aria-labelledby="title">
+<title id="title">队列原顺序和自动匹配都可以确定下一首，再由过渡算法安排两首歌的交接</title>
+<style>text {font-family: Inter, system-ui, "Microsoft YaHei", sans-serif}
+  @media (prefers-color-scheme: dark) {
+    text[fill="#35465b"], text[fill="#55677d"] { fill: #dae6f5 }
+    text[fill="#0869aa"] { fill: #81caff }
+    text[fill="#b64112"] { fill: #ffa57d }
+    text[fill="#098366"] { fill: #5addbc }
+  }
+</style>
+<text x="113" y="32" fill="#35465b" font-size="16" text-anchor="middle" font-weight="600">下一首从哪里来</text>
+<text x="349" y="32" fill="#35465b" font-size="16" text-anchor="middle" font-weight="600">确定两首歌</text>
+<text x="552" y="32" fill="#35465b" font-size="16" text-anchor="middle" font-weight="600">安排过渡</text>
+<rect x="24" y="57" width="178" height="38" rx="8" fill="#1988dc" opacity="0.1"/>
+<text x="113" y="82" fill="#0869aa" font-size="16" text-anchor="middle" font-weight="600">原队列顺序</text>
+<rect x="24" y="155" width="178" height="38" rx="8" fill="#ef6829" opacity="0.1"/>
+<text x="113" y="180" fill="#b64112" font-size="16" text-anchor="middle" font-weight="600">自动匹配</text>
+<path d="M202 76C245 76 228 125 264 125M202 174C245 174 228 125 264 125" fill="none" stroke="#94a5b7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M263 125H275m-6 -5 6 5-6 5" fill="none" stroke="#94a5b7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M300 94v22M304 91v28M308 92v26M312 95v20M316 95v20M320 93v24M324 96v18M328 93v24M332 92v26M336 92v26M340 94v22M344 93v24M348 95v20M352 99v12M356 97v16M360 101v8M364 100v10M368 100v10M372 97v16M376 97v16" fill="none" stroke="#1988dc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M319 139v12M323 137v16M327 136v18M331 136v18M335 136v18M339 133v24M343 137v16M347 136v18M351 137v16M355 137v16M359 137v16M363 136v18M367 134v22M371 136v18M375 129v32M379 131v28M383 132v26M387 130v30M391 130v30M395 134v22" fill="none" stroke="#ef6829" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="301" y="151" fill="#b64112" font-size="16" text-anchor="middle" font-weight="500">B</text>
+<text x="396" y="111" fill="#0869aa" font-size="16" text-anchor="middle" font-weight="500">A</text>
+<path d="M421 125H468m-6 -5 6 5-6 5" fill="none" stroke="#94a5b7" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M490 101H509C548 101 557 150 596 150H615" fill="none" stroke="#1988dc" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M490 150H509C548 150 557 101 596 101H615" fill="none" stroke="#ef6829" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="552" y="201" fill="#55677d" font-size="15" text-anchor="middle" font-weight="500">J、G 或 Gemini</text>
+</svg>

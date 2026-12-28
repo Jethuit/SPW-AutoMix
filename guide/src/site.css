@@ -90,6 +90,9 @@ body:has(.top-level a[href="/"][aria-current]) .sl-markdown-content > p:nth-chil
 .sl-markdown-content :is(th, td) { padding: .6rem .75rem; vertical-align: top }
 .sl-markdown-content th { background: var(--sl-color-bg-nav) }
 .sl-markdown-content img { border-radius: 10px; width: 100% }
+:root[data-theme="dark"] { color-scheme: dark }
+:root[data-theme="light"] { color-scheme: light }
+#image-view { background: var(--sl-color-bg) }
 .sl-markdown-content blockquote { border-inline-start: 3px solid var(--sl-color-accent); padding: .7rem 1rem }
 @media (min-width: 50rem) {
   .sl-markdown-content table { display: table; width: 100% }

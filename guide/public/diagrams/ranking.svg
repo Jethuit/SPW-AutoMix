@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 217" role="img" aria-labelledby="title">
+<title id="title">综合推荐将整体风格和首尾衔接各计50%，首尾衔接模式只比较 A 的结尾与 B 的开头</title>
+<style>text {font-family: Inter, system-ui, "Microsoft YaHei", sans-serif}
+  @media (prefers-color-scheme: dark) {
+    text[fill="#35465b"], text[fill="#55677d"] { fill: #dae6f5 }
+    text[fill="#0869aa"] { fill: #81caff }
+    text[fill="#b64112"] { fill: #ffa57d }
+    text[fill="#098366"] { fill: #5addbc }
+  }
+</style>
+<text x="28" y="32" fill="#35465b" font-size="17" text-anchor="start" font-weight="600">综合推荐</text>
+<rect x="28" y="48" width="296" height="38" rx="6" fill="#1988dc" opacity="0.14"/>
+<rect x="332" y="48" width="296" height="38" rx="6" fill="#ef6829" opacity="0.15"/>
+<text x="176" y="73" fill="#0869aa" font-size="16" text-anchor="middle" font-weight="600">整体风格  50%</text>
+<text x="480" y="73" fill="#b64112" font-size="16" text-anchor="middle" font-weight="600">首尾衔接  50%</text>
+<text x="28" y="126" fill="#35465b" font-size="17" text-anchor="start" font-weight="600">首尾衔接</text>
+<rect x="28" y="142" width="600" height="55" rx="7" fill="#ef6829" opacity="0.1"/>
+<path d="M53 157v26M57 154v32M61 155v30M65 158v24M69 159v22M73 155v30M77 160v20M81 155v30M85 154v32M89 155v30M93 157v26M97 156v28M101 158v24M105 163v14M109 161v18M113 166v8M117 164v12M121 164v12M125 160v20M129 161v18M133 158v24M137 154v32M141 158v24M145 155v30M149 157v26M153 157v26M157 160v20M161 156v28M165 157v26M169 159v22M173 153v34M177 153v34" fill="none" stroke="#1988dc" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="250" y="176" fill="#35465b" font-size="16" text-anchor="middle" font-weight="500">A 结尾</text>
+<path d="M298 170H358m-6 -5 6 5-6 5" fill="none" stroke="#55677d" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="406" y="176" fill="#35465b" font-size="16" text-anchor="middle" font-weight="500">B 开头</text>
+<path d="M480 158v24M484 158v24M488 157v26M492 162v16M496 157v26M500 158v24M504 158v24M508 157v26M512 156v28M516 157v26M520 162v16M524 159v22M528 165v10M532 164v12M536 164v12M540 162v16M544 162v16M548 158v24M552 154v32M556 158v24M560 153v34M564 154v32M568 155v30M572 157v26M576 155v30M580 158v24M584 159v22M588 154v32M592 156v28M596 156v28M600 155v30M604 152v36" fill="none" stroke="#ef6829" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -57,6 +57,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
     AutoMixTheme(skin) {
         val cache = plugin.uiCache
         val algorithm by plugin.algorithm.collectAsState()
+        var selectionNeedsKey by remember(plugin, plugin.keyRevision()) { mutableStateOf(false) }
         val analysisAlgorithm by plugin.analysisAlgorithm.collectAsState()
         val pageEntering = LocalAutoMixPageEntering.current
         val pageClosing = LocalAutoMixPageClosing.current
@@ -89,7 +90,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                 onBack = onBack,
                 modifier = Modifier.fillMaxSize().background(skin.pageBackground),
                 title = "AutoMix",
-                toolButtons = { EditorHeaderActions(state, recommendations) },
+                toolButtons = { EditorHeaderActions(state, recommendations) { selectionNeedsKey = it } },
                 contentPadding = PaddingValues(0.dp)
             ) { insets ->
                 val titleBarInset = insets.calculateTopPadding()
@@ -112,6 +113,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                                     plugin.savedTracks(planKey)?.matchesPaths(outgoing.path, incoming.path) == true
                                 },
                                 algorithm = algorithm,
+                                selectionNeedsKey = selectionNeedsKey,
                                 analysisAlgorithm = analysisAlgorithm,
                                 waitingForSong = state.following && plugin.waitingForNextSong(),
                                 writingPlans = state.writingPlans,
@@ -156,6 +158,9 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                                         }
                                         val note = state.message.ifBlank { if (state.following) state.queue.nextPairNote else "" }
                                         if (!state.queueLoading && note.isNotBlank()) Label(note, small = true)
+                                    }
+                                    if (selectionNeedsKey) {
+                                        SaltCard { TransitionKeyNotice(plugin.configEmbedded) }
                                     }
                                 }
                             }

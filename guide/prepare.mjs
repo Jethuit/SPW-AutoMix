@@ -1,6 +1,10 @@
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { versions } from './src/versions.mjs'
 
-const versions = ['2.0.0', '1.1.1']
+if (existsSync('public/screenshots/keys.png')) {
+  throw new Error('请先把密钥管理原图移到 private/screenshots/，避免随文档公开。')
+}
+
 const notes = versions.map(version => {
   const source = readFileSync('../docs/releases/v' + version + '.md', 'utf8')
   return source.trim().replace(/^# SPW AutoMix /, '# ').replace(/^#/gm, '##')
@@ -15,7 +19,7 @@ for (const name of readdirSync(docs)) {
   const source = readFileSync(docs + name, 'utf8')
   writeFileSync('public/raw/' + name, source.replace(/^---\r?\ntitle: (.+)\r?\n---/, '# $1'))
 }
-copyFileSync('src/logo.svg', 'public/logo.svg')
+copyFileSync('src/sidebar-logo.svg', 'public/automix.svg')
 
 // 保留中文字体的 unicode-range，让浏览器按需加载和跨页复用分片。
 const harmony = 'node_modules/harmonyos-sans-sc-webfont-splitted/dist/'

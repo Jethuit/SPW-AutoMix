@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 218" role="img" aria-labelledby="title">
+<title id="title">提前分析设为3首时，播放从 A 推进到 B，范围从 A 至 D 移到 B 至 E，已分析的 C 也占一个位置</title>
+<style>text {font-family: Inter, system-ui, "Microsoft YaHei", sans-serif}
+  @media (prefers-color-scheme: dark) {
+    text[fill="#35465b"], text[fill="#55677d"] { fill: #dae6f5 }
+    text[fill="#0869aa"] { fill: #81caff }
+    text[fill="#b64112"] { fill: #ffa57d }
+    text[fill="#098366"] { fill: #5addbc }
+  }
+</style>
+<text x="27" y="31" fill="#35465b" font-size="17" text-anchor="start" font-weight="600">提前分析3首</text>
+<rect x="300" y="19" width="12" height="12" rx="3" fill="#1988dc" opacity="1"/>
+<text x="320" y="30" fill="#55677d" font-size="14" text-anchor="start" font-weight="500">当前</text>
+<rect x="390" y="19" width="12" height="12" rx="3" fill="#ef6829" opacity=".14"/>
+<text x="410" y="30" fill="#55677d" font-size="14" text-anchor="start" font-weight="500">待播范围</text>
+<text x="530" y="30" fill="#098366" font-size="14" text-anchor="start" font-weight="500">✓  已分析</text>
+<text x="24" y="87" fill="#35465b" font-size="16" text-anchor="start" font-weight="500">切歌前</text>
+<rect x="110" y="53" width="345" height="60" rx="10" fill="#ef6829" opacity="0.1"/>
+<rect x="116" y="59" width="72" height="48" rx="6" fill="#147bc4" opacity="1"/>
+<text x="152" y="89" fill="#fff" font-size="17" text-anchor="middle" font-weight="600">A</text>
+<rect x="203" y="59" width="72" height="48" rx="6" fill="#ef6829" opacity=".14"/>
+<text x="239" y="89" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">B</text>
+<rect x="290" y="59" width="72" height="48" rx="6" fill="#ef6829" opacity=".14"/>
+<text x="326" y="89" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">C</text>
+<path d="M341 72l4 4 8 -9" fill="none" stroke="#098366" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="377" y="59" width="72" height="48" rx="6" fill="#ef6829" opacity=".14"/>
+<text x="413" y="89" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">D</text>
+<rect x="464" y="59" width="72" height="48" rx="6" fill="#94a5b7" opacity=".18"/>
+<text x="500" y="89" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">E</text>
+<rect x="551" y="59" width="72" height="48" rx="6" fill="#94a5b7" opacity=".18"/>
+<text x="587" y="89" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">F</text>
+<text x="24" y="172" fill="#35465b" font-size="16" text-anchor="start" font-weight="500">切歌后</text>
+<rect x="197" y="138" width="345" height="60" rx="10" fill="#ef6829" opacity="0.1"/>
+<rect x="116" y="144" width="72" height="48" rx="6" fill="#94a5b7" opacity=".18"/>
+<text x="152" y="174" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">A</text>
+<rect x="203" y="144" width="72" height="48" rx="6" fill="#147bc4" opacity="1"/>
+<text x="239" y="174" fill="#fff" font-size="17" text-anchor="middle" font-weight="600">B</text>
+<rect x="290" y="144" width="72" height="48" rx="6" fill="#ef6829" opacity=".14"/>
+<text x="326" y="174" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">C</text>
+<path d="M341 157l4 4 8 -9" fill="none" stroke="#098366" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="377" y="144" width="72" height="48" rx="6" fill="#ef6829" opacity=".14"/>
+<text x="413" y="174" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">D</text>
+<rect x="464" y="144" width="72" height="48" rx="6" fill="#ef6829" opacity=".14"/>
+<text x="500" y="174" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">E</text>
+<rect x="551" y="144" width="72" height="48" rx="6" fill="#94a5b7" opacity=".18"/>
+<text x="587" y="174" fill="#35465b" font-size="17" text-anchor="middle" font-weight="600">F</text>
+<path d="M152 126H239m-6 -5 6 5-6 5" fill="none" stroke="#1988dc" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

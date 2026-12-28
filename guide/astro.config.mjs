@@ -2,10 +2,11 @@ import { defineConfig } from 'astro/config'
 import starlight from '@astrojs/starlight'
 
 export default defineConfig({
+  site: 'https://spw-automix-docs.pages.dev',
   prefetch: { prefetchAll: true, defaultStrategy: 'hover' },
   integrations: [starlight({
     title: 'AutoMix',
-    favicon: '/logo.svg',
+    favicon: '/automix.svg',
     defaultLocale: 'root',
     locales: { root: { label: '简体中文', lang: 'zh-CN' } },
     customCss: ['./src/site.css'],
@@ -28,13 +29,15 @@ export default defineConfig({
     social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/Jethuit/SPW-AutoMix' }],
     tableOfContents: { minHeadingLevel: 2, maxHeadingLevel: 2 },
     sidebar: [
-      { label: '概览', link: '/' },
-      { label: '快速开始', items: ['install', 'start'] },
-      { label: '双轨编辑器', collapsed: true, items: ['songs', 'waveform', 'save'] },
-      { label: '向量曲库', collapsed: true, items: ['library', 'automatic'] },
-      { label: '匹配下一首', collapsed: true, items: ['match', 'queue'] },
-      { label: 'Gemini', collapsed: true, items: ['keys', 'gemini', 'usage'] },
-      'data', 'faq', 'changelog',
+      { label: '介绍', link: '/' },
+      { label: '快速开始', items: ['install', 'overview', 'start'] },
+      { label: '过渡算法', collapsed: true, items: ['algorithms', 'local'] },
+      { label: '双轨编辑器', collapsed: true, items: ['songs', 'waveform', 'presets', 'audition', 'save'] },
+      { label: 'AI 过渡', collapsed: true, items: ['gemini', 'auto-transition', 'candidates'] },
+      { label: '向量曲库', collapsed: true, items: ['library', 'automatic', 'progress'] },
+      { label: '歌曲匹配', collapsed: true, items: ['match', 'queue', 'replace'] },
+      { label: '配置', collapsed: true, items: ['settings', 'keys', 'usage', 'data'] },
+      { label: '参考', collapsed: true, items: ['privacy', 'faq', 'changelog'] },
     ],
   })],
 })

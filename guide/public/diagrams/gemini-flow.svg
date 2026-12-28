@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 656 238" role="img" aria-labelledby="title">
+  <title id="title">关闭自动生成并保存密钥后选择 Gemini，已有候选可直接试听，没有候选时再手动生成</title>
+  <style>
+    text { font: 500 16px system-ui, "Microsoft YaHei", sans-serif; text-anchor: middle; fill: #34455c }
+    .link { fill: none; stroke: #889bae; stroke-width: 1.6; marker-end: url(#arrow) }
+    .blue { fill: #1988dc }
+    .orange { fill: #ef6829 }
+    .hint { font-size: 14px; fill: #55677d }
+    rect { fill-opacity: .12 }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #edf3fb }
+      .hint { fill: #bdd0e4 }
+      rect { fill-opacity: .24 }
+    }
+  </style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M2 1L9 5L2 9" fill="none" stroke="#889bae" stroke-width="1.5"/>
+    </marker>
+  </defs>
+  <rect class="blue" x="6" y="12" width="162" height="46" rx="10"/>
+  <text x="87" y="41">关闭自动生成</text>
+  <path class="link" d="M174 35H225"/>
+  <rect class="blue" x="232" y="12" width="154" height="46" rx="10"/>
+  <text x="309" y="41">保存密钥</text>
+  <path class="link" d="M392 35H443"/>
+  <rect class="blue" x="450" y="12" width="200" height="46" rx="10"/>
+  <text x="550" y="41">选 Gemini，核对 A、B</text>
+  <path class="link" d="M550 64V97Q550 107 540 107H415"/>
+  <text class="hint" x="488" y="95">已有候选</text>
+  <path class="link" d="M550 107V173Q550 183 540 183H507"/>
+  <text class="hint" x="595" y="151">无候选</text>
+  <rect class="orange" x="327" y="160" width="174" height="46" rx="10"/>
+  <text x="414" y="189">手动生成</text>
+  <path class="link" d="M321 183H275Q265 183 265 173V137"/>
+  <rect class="blue" x="174" y="84" width="234" height="46" rx="10"/>
+  <text x="291" y="113">试听并比较候选</text>
+  <path class="link" d="M168 107H128"/>
+  <rect class="blue" x="6" y="84" width="115" height="46" rx="10"/>
+  <text x="63.5" y="113">保存过渡</text>
+  <text class="hint" x="414" y="227">可能上传音频</text>
+</svg>

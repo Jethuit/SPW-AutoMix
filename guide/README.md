@@ -8,8 +8,8 @@
 
 在 src/content/docs/ 编写 Markdown，标题写在 frontmatter 的 title 字段中，站内链接使用 /start/ 这样的目录路径。新增文章后更新 astro.config.mjs 的 sidebar。主题和控件在 src/ 下维护。站内导航使用 Astro ClientRouter，src/Head.astro 保留顶栏和左侧目录，只替换 .main-frame。正文组件在 astro:page-load 初始化，全局监听和观察器在 astro:before-swap 清理。
 
-prepare.mjs 在启动开发服务和构建前读取仓库的 docs/releases/，仅合并 versions 指定的日志。生成的 changelog.md 和原文副本不直接修改。改动这些来源后请重新构建。
+发布新版本时，核对安装说明，把正式版号加在 `src/versions.mjs` 列表最前面。正文标记使用第一项，`prepare.mjs` 在开发和构建前从仓库的 `docs/releases/` 合并列表中的日志。生成的 changelog.md 和原文副本不直接修改。改动这些来源后请重新构建。
 
-仅在需要辨认控件、位置或状态时配图。把脱敏截图放入 public/screenshots/，在正文中用 ![操作说明](/screenshots/文件名.png) 引用。正文插图支持点击放大。
+仅在需要辨认控件、位置或状态时配图。原图留在本机的 `private/screenshots/`。Astro 会将 `public/` 中的文件复制到站点，包含 Git 忽略的文件。只把核对过的脱敏截图放入 `public/screenshots/`，在正文中用 `![操作说明](/screenshots/文件名.png)` 引用。正文插图支持点击放大。
 
-Cloudflare Pages 使用仓库根目录，构建命令为 npm --prefix guide ci && npm --prefix guide run build，输出目录为 guide/dist。设置 NODE_VERSION 为 24。正式域名确定后再配置 site。
+正式站点为 [AutoMix 使用文档](https://spw-automix-docs.pages.dev/)。Cloudflare Pages 项目 `spw-automix-docs` 使用直接上传，生产分支为 `main`。在 guide 目录执行 `npm run build`，核对 `dist/` 中的截图和原文后只发布该目录。修改本地文件或提交 GitHub 不会自动更新线上站点。

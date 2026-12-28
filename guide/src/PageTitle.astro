@@ -1,5 +1,6 @@
 ---
 import ReadingTools from './ReadingTools.astro'
+import { versions } from './versions.mjs'
 import PageTitle from '@astrojs/starlight/components/PageTitle.astro'
 const slug = Astro.url.pathname.split('/').filter(Boolean).pop() || 'index'
 ---
@@ -11,7 +12,7 @@ const slug = Astro.url.pathname.split('/').filter(Boolean).pop() || 'index'
 <PageTitle />
 <ReadingTools />
 <div id="actions" data-pagefind-ignore>
-  <span><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/sell.svg)"></i>v2.0.0 预览</span>
+  <span><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/sell.svg)"></i>v{versions[0]}</span>
   <button id="copy"><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/content_copy.svg)"></i><span>复制为 Markdown</span><span role="status"></span></button>
   <a id="source" href={'/raw/' + slug + '.md'} target="_blank" rel="noopener"><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/description.svg)"></i>查看原文</a>
   <button id="share"><i class="symbol" aria-hidden="true" style="--icon: url(/symbols/link.svg)"></i><span>复制链接</span><span role="status"></span></button>

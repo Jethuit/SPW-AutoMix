@@ -4,7 +4,11 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 
 /** One confirmed batch per plugin activation, independent of editor composition. */
-internal class ManualLibraryAnalysis(private val worker: Worker, private val scope: CoroutineScope) {
+internal class ManualLibraryAnalysis(
+    private val worker: Worker,
+    private val scope: CoroutineScope,
+    private val onSuccess: (Int) -> Unit = {}
+) {
     data class Status(
         val batch: AnalysisBatch? = null,
         val completed: Int = 0,
@@ -78,8 +82,12 @@ internal class ManualLibraryAnalysis(private val worker: Worker, private val sco
         val message = when (cause) {
             null -> {
                 AutoMixLog.info("批量分析完成 $progress 跳过歌曲=${skipped.size}")
-                if (skipped.isEmpty()) "批量分析完成 ${batch.songs.size}首"
-                else "批量分析结束，已跳过${skipped.size}首无法处理的歌曲。"
+                if (skipped.isEmpty()) {
+                    end("")
+                    onSuccess(batch.songs.size)
+                    return
+                }
+                "批量分析结束，已跳过${skipped.size}首无法处理的歌曲。"
             }
             is CancellationException -> {
                 AutoMixLog.info("批量分析用户停止 $progress")
