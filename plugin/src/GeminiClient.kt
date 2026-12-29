@@ -17,6 +17,7 @@ internal object GeminiClient {
 
     fun send(
         nextKey: GeminiKeySource, body: ByteArray, trace: GeminiTrace, embed: Boolean = false,
+        onUploadStart: () -> Unit = {},
         ensureCurrent: () -> Unit = ::checkDspInterrupted
     ): JsonObject {
         val model = if (embed) "gemini-embedding-2" else MODEL
@@ -40,6 +41,7 @@ internal object GeminiClient {
                 connection.outputStream.use {
                     ensureCurrent()
                     trace.next("上传音频", "proxy=${connection.usingProxy()}")
+                    onUploadStart()
                     it.write(body)
                 }
                 trace.next("等待 Gemini 响应", "uploadedBytes=${body.size}")

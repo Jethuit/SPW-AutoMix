@@ -21,6 +21,7 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.nio.file.Path
 import java.nio.file.Files
+import java.time.LocalDate
 import java.util.concurrent.CompletableFuture
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.BooleanControl
@@ -523,18 +524,22 @@ internal class Worker(
                         val elapsed = (System.nanoTime() - lastEmbeddingRequest) / 1_000_000
                         if (lastEmbeddingRequest != 0L && elapsed < 1800) delay(1800 - elapsed)
                         ensureCurrent()
-                        if (automatic != null) {
-                            if (!decisions.reserveEmbedding(automatic.uploadLimit)) {
+                        val reservedDay = if (automatic != null) {
+                            val day = LocalDate.now()
+                            if (!decisions.reserveEmbedding(automatic.uploadLimit, day)) {
                                 throw GeminiFailure("已达到今日自动分析请求上限")
                             }
                             usageRevision.value++
-                            ensureCurrent()
-                        }
+                            day
+                        } else null
+                        var submitted = false
                         fun requestVector(): FloatArray {
-                            val response = GeminiClient.send(keys, bytes, trace, embed = true, ensureCurrent = ::ensureCurrent)
+                            val response = GeminiClient.send(keys, bytes, trace, embed = true, onUploadStart = {
+                                submitted = true
+                                lastEmbeddingRequest = System.nanoTime()
+                            }, ensureCurrent = ::ensureCurrent)
                             return EmbeddingIndex.decode(response)
                         }
-                        lastEmbeddingRequest = System.nanoTime()
                         val vector = try {
                             // Keep a submitted automatic request on this IO thread until it
                             // returns. A queue change must not interrupt a response or hide a 429.
@@ -548,6 +553,12 @@ internal class Worker(
                                 if (!closed && revision == analysisRevision.value) markFailed(clip.id)
                             }
                             throw EmbeddingRequestFailure(trace.failure(failure))
+                        } finally {
+                            // Return the original day's reservation only if no audio write was attempted.
+                            if (!submitted && reservedDay != null) {
+                                decisions.releaseEmbedding(reservedDay)
+                                usageRevision.value++
+                            }
                         }
                         // A completed vector belongs to the file, even if it just left the queue.
                         checkSource()

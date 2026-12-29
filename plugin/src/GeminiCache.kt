@@ -90,6 +90,12 @@ internal class GeminiCache(private val path: Path) {
         }
     }
 
+    @Synchronized fun releaseEmbedding(day: LocalDate) {
+        open().use { db ->
+            db.execute("UPDATE automatic_embedding_usage SET requests=requests-1 WHERE day=${day.toEpochDay()} AND requests>0")
+        }
+    }
+
     @Synchronized fun clear() {
         if (!Files.isRegularFile(path)) return
         open().use { db ->

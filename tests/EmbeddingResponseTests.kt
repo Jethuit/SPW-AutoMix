@@ -51,6 +51,20 @@ fun main(args: Array<String>) = runBlocking {
         AudioSystem.write(it, AudioFileFormat.Type.WAVE, path.toFile())
     }
     val source = DspTrackCache(root).use { it.source(path.toString()) }
+    val cancelled = Worker(Files.createDirectories(root.resolve("before-upload")))
+    try {
+        val clips = listOf(EmbeddingIndex.Clip(source, 0, 1000))
+        val failure = runCatching {
+            cancelled.indexClips(0, clips, "fixture", SongSettings(1), {
+                if (cancelled.usageRevision.value > 0) throw CancellationException("queue advanced before upload")
+            }) {}
+        }.exceptionOrNull()
+        check(failure is CancellationException)
+        check(responses.requests == 0 && cancelled.embeddingUsage() == 0)
+        println("PASS automatic analysis cancelled before upload returns its reservation")
+    } finally {
+        cancelled.stop()
+    }
     for (status in listOf(429, 200)) {
         val cache = Files.createDirectories(root.resolve(status.toString()))
         val worker = Worker(cache)
