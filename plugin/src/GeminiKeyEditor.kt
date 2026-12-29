@@ -229,7 +229,9 @@ internal fun KeyListEditor(plugin: MainPlugin, draft: KeyDraft, close: (() -> Un
                     KeyActions("管理密钥列表", listOf(MenuCommand("清空列表") { draft.confirmClear = true }))
                 }
             }
-            if (close != null) DialogButton("关闭", enabled = editable, onClick = close)
+            if (close != null) {
+                DialogButton("关闭", style = DialogButtonStyle.Tinted, enabled = editable, onClick = close)
+            }
         }
         if (draft.confirmClear) {
             Label("确定清除本机保存的全部 Gemini 密钥吗？", color = skin.error)

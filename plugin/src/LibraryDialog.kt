@@ -92,7 +92,7 @@ internal fun LibraryDialog(editor: EditorLibraryState, state: RecommendationStat
         title = "向量曲库", close = close, maxWidth = 740.dp,
         footerStart = { Label("由 Gemini Embedding 2 驱动", small = true) },
         actions = {
-            DialogButton("关闭", style = DialogButtonStyle.Outline, onClick = close)
+            DialogButton("关闭", style = DialogButtonStyle.Tinted, onClick = close)
             DialogButton("保存设置", style = DialogButtonStyle.Primary, enabled = canSave) {
                 if (change != null && plugin.commitMatching(change)) {
                     WorkshopApi.ui.toast("自动分析设置已保存", WorkshopApi.Ui.ToastType.Success)

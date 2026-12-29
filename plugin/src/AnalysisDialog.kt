@@ -75,7 +75,7 @@ internal fun AnalysisProgress(state: RecommendationState) {
     if (showSkipped && status.skipped.isNotEmpty()) {
         val close = { showSkipped = false }
         EditorDialog("已跳过${status.skipped.size}首歌曲", close, actions = {
-            DialogButton("关闭", onClick = close)
+            DialogButton("关闭", style = DialogButtonStyle.Tinted, onClick = close)
         }) {
             Label("文件发生变化或音频无法读取、编码。请检查文件后重新预览分析列表。", small = true)
             val scroll = rememberLazyListState()

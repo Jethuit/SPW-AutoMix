@@ -140,7 +140,7 @@ private fun AutoMixAboutDialog(
                 openLink(available?.releasePage ?: URI("$AUTO_MIX_RELEASES/latest"))
             }
         },
-        actions = { DialogButton("关闭", style = DialogButtonStyle.Primary, onClick = onClose) }
+        actions = { DialogButton("关闭", style = DialogButtonStyle.Tinted, onClick = onClose) }
     ) {
         AboutInfoRow(leading = {
             Label("作者", color = skin.muted)
@@ -168,7 +168,7 @@ private fun AutoMixAboutDialog(
                     openLink(URI("$AUTO_MIX_PROJECT/blob/HEAD/LICENSE"))
                 }
             }
-            DialogButton("使用文档", enabled = !openingLink, style = DialogButtonStyle.Primary) {
+            DialogButton("使用文档", enabled = !openingLink, style = DialogButtonStyle.Tinted) {
                 openLink(userGuidePage)
             }
         }

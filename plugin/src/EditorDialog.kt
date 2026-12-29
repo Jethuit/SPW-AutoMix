@@ -157,7 +157,7 @@ internal fun DialogSettingRow(
     }
 }
 
-internal enum class DialogButtonStyle { Normal, Primary, Outline, Link, Danger }
+internal enum class DialogButtonStyle { Normal, Primary, Tinted, Outline, Link, Danger }
 
 @Composable
 internal fun DialogButton(
@@ -171,10 +171,11 @@ internal fun DialogButton(
     val skin = LocalSkin.current
     val link = style == DialogButtonStyle.Link
     val outlined = style == DialogButtonStyle.Outline
+    val tinted = style == DialogButtonStyle.Tinted || selected == true
     var hovered by remember { mutableStateOf(false) }
     val background = when {
         style == DialogButtonStyle.Primary -> skin.accent
-        selected == true -> skin.accent.copy(alpha = if (skin.isDark) 0.25f else 0.13f)
+        tinted -> skin.accent.copy(alpha = if (skin.isDark) 0.25f else 0.13f)
         hovered && enabled && LocalIndication.current !is FocusOnlyIndication -> skin.hover
         link || outlined -> Color.Transparent
         else -> skin.background
@@ -183,7 +184,7 @@ internal fun DialogButton(
         !enabled -> skin.muted
         style == DialogButtonStyle.Primary -> skin.onAccent
         style == DialogButtonStyle.Danger -> skin.error
-        selected == true || link -> skin.accent
+        tinted || link -> skin.accent
         else -> skin.text
     }
     BasicButton(

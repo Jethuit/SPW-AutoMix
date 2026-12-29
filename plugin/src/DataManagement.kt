@@ -110,7 +110,7 @@ private fun DataManagementDialog(plugin: MainPlugin, close: () -> Unit) {
                 confirmClear = true
             }
         },
-        actions = { DialogButton("关闭", style = DialogButtonStyle.Outline, enabled = !busy, onClick = close) }
+        actions = { DialogButton("关闭", style = DialogButtonStyle.Tinted, enabled = !busy, onClick = close) }
     ) {
         DialogSectionTitle("手动方案") { Label("${plans.size}组") }
         Label("导入时跳过已有曲对。导出的 JSON 包含歌曲路径，请妥善保管。", small = true)
