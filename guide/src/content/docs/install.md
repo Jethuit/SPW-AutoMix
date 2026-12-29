@@ -2,13 +2,13 @@
 title: 安装与启用
 ---
 
-AutoMix 适用于 Windows x64 上的 Salt Player for Windows（SPW）。v2.0.4 使用 SPW 1.21.0 构建。第一次使用可以先选本地算法，无需配置密钥。
+AutoMix 适用于 Windows x64 上的 Salt Player for Windows（SPW）。v2.0.5 使用 SPW 1.21.0 构建。第一次使用可以先选本地算法，无需配置密钥。
 
 ## 导入插件
 
 ![导入并授权启用后即可试听，实际播放还需开启智能过渡并确认接入](/diagrams/install-flow.svg)
 
-1. 打开 [v2.0.4 发布页](https://github.com/Jethuit/SPW-AutoMix/releases/tag/v2.0.4)，在附件（Assets）中下载 `SPW-AutoMix-v2.0.4.spmod`。无需解压。
+1. 打开 [v2.0.5 发布页](https://github.com/Jethuit/SPW-AutoMix/releases/tag/v2.0.5)，在附件（Assets）中下载 `SPW-AutoMix-v2.0.5.spmod`。无需解压。
 2. 打开 SPW 的「设置 → 创意工坊」，导入下载的 `.spmod` 文件。
 3. 授予「曲库读取」和「类变换」权限，启用 AutoMix。前者用于读取歌曲和歌单，后者让插件能在实际播放时处理过渡。
 4. 在 SPW 左侧栏点击「AutoMix」。也可以打开「设置 → 创意工坊 → 模组管理」，左键点击 AutoMix 进入「配置」，再点击「打开 AutoMix」。
@@ -17,7 +17,11 @@ AutoMix 适用于 Windows x64 上的 Salt Player for Windows（SPW）。v2.0.4 �
 
 在 SPW 的「播放设置」中开启「Morvanium 智能过渡」。回到「AutoMix 模组配置 → 其他 → 播放接入状态」，检查是否显示「已接入」。
 
-关闭这项设置时仍能在编辑器里试听。要判断是否已接管播放，需要让一首歌自然播到交接位置。
+让一首歌自然播到交接位置，即可确认实际播放效果。
+
+关闭 Morvanium 后，自动过渡、自动匹配和曲库自动分析会一起暂停。编辑器跟随切歌时只读取已有缓存。两首歌缺少缓存时，点击「**手动分析**」即可固定当前曲对，在本机分析后继续编辑和试听。手动生成 AI 过渡和批量分析仍可使用。
+
+重新开启 Morvanium 后，自动功能按原设置恢复。因网络错误或限流暂停的曲库分析仍需点击「继续分析」。
 
 ## 第一次打开编辑器
 

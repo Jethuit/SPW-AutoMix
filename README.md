@@ -8,7 +8,7 @@ Salt Player for Windows 双轨混音插件
 
 [\[反馈问题\]](https://github.com/Jethuit/SPW-AutoMix/issues) [\[QQ交流群\]](https://qm.qq.com/q/mrvvlUR1lK)
 
-[![版本 v2.0.4](docs/badges/version.svg)](https://github.com/Jethuit/SPW-AutoMix/releases/latest) [![许可 MIT](docs/badges/license.svg)](LICENSE) [![QQ 群 1051086957](docs/badges/qq.svg)](https://qm.qq.com/q/mrvvlUR1lK)
+[![版本 v2.0.5](docs/badges/version.svg)](https://github.com/Jethuit/SPW-AutoMix/releases/latest) [![许可 MIT](docs/badges/license.svg)](LICENSE) [![QQ 群 1051086957](docs/badges/qq.svg)](https://qm.qq.com/q/mrvvlUR1lK)
 
 </div>
 
@@ -41,7 +41,7 @@ Salt Player for Windows 双轨混音插件
 - **匹配歌曲**　点击右上角的音符图标（第一个）打开「向量曲库」，预览并确认批量分析。分析完成后，在「队列」中开启「自动匹配」。**分析过的越多，可供选择的匹配歌曲就越多。**
 - **生成过渡**　点击右上角音符旁的算法切换图标（路线图标），选择 Gemini，在波形下方试听候选方案。无需先分析曲库。
 
-自动分析和自动匹配各有独立开关。关闭自动匹配后，已开启的自动分析仍会上传片段。可在「向量曲库 → 自动分析」中关闭。
+自动分析和自动匹配各有独立开关。只关闭自动匹配时，已开启的自动分析仍会上传片段。关闭 SPW 的「Morvanium 智能过渡」可一起暂停自动过渡、自动匹配和曲库自动分析，手动操作不受影响。
 
 ---
 
