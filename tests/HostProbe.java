@@ -157,6 +157,16 @@ class HostProbe {
                         bridge.apply(call, Map.of(), prepared);
                         if (targets.getDuration().getLong(transitionFrom(call.result)) != 7830L)
                             throw new AssertionError("Tempo fallback persisted after the queue moved on");
+                        var pending = transitionFrom(call.result);
+                        controller.setEnabled(false);
+                        if (controller.permitsTempo("1:AB"))
+                            throw new AssertionError("Disabled Morvanium still permits tempo automation");
+                        controller.setEnabled(true);
+                        controller.installPending(pending, failedSession, spec -> {
+                            throw new AssertionError("A stale transition survived disabling Morvanium");
+                        });
+                        if (!controller.permitsTempo("1:AB"))
+                            throw new AssertionError("Tempo automation did not resume with Morvanium");
                     } else if (targets.getDuration().getLong(transition) != 8000L ||
                                targets.getCueB().getLong(transition) != 1840L || !curves.isEmpty()) {
                         throw new AssertionError("Expected original-speed fallback with aligned middle beats");

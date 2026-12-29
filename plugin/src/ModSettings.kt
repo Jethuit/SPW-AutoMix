@@ -205,7 +205,7 @@ private fun PlaybackDetails(plugin: MainPlugin) {
     val enabled = plugin.morvaniumEnabled()
     val summary = when (enabled) {
         false -> "智能过渡已关闭"
-        true -> "已接入"
+        true -> if (plugin.transitionInstalled) "已接入" else "未接入"
         null -> when {
             detail.startsWith("等待宿主") || detail.startsWith("正在识别") -> "等待接入"
             detail.startsWith("无法读取") -> "状态未知"
@@ -239,13 +239,13 @@ private fun PlaybackDetails(plugin: MainPlugin) {
                     }
                     if (effects.isNotEmpty()) DetailRow("支持效果", width) { SettingHint(effects.joinToString(" ")) }
                 }
-                if (matching && status != "等待播放") {
+                if (enabled == true && matching && status != "等待播放") {
                     DetailRow("自动匹配", width) { SettingHint(status) }
                 }
-                if (preferences.analysis != null && (pause != null || analysis != "等待播放")) {
+                if (enabled == true && preferences.analysis != null && (pause != null || analysis != "等待播放")) {
                     DetailRow("自动分析", width) { SettingHint(pause?.let { "已暂停 $it" } ?: analysis) }
                 }
-                if (automatic != null && transition != "等待播放") {
+                if (enabled == true && automatic != null && transition != "等待播放") {
                     DetailRow("AI 过渡", width) { SettingHint(transition) }
                 }
             }
@@ -353,6 +353,7 @@ private fun EmbeddingUsage(plugin: MainPlugin) {
     val used = usage
     val analysisStatus = when {
         saved.analysis == null -> "自动分析未开启"
+        plugin.morvaniumEnabled() != true -> "自动分析已暂停"
         pause != null -> "自动分析已暂停 $pause"
         else -> status.takeUnless { it == "等待播放" }
     }
@@ -526,6 +527,7 @@ private fun TransitionPreferences(plugin: MainPlugin) {
 
     val current = when {
         active == null -> " 在 AutoMix 中选择 Gemini 后生效"
+        plugin.morvaniumEnabled() != true -> " 自动过渡已暂停"
         status == "等待播放" -> ""
         else -> " $status"
     }

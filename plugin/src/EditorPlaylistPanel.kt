@@ -58,12 +58,14 @@ private val playlistHeaderActionWidth = 74.dp
 private fun QueueSongSelectionAction(plugin: MainPlugin) {
     val preferences by plugin.matchingPreferences.collectAsState()
     val enabled = preferences.state == MatchingState.Enabled
+    val paused = enabled && plugin.morvaniumEnabled() != true
     val closing = LocalAutoMixPageClosing.current
     var askPermission by remember { mutableStateOf(false) }
     LaunchedEffect(closing) { if (closing) askPermission = false }
 
     Chip(
-        "自动匹配", selected = enabled, compact = true, enabled = !closing,
+        if (paused) "自动匹配 已暂停" else "自动匹配",
+        selected = enabled, compact = true, enabled = !closing,
         modifier = Modifier.widthIn(min = playlistHeaderActionWidth).semantics { selected = enabled }
     ) {
         when (preferences.state) {
@@ -324,7 +326,7 @@ internal fun EditorLibraryState.PlaylistPanel(
                     val savedPlan = savedPlans[transitionKey]?.takeIf {
                         savedTracks(transitionKey)?.matchesPaths(t1.path, t2.path) == true
                     }
-                    val unsaved = hasUnsavedDraft(transitionKey, savedPlan)
+                    val unsaved = hasUnsavedDraft(pairEditKey(transitionKey, t1.path, t2.path), savedPlan)
                     val generated = if (gemini != null && !unsaved && savedPlan == null) {
                         queueTransition(plugin, host, t1, t2, gemini, transitions)
                     } else null

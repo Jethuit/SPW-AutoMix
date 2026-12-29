@@ -206,7 +206,12 @@ private fun LibraryAnalysisSettings(form: AnalysisForm, plugin: MainPlugin, acti
             val pause by plugin.libraryAnalysisPause.collectAsState()
             val status by plugin.libraryAnalysisStatus.collectAsState()
             val manual by plugin.worker.manualIndexing.collectAsState()
-            if (pause != null) {
+            val enabled = plugin.morvaniumEnabled()
+            if (enabled == false) {
+                Label("自动分析已暂停。请先在 SPW 播放设置中开启 Morvanium 智能过渡。", small = true)
+            } else if (enabled == null) {
+                Label("正在等待 SPW 确认 Morvanium 状态，自动分析已暂停。", small = true)
+            } else if (pause != null) {
                 Label("自动分析已暂停 $pause", small = true)
                 DialogButton("继续分析", enabled = !manual, onClick = plugin::resumeLibraryAnalysis)
                 if (manual) Label("请先结束手动批量分析。", small = true)

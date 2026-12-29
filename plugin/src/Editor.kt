@@ -52,7 +52,7 @@ internal fun AutoMixTheme(skin: Skin, useHostTextStyles: Boolean = false, conten
 internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLocateButton?, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val allPlans by plugin.plans.collectAsState()
-    val savedPlans by plugin.activePlans.collectAsState()
+    val savedPlans = plugin.playbackPlans.collectAsState().value.active
     val host by plugin.hosts.collectAsState()
     AutoMixTheme(skin) {
         val cache = plugin.uiCache
@@ -115,6 +115,7 @@ internal fun NativeEditor(plugin: MainPlugin, skin: Skin, locateButton: HostLoca
                                 algorithm = algorithm,
                                 selectionNeedsKey = selectionNeedsKey,
                                 analysisAlgorithm = analysisAlgorithm,
+                                following = state.following,
                                 waitingForSong = state.following && plugin.waitingForNextSong(),
                                 writingPlans = state.writingPlans,
                                 titleBarInset = titleBarInset,

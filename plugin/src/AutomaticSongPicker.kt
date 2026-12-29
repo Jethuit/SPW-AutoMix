@@ -115,7 +115,7 @@ internal data class MatchingPreferences(
 internal data class PlayingSlot(val queueId: Int, val track: PlaybackTrack)
 
 internal class SongQueue(
-    private val items: List<PlaybackTrack?>, val current: Int,
+    val items: List<PlaybackTrack?>, val current: Int,
     private val reserved: Collection<PlaybackTrack> = emptyList()
 ) {
     fun indexOf(song: MediaItem): Int {
@@ -142,24 +142,22 @@ internal class SongQueue(
 
     suspend fun savedNext(
         remaining: List<MediaItem>,
-        hasSavedTransition: (UpcomingTransition) -> Boolean,
+        savedKey: (UpcomingTransition) -> String?,
         rank: suspend (List<MediaItem>) -> MediaItem?
     ): MediaItem? {
         val from = items[current] ?: return null
-        val saved = remaining.filter { song ->
-            hasSavedTransition(UpcomingTransition(from, PlaybackTrack(song.id, song.path)))
-        }
-        if (saved.isEmpty()) return null
-
-        // selectNextSong moves the first row with this path. Its ID must also fit the saved plan.
+        // selectNextSong moves the first row with this path. A stale queue ID is
+        // safe only when that exact row resolves to the same verified library pair.
         val firstRow = mutableMapOf<String, Int>()
         for (index in current + 1..items.lastIndex) {
             val row = items[index] ?: continue
             firstRow.putIfAbsent(normPathStr(row.path), index)
         }
-        val candidates = saved.filter { song ->
-            val index = firstRow[normPathStr(song.path)]
-            index == null || items[index]?.id == song.id
+        val candidates = remaining.filter { song ->
+            val key = savedKey(UpcomingTransition(from, PlaybackTrack(song.id, song.path))) ?: return@filter false
+            val index = firstRow[normPathStr(song.path)] ?: return@filter true
+            val row = items[index] ?: return@filter false
+            savedKey(UpcomingTransition(from, row)) == key
         }.sortedBy { firstRow[normPathStr(it.path)] ?: Int.MAX_VALUE }
         if (candidates.size <= 1) return candidates.firstOrNull()
         // Stable queue order breaks ties and works even without a vector library.
@@ -177,7 +175,7 @@ internal class AutomaticSongPicker(
     suspend fun follow(
         host: HostPlayback, playing: StateFlow<Boolean>, keyRevision: StateFlow<Int>,
         position: () -> Pair<String, Long>?, awaitSavedPlans: suspend () -> Unit,
-        hasSavedTransition: (UpcomingTransition) -> Boolean
+        savedKey: (UpcomingTransition) -> String?
     ) {
         val queue = host.queueStates()
         var previous: PlayingSlot? = null
@@ -212,7 +210,7 @@ internal class AutomaticSongPicker(
                     throw GeminiFailure("播放队列或设置已变化")
                 }
                 if (host.hasManualChoice(snapshot, slot)) throw GeminiFailure("保留手动指定的下一首")
-                if (host.upcomingTransition(snapshot)?.let(hasSavedTransition) == true) throw GeminiFailure("保留已保存的过渡")
+                if (host.upcomingTransition(snapshot)?.let(savedKey) != null) throw GeminiFailure("保留已保存的过渡")
                 if (position()?.first != slot.track.id) throw GeminiFailure("播放歌曲已变化")
             }
             message.value = "正在匹配下一首…"
@@ -222,9 +220,7 @@ internal class AutomaticSongPicker(
                 checkPlaying()
                 val view = host.songQueue(snapshot) ?: return@collectLatest
                 val library = playbackLibrary()
-                val path = normPathStr(slot.track.path)
-                val anchor = library.firstOrNull { it.id == slot.track.id && normPathStr(it.path) == path }
-                    ?: library.firstOrNull { normPathStr(it.path) == path }
+                val anchor = QueueTrackIndex(library).resolve(slot.track.id, slot.track.path)
                     ?: throw GeminiFailure("当前歌曲不在本地曲库")
                 fun checkWindow() {
                     checkPlaying()
@@ -233,7 +229,7 @@ internal class AutomaticSongPicker(
                 }
                 checkWindow()
                 val remaining = view.remaining(library)
-                val saved = view.savedNext(remaining, hasSavedTransition) { candidates ->
+                val saved = view.savedNext(remaining, savedKey) { candidates ->
                     worker.nextSong(anchor, candidates, ::checkWindow)?.b
                 }
                 val next: MediaItem
@@ -255,15 +251,18 @@ internal class AutomaticSongPicker(
                     next = best.b
                     reason = "首尾相似度" + String.format(Locale.ROOT, "%.3f", best.similarity)
                 }
-                val savedPair = saved?.let { UpcomingTransition(slot.track, PlaybackTrack(it.id, it.path)) }
+                val existing = view.indexOf(next)
+                val savedPair = saved?.let {
+                    UpcomingTransition(slot.track, view.items.getOrNull(existing) ?: PlaybackTrack(it.id, it.path))
+                }
                 fun checkSelection() {
                     checkWindow()
-                    if (savedPair != null && !hasSavedTransition(savedPair)) {
+                    if (host.automixEnabled() != true) throw CancellationException("Morvanium 未开启")
+                    if (savedPair != null && savedKey(savedPair) == null) {
                         throw GeminiFailure("保存方案已变化")
                     }
                 }
                 checkSelection()
-                val existing = view.indexOf(next)
                 if (!host.selectNextSong(snapshot, next, ::checkSelection)) {
                     throw GeminiFailure("未能确认下一首")
                 }
@@ -282,7 +281,8 @@ internal class AutomaticSongPicker(
                 if (failure is GeminiFailure) AutoMixLog.info("自动选歌 · 沿用队列")
                 else AutoMixLog.failure("自动选歌", failure)
             } finally {
-                if (worker.analysisRevision.value == revision && playing.value && enabled.value && host.playingSlot(queue.value) == slot) {
+                if (worker.analysisRevision.value == revision && playing.value && enabled.value &&
+                    host.automixEnabled() == true && host.playingSlot(queue.value) == slot) {
                     settled.value = slot
                 }
             }

@@ -37,9 +37,34 @@ internal data class PlaybackTrack(val id: String, val path: String)
 
 internal data class UpcomingTransition(val from: PlaybackTrack, val to: PlaybackTrack) {
     val key = pairKey(from.id, to.id)
+}
 
-    fun hasSavedPlan(active: Map<String, Plan>, sources: Map<String, SavedPairTracks>): Boolean =
-        key in active && sources[key]?.matchesPaths(from.path, to.path) == true
+// Publish the library index, active plans and audio references as one snapshot.
+internal class PlaybackPlans(
+    val active: Map<String, Plan> = emptyMap(),
+    val sources: Map<String, SavedPairTracks> = emptyMap(),
+    val paths: QueueTrackIndex = QueueTrackIndex(emptyList())
+) {
+    fun libraryKey(pair: UpcomingTransition): String? {
+        val a = paths.resolve(pair.from.id, pair.from.path) ?: return null
+        val b = paths.resolve(pair.to.id, pair.to.path) ?: return null
+        return pairKey(a.id, b.id)
+    }
+
+    fun savedKey(pair: UpcomingTransition): String? {
+        if (active.isEmpty()) return null
+        val key = libraryKey(pair) ?: return null
+        if (key !in active || sources[key]?.matchesPaths(pair.from.path, pair.to.path) != true) return null
+        return key
+    }
+
+    fun find(pair: UpcomingTransition): Plan? = savedKey(pair)?.let(active::get)
+
+    fun forPlayback(pair: UpcomingTransition?): Map<String, Plan> {
+        if (pair == null) return emptyMap()
+        val plan = find(pair) ?: return emptyMap()
+        return mapOf(pair.key to plan)
+    }
 }
 
 internal data class PreparedAutoMix @JvmOverloads constructor(
@@ -114,6 +139,9 @@ internal class HostPlayback(symbols: HostSymbols) {
         }
         return QueueSelection(items, current, next, mode)
     }
+
+    fun currentTransition(): UpcomingTransition? =
+        runCatching { upcomingTransition(queueStates().value) }.getOrNull()
 
     fun upcomingTransition(state: Any?): UpcomingTransition? {
         val targets = queue.getOrNull() ?: return null
@@ -226,15 +254,13 @@ internal class HostPlayback(symbols: HostSymbols) {
 
             // A resolved row can trigger an automatic audio upload. IDs can change on a
             // library rescan, so only use them to disambiguate entries for the same file.
-            val byPath = library.groupBy { normPathStr(it.path) }
+            val paths = QueueTrackIndex(library)
             val entries = selection.items.mapIndexedNotNull { idx, qItem ->
                 val media = qItem?.let(queueMedia::get) ?: return@mapIndexedNotNull null
                 val id = mediaId.get(media) as? String
                 val path = (mediaPath.get(media) as? String)?.takeIf { it.isNotBlank() }
                     ?: return@mapIndexedNotNull null
-                val matches = byPath[normPathStr(path)] ?: return@mapIndexedNotNull null
-                val item = matches.singleOrNull() ?: matches.singleOrNull { it.id == id }
-                    ?: return@mapIndexedNotNull null
+                val item = paths.resolve(id, path) ?: return@mapIndexedNotNull null
                 QueueTrackEntry(item, idx, order[idx], id, path)
             }
             val isRandom = selection.mode == "Random"
@@ -362,6 +388,22 @@ internal class HostPlayback(symbols: HostSymbols) {
             val index = if (after == view.current) original.next else to
             slot(original.items.getOrNull(index)) ?: return@withQueueEdit false
         } else null
+        val playing = playingSlot(snapshot) ?: return@withQueueEdit false
+        val anchorTrack = view.items.getOrNull(after) ?: return@withQueueEdit false
+        val chosenTrack = view.items.getOrNull(from) ?: PlaybackTrack(song.id, song.path)
+        val movedOrder = if (from < 0) null else order.toMutableList().apply { add(to, removeAt(from)) }
+        fun confirmed(state: Any): Boolean {
+            if (targets.isShuffled(state) != shuffled || playingSlot(state) != playing) return false
+            val actual = targets.order(state, shuffled)
+            if (movedOrder != null) {
+                if (actual != movedOrder) return false
+            } else if (actual.size != order.size + 1 || actual[to] in order ||
+                actual.toMutableList().apply { removeAt(to) } != order) return false
+            val result = songQueue(state) ?: return false
+            val row = result.items.getOrNull(to) ?: return false
+            return result.items.getOrNull(after) == anchorTrack && row.id == chosenTrack.id &&
+                normPathStr(row.path) == normPathStr(chosenTrack.path) && result.indexOf(song) == to
+        }
         checkPlaying()
         if (states.value !== snapshot) return@withQueueEdit false
         // The host cannot retract a submitted command when the editor closes. Keep the
@@ -376,19 +418,10 @@ internal class HostPlayback(symbols: HostSymbols) {
                 } else {
                     targets.move(from, to)
                 }
-                states.first { it !== snapshot }
+                states.first { it != null && it !== snapshot && confirmed(it) }
             }
         } ?: return@withQueueEdit false
         val newOrder = targets.order(updated, shuffled)
-        val expected = if (from < 0) {
-            newOrder.size == order.size + 1 && newOrder.toMutableList().apply { removeAt(to) } == order
-        } else {
-            newOrder == order.toMutableList().apply { add(to, removeAt(from)) }
-        }
-        if (!expected || playingSlot(updated) != playingSlot(snapshot) ||
-            targets.isShuffled(updated) != shuffled || songQueue(updated)?.indexOf(song) != to) {
-            return@withQueueEdit false
-        }
         if (previous != null) {
             with(targets) {
                 val items = selection(updated, normalQueue.get(updated) as List<*>).items
@@ -428,7 +461,7 @@ internal class HostPlayback(symbols: HostSymbols) {
         }
         checkSelection()
         if (states.value !== snapshot) return@withQueueEdit false
-        val updated = withContext(NonCancellable) {
+        withContext(NonCancellable) {
             withTimeoutOrNull(2000L) {
                 when {
                     step.inserted -> {
@@ -440,16 +473,17 @@ internal class HostPlayback(symbols: HostSymbols) {
                     }
                     else -> targets.move(after + 1, step.from)
                 }
-                states.first { it !== snapshot }
+                states.first { state ->
+                    if (state == null || state === snapshot || targets.isShuffled(state) != shuffled ||
+                        targets.order(state, shuffled) != restored || playingSlot(state) != playing) return@first false
+                    with(targets) {
+                        val view = selection(state, normalQueue.get(state) as List<*>)
+                        slot(view.items.getOrNull(after)) == step.anchor &&
+                            slot(view.items.getOrNull(previousIndex)) == step.previous
+                    }
+                }
             }
         } ?: return@withQueueEdit false
-        if (targets.isShuffled(updated) != shuffled || targets.order(updated, shuffled) != restored ||
-            playingSlot(updated) != playing) return@withQueueEdit false
-        with(targets) {
-            val view = selection(updated, normalQueue.get(updated) as List<*>)
-            if (slot(view.items.getOrNull(after)) != step.anchor ||
-                slot(view.items.getOrNull(previousIndex)) != step.previous) return@withQueueEdit false
-        }
         replacements.restored(step, restored)
         manualChoices[step.anchor] = step.previous
         if (step.anchor == playing) rescheduleAutomix()

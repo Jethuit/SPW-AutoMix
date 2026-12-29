@@ -1,5 +1,7 @@
+@file:OptIn(com.xuncorp.spw.workshop.api.UnstableSpwWorkshopApi::class)
 package automix
 
+import com.xuncorp.spw.workshop.api.PlaybackExtensionPoint.MediaItem
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -69,6 +71,7 @@ fun main(args: Array<String>) {
     checkDirectedEdges()
     checkPhraseAndForegroundSeparation()
     checkIdleAnalysisAfterCancellation()
+    checkPlaybackAnalysisPause()
 
     if (args.isNotEmpty()) {
         check(args.size == 1) { "Expected a scratch directory" }
@@ -313,6 +316,36 @@ private fun checkIdleAnalysisAfterCancellation() {
         }
     }
     println("PASS idle analysis retries an abandoned decode and shares its replacement")
+}
+
+private fun checkPlaybackAnalysisPause() {
+    val started = CountDownLatch(1)
+    val interrupted = CountDownLatch(1)
+    TrackAnalysisScheduler<String, String>().use { scheduler ->
+        val running = scheduler.offerIdle("playing", {
+            started.countDown()
+            try {
+                Thread.sleep(10_000)
+                error("Playback analysis was not interrupted")
+            } catch (failure: InterruptedException) {
+                interrupted.countDown()
+                throw failure
+            }
+        }, playback = true)
+        check(started.await(5, TimeUnit.SECONDS))
+        val queued = scheduler.offerIdle("queued", { "unexpected" }, playback = true)
+        val shared = scheduler.offerIdle("shared", { "waveform" }, playback = true)
+        val editor = scheduler.offerIdle("shared", { error("duplicate waveform") })
+        scheduler.setPlaybackEnabled(false)
+        check(interrupted.await(5, TimeUnit.SECONDS))
+        check(runCatching { running.get(5, TimeUnit.SECONDS) }.exceptionOrNull() is java.util.concurrent.ExecutionException)
+        check(queued.isCancelled)
+        check(editor === shared && editor.get(5, TimeUnit.SECONDS) == "waveform")
+        check(scheduler.offerIdle("late", { "unexpected" }, playback = true).isCompletedExceptionally)
+        scheduler.setPlaybackEnabled(true)
+        check(scheduler.offerIdle("playing", { "resumed" }, playback = true).get(5, TimeUnit.SECONDS) == "resumed")
+    }
+    println("PASS Morvanium stops playback-only beat analysis and preserves shared editor work")
 }
 
 private fun checkPreviewMasterVolume() {
@@ -848,12 +881,34 @@ private fun checkDataLifecycle(root: Path, audio: Path, plan: Plan) {
     val upcoming = UpcomingTransition(PlaybackTrack("old-a", "a"), PlaybackTrack("old-b", "b"))
     val active = mapOf(key to plan)
     val sources = mapOf(key to pair)
-    check(upcoming.hasSavedPlan(active, sources))
-    check(!upcoming.hasSavedPlan(emptyMap(), sources))
-    check(!upcoming.hasSavedPlan(active, emptyMap()))
-    check(!upcoming.copy(to = PlaybackTrack("old-b", "replacement")).hasSavedPlan(active, sources))
-    check(!UpcomingTransition(upcoming.to, upcoming.from).hasSavedPlan(active, sources))
-    println("PASS saved transition protection requires active plan, matching sources and direction")
+    fun media(id: String, path: String) =
+        MediaItem(id, "test", "", "", path, id, 0, "", 0, 120000L, false, true)
+    val paths = QueueTrackIndex(listOf(media("old-a", "a"), media("old-b", "b")))
+    val verified = PlaybackPlans(active, sources, paths)
+    check(verified.find(upcoming) == plan)
+    check(PlaybackPlans(emptyMap(), sources, paths).find(upcoming) == null)
+    check(PlaybackPlans(active, emptyMap(), paths).find(upcoming) == null)
+    check(verified.forPlayback(null).isEmpty())
+    check(verified.forPlayback(upcoming.copy(to = PlaybackTrack("old-b", "replacement"))).isEmpty())
+    check(verified.forPlayback(UpcomingTransition(upcoming.to, upcoming.from)).isEmpty())
+    val rescanned = listOf(media("new-a", "A"), media("new-b", "b"))
+    val newKey = pairKey("new-a", "new-b")
+    val index = SavedPairLibrary(rescanned)
+    check(index.resolve(key, pair)?.first?.id == "new-a")
+    val relinked = PlaybackPlans(mapOf(newKey to plan), mapOf(newKey to pair), index.paths)
+    check(relinked.savedKey(upcoming) == newKey)
+    check(relinked.forPlayback(upcoming) == mapOf(key to plan))
+    val queued = SongQueue(listOf(upcoming.from, PlaybackTrack("other", "c"), upcoming.to), 0)
+    val selected = runBlocking {
+        queued.savedNext(queued.remaining(rescanned), relinked::savedKey) { error("Single candidate") }
+    }
+    check(selected?.id == "new-b")
+    val ambiguous = QueueTrackIndex(rescanned + media("duplicate", "b"))
+    check(PlaybackPlans(relinked.active, relinked.sources, ambiguous).find(upcoming) == null)
+    check(ambiguous.resolve("new-b", "b")?.id == "new-b")
+    check(pairEditKey(key, "A", "b") == pairEditKey(key, "a", "b"))
+    check(pairEditKey(key, "a", "b") != pairEditKey(key, "a", "other"))
+    println("PASS saved transitions and edits across rescans, ambiguous paths and missing queue")
     val original = mapOf(key to SavedTransition(plan, pair))
     val loaded = library.load { original }
     PluginDatabase.open(root.resolve("library.sqlite3")).use { db ->

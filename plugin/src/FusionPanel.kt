@@ -110,7 +110,7 @@ internal fun FusionPanel(
     val busy = task != null
     var progress by remember { mutableStateOf("") }
     var manualNeedsKey by remember(keyRevision) { mutableStateOf(false) }
-    val automaticNeedsKey = generated == null && ai.needsKey
+    val automaticNeedsKey = wantsAutomatic && generated == null && ai.needsKey
     val needsKey = selectionNeedsKey || automaticNeedsKey || manualNeedsKey
     var message by remember { mutableStateOf<String?>(null) }
     var showLogs by remember { mutableStateOf(false) }
@@ -122,6 +122,8 @@ internal fun FusionPanel(
         progress = "正在准备乐段…"
         message = null
         showLogs = false
+        // Re-enabling Morvanium during manual generation must not start a second request.
+        if (generated == null) ai.skipped = true
         task = scope.launch {
             try {
                 val options = plugin.worker.generateTransitions(

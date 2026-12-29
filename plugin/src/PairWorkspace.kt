@@ -45,6 +45,7 @@ internal fun PairWorkspace(
     algorithm: MixAlgorithm,
     selectionNeedsKey: Boolean,
     analysisAlgorithm: AnalysisAlgorithm,
+    following: Boolean,
     waitingForSong: Boolean,
     writingPlans: MutableMap<String, PlanWrite>,
     titleBarInset: Dp,
@@ -70,8 +71,9 @@ internal fun PairWorkspace(
     val canCommitState by rememberUpdatedState(!pageEntering && !pageClosing)
 
     val planKey = pairKey(a.id, b.id)
-    val history = remember(plugin.uiCache, planKey) {
-        plugin.uiCache.editHistories.getOrPut(planKey) { TransitionEditHistory() }
+    val editKey = pairEditKey(planKey, a.path, b.path)
+    val history = remember(plugin.uiCache, editKey) {
+        plugin.uiCache.editHistories.getOrPut(editKey) { TransitionEditHistory() }
     }
     val cache = plugin.uiCache
     val snapshotKey = PairSnapshotKey(planKey, a.path, b.path, algorithm, analysisAlgorithm, cache.analysisRevision)
@@ -90,7 +92,7 @@ internal fun PairWorkspace(
     var playheadSec by remember { mutableStateOf<Double?>(null) }
     val writingPlan = planKey in writingPlans
     val pendingPosition = remember { AtomicReference<Double?>(null) }
-    val draft = plugin.drafts[planKey]
+    val draft = plugin.drafts[editKey]
     fun effectiveLengthMs(item: MediaItem, wave: TrackWaves?): Long {
         val decodedMs = wave?.duration?.takeIf { it > 0.0 }?.let { (it * 1000.0).roundToLong() }
         return when {
@@ -107,7 +109,9 @@ internal fun PairWorkspace(
     val geminiSelected = automatic != null && algorithm == MixAlgorithm.Spotify
     val ai = remember(snapshotKey, automatic, previewGains) { EditorAutomaticTransition() }
     val generated = ai.result
-    val wantsAutomatic = geminiSelected &&
+    val morvanium = plugin.morvaniumEnabled() == true
+    val cacheOnlyFollow = following && !morvanium
+    val wantsAutomatic = geminiSelected && morvanium &&
         draft == null && savedPlan == null && !writingPlan && !ai.skipped
     val readyForPresets = geminiSelected && gainsReady && !pageEntering && !pageClosing
     val canAnalyze = wantsAutomatic && readyForPresets && !waitingForSong &&
@@ -131,9 +135,10 @@ internal fun PairWorkspace(
         }
         if (!canAnalyze || (generated != null && ai.plan == generated.candidates.first().plan)) return@LaunchedEffect
         ai.load(plugin.worker, snapshotKey, settings, previewGains, isCurrent = {
-            plugin.running && plugin.automatic.value == settings && plugin.algorithm.value == algorithm &&
-                plugin.analysisAlgorithm.value == analysisAlgorithm && planKey !in plugin.drafts &&
-                (planKey !in plugin.activePlans.value || plugin.savedTracks(planKey)?.matchesPaths(a.path, b.path) != true)
+            plugin.running && plugin.canGenerateAutomatically() && plugin.automatic.value == settings &&
+                plugin.algorithm.value == algorithm &&
+                plugin.analysisAlgorithm.value == analysisAlgorithm && editKey !in plugin.drafts &&
+                (planKey !in plugin.activePlans || plugin.savedTracks(planKey)?.matchesPaths(a.path, b.path) != true)
         }, awaitIdle = ::awaitPlanUpdate)
     }
     val aiPlan = ai.plan?.takeIf { automatic != null && it.window(lengthA, lengthB) != null }
@@ -150,12 +155,12 @@ internal fun PairWorkspace(
         openParam = parameter
     }
 
-    fun currentSavedPlan() = plugin.activePlans.value[planKey]?.takeIf {
+    fun currentSavedPlan() = plugin.activePlans[planKey]?.takeIf {
         plugin.savedTracks(planKey)?.matchesPaths(a.path, b.path) == true
     }
 
     fun currentEdit(): TransitionEdit {
-        val plan = plugin.drafts[planKey] ?: currentSavedPlan() ?: latestAutoPlan
+        val plan = plugin.drafts[editKey] ?: currentSavedPlan() ?: latestAutoPlan
         return TransitionEdit(plan, history.selection)
     }
 
@@ -183,10 +188,27 @@ internal fun PairWorkspace(
         isPlaying = false
         playheadSec = null
         hoveredPlan = null
-        analyzing = cachedPair?.autoPlan == null
+    }
+
+    // Changing Morvanium must not reset a manual audition.
+    LaunchedEffect(snapshotKey, cacheOnlyFollow, following) {
+        analyzing = waveA == null || waveB == null || p == null
         editError = null
         try {
-            val data = plugin.worker.analyzePair(a.path, b.path, algorithm)
+            if (cacheOnlyFollow) {
+                if (!analyzing) return@LaunchedEffect
+                val snapshot = plugin.worker.cachedEditorPair(a.path, b.path, algorithm, analysisAlgorithm)
+                    ?: return@LaunchedEffect
+                awaitPlanUpdate()
+                if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
+                cache.pairCache[snapshotKey] = snapshot
+                waveA = snapshot.waveA
+                waveB = snapshot.waveB
+                recommended = snapshot.autoPlan
+                reasons = snapshot.reasons
+                return@LaunchedEffect
+            }
+            val data = plugin.worker.analyzePair(a.path, b.path, algorithm, following)
             val snapshot = data.editorSnapshot(cachedPair)
             awaitPlanUpdate()
             if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
@@ -202,7 +224,7 @@ internal fun PairWorkspace(
                 val (completeA, completeB) = data.completedTracks()
                 if (completeA === data.a && completeB === data.b) return@LaunchedEffect
                 if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
-                val completed = plugin.worker.analyzePair(a.path, b.path, algorithm)
+                val completed = plugin.worker.analyzePair(a.path, b.path, algorithm, following)
                 val updated = completed.editorSnapshot(snapshot)
                 awaitPlanUpdate()
                 if (cache.analysisRevision != snapshotKey.revision) return@LaunchedEffect
@@ -272,8 +294,8 @@ internal fun PairWorkspace(
             plugin.algorithm.value == algorithm && plugin.analysisAlgorithm.value == analysisAlgorithm
         }
         val draft = transitionDraft(next, baseline, saving)
-        if (draft == null) plugin.drafts.remove(planKey)
-        else plugin.drafts[planKey] = draft
+        if (draft == null) plugin.drafts.remove(editKey)
+        else plugin.drafts[editKey] = draft
     }
 
     fun applyPlan(next: Plan?) {
@@ -285,7 +307,7 @@ internal fun PairWorkspace(
     fun recordEdit(before: TransitionEdit, after: TransitionEdit) {
         if (before != after) {
             onPinPair()
-            plugin.uiCache.editHistories[planKey] = history
+            plugin.uiCache.editHistories[editKey] = history
             history.record(before, after)
         }
     }
@@ -379,7 +401,7 @@ internal fun PairWorkspace(
                         if (e is CancellationException) throw e
                         editError = e.message ?: "保存失败"
                     } finally {
-                        updateDraft(plugin.drafts[planKey])
+                        updateDraft(plugin.drafts[editKey])
                         writingPlans.remove(planKey)
                     }
                 }
@@ -398,7 +420,7 @@ internal fun PairWorkspace(
     }
 
     @Composable
-    fun WaveformPlaceholder(text: String, feedback: String? = null) {
+    fun WaveformPlaceholder(text: String, feedback: String? = null, manual: Boolean = false) {
         SaltCard {
             Row(
                 Modifier.fillMaxWidth(),
@@ -409,7 +431,8 @@ internal fun PairWorkspace(
                     Label(text, small = true)
                     feedback?.let { Label(it, small = true) }
                 }
-                editActions()
+                if (manual) Chip("手动分析", compact = true, enabled = canCommitState) { onPinPair() }
+                else editActions()
             }
         }
     }
@@ -527,6 +550,8 @@ internal fun PairWorkspace(
                     }
                 } else if (loading) {
                     PendingDeck(deckHeight, a, b, covers)
+                } else if (cacheOnlyFollow) {
+                    WaveformPlaceholder("下一首 ${b.title} 自动分析已暂停", editError, manual = true)
                 } else {
                     val hint = editError ?: "暂无可用的过渡方案"
                     WaveformPlaceholder("下一首\u2002${b.title}\u2002$hint")

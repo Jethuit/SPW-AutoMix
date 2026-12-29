@@ -14,12 +14,14 @@ internal class TrackAnalysisScheduler<K, V> : AutoCloseable {
         var runner: Thread? = null
         var abandoned = false
         var idleWork = false
+        var editorIdle = false
     }
 
     private val monitor = Object()
     private val flights = mutableMapOf<K, Flight<K, V>>()
     private val pending = LinkedHashSet<Flight<K, V>>()
     private var closed = false
+    private var playbackEnabled = true
 
     // Each lane can help higher priorities while reserving its own capacity from lower priorities.
     init {
@@ -49,26 +51,47 @@ internal class TrackAnalysisScheduler<K, V> : AutoCloseable {
             } finally {
                 synchronized(monitor) {
                     flight.waiters--
-                    if (flight.waiters == 0 && !flight.result.isDone && !flight.idleWork) {
-                        flight.abandoned = true
-                        if (pending.remove(flight)) flights.remove(key, flight)
-                        flight.runner?.interrupt()
-                    }
+                    abandonIfUnused(flight)
                 }
             }
         }
     }
 
-    fun offerIdle(key: K, analyze: (AnalysisPriority) -> V): CompletableFuture<V> = synchronized(monitor) {
+    private fun abandonIfUnused(flight: Flight<K, V>) {
+        if (flight.waiters != 0 || flight.result.isDone || flight.idleWork) return
+        flight.abandoned = true
+        if (pending.remove(flight)) {
+            flights.remove(flight.key, flight)
+            flight.result.cancel(false)
+        }
+        flight.runner?.interrupt()
+    }
+
+    fun setPlaybackEnabled(enabled: Boolean) = synchronized(monitor) {
+        playbackEnabled = enabled
+        if (enabled) return@synchronized
+        // The same full-track pass can also be needed by a waveform or manual scan.
+        for (flight in flights.values.toList()) {
+            if (!flight.idleWork || flight.editorIdle) continue
+            flight.idleWork = false
+            abandonIfUnused(flight)
+        }
+    }
+
+    fun offerIdle(
+        key: K, analyze: (AnalysisPriority) -> V, playback: Boolean = false
+    ): CompletableFuture<V> = synchronized(monitor) {
         if (closed) return@synchronized CompletableFuture.failedFuture(InterruptedException("插件已停用"))
+        if (playback && !playbackEnabled) return@synchronized CompletableFuture.failedFuture(InterruptedException("实播已暂停"))
         val flight = flights.getOrPut(key) { Flight(key, AnalysisPriority.Background, analyze).also(pending::add) }
         if (flight.abandoned) {
             // The runner removes this flight before completing its result.
             return@synchronized flight.result.exceptionallyCompose { failure ->
-                if (flight.abandoned) offerIdle(key, analyze) else CompletableFuture.failedFuture(failure)
+                if (flight.abandoned) offerIdle(key, analyze, playback) else CompletableFuture.failedFuture(failure)
             }
         }
         flight.idleWork = true
+        if (!playback) flight.editorIdle = true
         monitor.notifyAll()
         flight.result
     }

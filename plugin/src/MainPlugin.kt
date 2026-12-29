@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -30,6 +31,27 @@ import java.awt.EventQueue
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
+
+// Playback and Morvanium change independently. Check the effective state synchronously
+// before uploading audio or changing the queue, even before flow collectors catch up.
+internal class PlaybackAutomation {
+    private var hostPlaying = false
+    private val morvanium = MutableStateFlow<Boolean?>(null)
+    private val activePlayback = MutableStateFlow(false)
+    val enabled = morvanium.asStateFlow()
+    val playing = activePlayback.asStateFlow()
+
+    @Synchronized fun setPlaying(playing: Boolean) {
+        hostPlaying = playing
+        activePlayback.value = playing && morvanium.value == true
+    }
+
+    @Synchronized fun setMorvanium(enabled: Boolean?) {
+        if (enabled != true) activePlayback.value = false
+        morvanium.value = enabled
+        if (enabled == true) activePlayback.value = hostPlaying
+    }
+}
 
 class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     private class Activation(val worker: Worker, version: String, openUpdateConfig: () -> ConfigHelper,
@@ -45,10 +67,11 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         }
         val updates = AutoMixUpdates(version, scope, openSettings = openUpdateConfig, onUpdate = onUpdate)
         var discovery: Thread? = null
-        val morvaniumEnabled = MutableStateFlow<Boolean?>(null)
+        var transitionFailure: String? = null
+        var transitionInstalled = false
+        val automation = PlaybackAutomation()
         @Volatile var position: Pair<String, Long>? = null
         val local = MutableStateFlow<Pair<UpcomingTransition, PreparedAutoMix>?>(null)
-        val playing = MutableStateFlow(false)
         @Volatile var enhanced: PreparedAutoMix? = null
         val keyRevision = MutableStateFlow(0)
         val transitionRevision = MutableStateFlow(0)
@@ -67,10 +90,12 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     private val savedPlans = MutableStateFlow(emptyMap<String, Plan>())
     internal val plans = savedPlans.asStateFlow()
     // Unresolved plans stay available for export and manual recovery, never for playback.
-    private val verifiedPlans = MutableStateFlow(emptyMap<String, Plan>())
-    internal val activePlans = verifiedPlans.asStateFlow()
+    private val verifiedPlans = MutableStateFlow(PlaybackPlans())
+    internal val playbackPlans = verifiedPlans.asStateFlow()
+    internal val activePlans get() = playbackPlans.value.active
+
     private val recoveryLock = Any()
-    @Volatile private var savedPairTracks = emptyMap<String, SavedPairTracks>()
+    private val savedPairTracks get() = playbackPlans.value.sources
     private var libraryReady = false
     private val selectedAlgorithm = MutableStateFlow(MixAlgorithm.Original)
     internal val algorithm = selectedAlgorithm.asStateFlow()
@@ -108,15 +133,18 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         private set
 
     internal val playbackStatus: String get() = statusState.value
+    internal val transitionInstalled get() = activation?.transitionInstalled == true
     internal var configEmbedded = false
-    @Composable internal fun morvaniumEnabled(): Boolean? = activation?.morvaniumEnabled?.collectAsState()?.value
+    @Composable internal fun morvaniumEnabled(): Boolean? = activation?.automation?.enabled?.collectAsState()?.value
     @Composable internal fun morvaniumDisabled(): Boolean = morvaniumEnabled() == false
+    internal fun canGenerateAutomatically(): Boolean =
+        activation?.automation?.enabled?.value == true && bridge?.automixEnabled() == true
 
     @Composable internal fun waitingForNextSong(): Boolean {
         val state = activation ?: return false
         val host = bridge ?: return false
         if (!host.canReorderQueue || !songSelection.collectAsState().value ||
-            !state.playing.collectAsState().value) return false
+            !state.automation.playing.collectAsState().value) return false
         val snapshot = host.queueStates().collectAsState().value
         val slot = androidx.compose.runtime.remember(host, snapshot) { host.playingSlot(snapshot) } ?: return false
         return state.songReady.collectAsState().value != slot
@@ -129,7 +157,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     }
 
     private fun morvaniumStatus(enabled: Boolean?): String = when (enabled) {
-        false -> "SPW 的 Morvanium 智能过渡已关闭\u2002过渡仅可试听"
+        false -> "Morvanium 已关闭，自动过渡、匹配和曲库分析已暂停。"
         true -> "已就绪\u2002等待过渡"
         null -> "无法读取 SPW 的 Morvanium 智能过渡状态"
     }
@@ -141,29 +169,50 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         }
         if (activation !== state) return
         val enabled = host.automixEnabled()
-        val changed = state.morvaniumEnabled.value != enabled
-        state.morvaniumEnabled.value = enabled
-        if (message != null && enabled != false) {
+        val changed = state.automation.enabled.value != enabled
+        if (changed) {
+            state.automation.setMorvanium(enabled)
+            state.worker.setPlaybackAnalysisEnabled(enabled == true)
+            host.liveFxController?.setEnabled(enabled == true)
+            if (enabled != true) {
+                state.local.value = null
+                state.enhanced = null
+            } else if (state.transitionInstalled && activePlans.isNotEmpty()) {
+                host.rescheduleAutomix()
+            }
+        }
+        if (enabled == true && !state.transitionInstalled) {
+            state.transitionFailure?.let { updateStatus(state, it) }
+        } else if (message != null && enabled == true) {
             updateStatus(state, message)
         } else if (changed) {
             updateStatus(state, morvaniumStatus(enabled))
         }
     }
 
+    private fun hasSavedTransition(pair: UpcomingTransition) = playbackPlans.value.savedKey(pair) != null
+
+    private fun rescheduleSavedPair(key: String) {
+        val host = bridge ?: return
+        val pair = host.currentTransition()
+        val hostKey = if (pair != null && playbackPlans.value.libraryKey(pair) == key) pair.key else key
+        host.rescheduleAutomix(hostKey)
+    }
+
     @Synchronized internal fun save(a: MediaItem, b: MediaItem, p: Plan) {
         check(running && p.valid())
         val key = pairKey(a.id, b.id)
-        check(key !in plans.value || key in activePlans.value) { "原方案待确认，请先在已保存列表中关联或删除" }
+        check(key !in plans.value || key in activePlans) { "原方案待确认，请先在已保存列表中关联或删除" }
         val refs = SavedPairTracks(a, b)
         val previous = savedPairTracks[key]
         if (previous != null && !previous.matches(refs)) {
-            verifiedPlans.value = activePlans.value - key
-            bridge?.rescheduleAutomix(key)
+            verifiedPlans.value = PlaybackPlans(activePlans - key, savedPairTracks, playbackPlans.value.paths)
+            rescheduleSavedPair(key)
             error("音源已变化，请先在已保存列表中确认关联")
         }
         val next = plans.value + (key to p)
-        persistPlans(next, savedPairTracks + (key to refs), "曲对设置写入失败", activePlans.value.keys + key)
-        bridge?.rescheduleAutomix(key)
+        persistPlans(next, savedPairTracks + (key to refs), "曲对设置写入失败", activePlans.keys + key)
+        rescheduleSavedPair(key)
     }
 
     @Synchronized internal fun remove(key: String) {
@@ -171,7 +220,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         if (key !in plans.value) return
         val next = plans.value - key
         persistPlans(next, savedPairTracks - key, "曲对设置删除失败")
-        bridge?.rescheduleAutomix(key)
+        rescheduleSavedPair(key)
     }
 
     internal fun savedTracks(key: String): SavedPairTracks? = savedPairTracks[key]
@@ -179,10 +228,18 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     internal fun recoverSavedPairs(tracks: List<MediaItem>, expectedWorker: Worker) {
         synchronized(recoveryLock) {
             val previous = synchronized(this) {
-                if (!running || worker !== expectedWorker || plans.value.isEmpty()) return
+                if (!running || worker !== expectedWorker) return
                 plans.value.keys.associateWith { savedPairTracks[it] }
             }
             val index = SavedPairLibrary(tracks)
+            if (previous.isEmpty()) {
+                synchronized(this) {
+                    if (running && worker === expectedWorker) {
+                        verifiedPlans.value = PlaybackPlans(activePlans, savedPairTracks, index.paths)
+                    }
+                }
+                return
+            }
             val matches = previous.mapNotNull { (key, refs) ->
                 val (a, b) = index.resolve(key, refs) ?: return@mapNotNull null
                 key to (pairKey(a.id, b.id) to SavedPairTracks(index.snapshot(a), index.snapshot(b)))
@@ -193,7 +250,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                 val original = plans.value
                 val next = original.toMutableMap()
                 val references = savedPairTracks.toMutableMap()
-                val verified = activePlans.value.keys.toMutableSet()
+                val verified = activePlans.keys.toMutableSet()
                 for ((key, refs) in previous) {
                     if (key !in original || savedPairTracks[key] != refs) continue
                     verified.remove(key)
@@ -206,15 +263,20 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                     references[target] = snapshot
                     verified.add(target)
                 }
-                val before = activePlans.value
+                val before = playbackPlans.value
                 try {
-                    persistPlans(next, references, "曲对关联写入失败", verified)
+                    persistPlans(next, references, "曲对关联写入失败", verified, index.paths)
                 } catch (failure: Exception) {
                     // A failed relink must not keep a rejected identity active.
-                    verifiedPlans.value = before.filterKeys { it in verified }
+                    verifiedPlans.value = PlaybackPlans(before.active.filterKeys { it in verified }, savedPairTracks, index.paths)
                     throw failure
                 } finally {
-                    if (activePlans.value != before) bridge?.rescheduleAutomix()
+                    val host = bridge
+                    val current = host?.currentTransition()
+                    if (before.active != activePlans ||
+                        (current != null && before.find(current) != playbackPlans.value.find(current))) {
+                        host?.rescheduleAutomix()
+                    }
                 }
             }
         }
@@ -225,17 +287,18 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         val refs = SavedPairTracks(a, b)
         synchronized(this) {
             check(running && plans.value[key] == expected) { "方案已更改，请刷新后重试" }
-            check(key !in activePlans.value) { "曲对已关联，请刷新后重试" }
+            check(key !in activePlans) { "曲对已关联，请刷新后重试" }
             check(target == key || target !in plans.value) { "目标曲对已有方案，已保留原方案" }
             persistPlans(plans.value - key + (target to expected), savedPairTracks - key + (target to refs),
-                "曲对关联写入失败", activePlans.value.keys + target)
+                "曲对关联写入失败", activePlans.keys + target)
             bridge?.rescheduleAutomix()
         }
     }
 
     private fun persistPlans(
         next: Map<String, Plan>, references: Map<String, SavedPairTracks>, errorMessage: String,
-        verified: Set<String> = activePlans.value.keys
+        verified: Set<String> = activePlans.keys,
+        paths: QueueTrackIndex = playbackPlans.value.paths
     ) {
         check(libraryReady) { "曲对库未能读取，已暂停写入" }
         val changed = buildMap {
@@ -250,9 +313,8 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         } catch (failure: Exception) {
             throw IllegalStateException(errorMessage, failure)
         }
-        savedPairTracks = references
+        verifiedPlans.value = PlaybackPlans(next.filterKeys { it in verified }, references, paths)
         savedPlans.value = next
-        verifiedPlans.value = next.filterKeys { it in verified }
     }
 
     @Synchronized internal fun exportPlans(path: Path) {
@@ -553,8 +615,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
 
     private fun loadUserData() {
         libraryReady = false
-        savedPairTracks = emptyMap()
-        verifiedPlans.value = emptyMap()
+        verifiedPlans.value = PlaybackPlans()
         savedPlans.value = emptyMap()
         val oldFile = dataRoot.resolve("pairs.json")
         val legacy by lazy {
@@ -602,7 +663,8 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                 }
             }
         }
-        savedPairTracks = saved.mapNotNull { (key, item) -> item.tracks?.let { key to it } }.toMap()
+        val references = saved.mapNotNull { (key, item) -> item.tracks?.let { key to it } }.toMap()
+        verifiedPlans.value = PlaybackPlans(sources = references)
         savedPlans.value = saved.mapValues { it.value.plan }
         libraryReady = true
         archiveOldSettings(oldFile)
@@ -621,7 +683,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
 
     internal fun playbackChanged(playing: Boolean) {
         val state = activation ?: return
-        state.playing.value = playing
+        state.automation.setPlaying(playing)
         state.worker.playingChanged(playing)
     }
 
@@ -639,41 +701,41 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
     private fun prepareUpcoming(state: Activation, host: HostPlayback) {
         val queue = runCatching { host.queueStates() }.getOrNull() ?: return
         state.scope.launch {
-            val requests = combine(queue, activePlans, algorithm, analysisAlgorithm, state.morvaniumEnabled) {
+            val requests = combine(queue, playbackPlans, algorithm, analysisAlgorithm, state.automation.enabled) {
                     value, saved, mode, analysis, enabled ->
-                val pair = if (enabled == false) null else host.upcomingTransition(value)?.takeUnless { it.hasSavedPlan(saved, savedPairTracks) }
+                val pair = if (enabled != true) null else host.upcomingTransition(value)?.takeUnless { saved.find(it) != null }
                 Triple(pair, mode, analysis)
             }.combine(state.worker.analysisRevision) { request, revision -> request to revision }
             requests.distinctUntilChanged().collectLatest { (request, revision) ->
                 val (pair, mode, analysis) = request
                 state.local.value = null
                 state.enhanced = null
-                if (pair == null || state.morvaniumEnabled.value == false) return@collectLatest
+                if (pair == null || state.automation.enabled.value != true) return@collectLatest
                 val plan = try {
                     state.worker.planPair(pair.from.path, pair.to.path, mode)
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: Exception) {
                     AutoMixLog.failure("实播自动分析 algorithm=$mode mode=$analysis", failure)
-                    if (activation === state && state.morvaniumEnabled.value != false &&
+                    if (activation === state && state.automation.enabled.value == true &&
                         algorithm.value == mode && analysisAlgorithm.value == analysis &&
-                        host.upcomingTransition(queue.value) == pair && !pair.hasSavedPlan(activePlans.value, savedPairTracks)) {
+                        host.upcomingTransition(queue.value) == pair && !hasSavedTransition(pair)) {
                         updatePlaybackStatus(state, host, "自动分析失败\u2002${failure.detail().take(120)}")
                     }
                     return@collectLatest
                 }
-                if (activation !== state || state.morvaniumEnabled.value == false ||
+                if (activation !== state || state.automation.enabled.value != true ||
                     state.worker.analysisRevision.value != revision || algorithm.value != mode || analysisAlgorithm.value != analysis ||
-                    host.upcomingTransition(queue.value) != pair || pair.hasSavedPlan(activePlans.value, savedPairTracks)) {
+                    host.upcomingTransition(queue.value) != pair || hasSavedTransition(pair)) {
                     return@collectLatest
                 }
                 val prepared = PreparedAutoMix(pair.key, plan, mode, analysis, revision)
                 state.local.value = pair to prepared
                 EventQueue.invokeLater {
-                    if (activation !== state || state.morvaniumEnabled.value == false ||
+                    if (activation !== state || state.automation.enabled.value != true ||
                         state.worker.analysisRevision.value != revision || algorithm.value != mode || analysisAlgorithm.value != analysis ||
                         state.local.value?.second !== prepared || host.upcomingTransition(queue.value) != pair ||
-                        pair.hasSavedPlan(activePlans.value, savedPairTracks)) return@invokeLater
+                        hasSavedTransition(pair)) return@invokeLater
                     val position = host.currentPositionMs()?.takeIf { it.first == pair.from.id }?.second
                         ?: state.position?.takeIf { it.first == pair.from.id }?.second
                     val start = (plan.cueA + (-plan.cueB).coerceAtLeast(0.0)) * 1000.0
@@ -698,32 +760,32 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         val queue = host.queueStates()
         fun selectionDone() = !songSelection.value ||
             state.songReady.value?.let { it == host.playingSlot(queue.value) } == true
-        val available = combine(state.local, state.morvaniumEnabled, state.songReady, songSelection, queue) {
+        val available = combine(state.local, state.automation.enabled, state.songReady, songSelection, queue) {
                 local, enabled, _, _, snapshot ->
             local?.takeIf { enabled == true && selectionDone() && it.first == host.upcomingTransition(snapshot) }
         }.distinctUntilChanged()
         state.scope.launch {
-            combine(available, automatic, state.playing, state.transitionRevision, host.replayGain?.revisions ?: flowOf(0L)) {
+            combine(available, automatic, state.automation.playing, state.transitionRevision, host.replayGain?.revisions ?: flowOf(0L)) {
                     local, settings, playing, _, _ -> Triple(local, settings, playing)
             }.collectLatest { (local, settings, playing) ->
                 if (settings == null || local == null || !playing || local.second.algorithm != MixAlgorithm.Spotify) {
                     automaticMessage.value = when {
-                        state.morvaniumEnabled.value != true -> "请开启 SPW 智能过渡"
+                        state.automation.enabled.value != true -> "请开启 SPW 智能过渡"
                         !playing -> "等待播放"
                         !selectionDone() -> "等待自动匹配"
-                        host.upcomingTransition(queue.value)?.hasSavedPlan(activePlans.value, savedPairTracks) == true -> "优先使用已保存方案"
+                        host.upcomingTransition(queue.value)?.let(::hasSavedTransition) == true -> "优先使用已保存方案"
                         else -> "等待下一组过渡"
                     }
                     return@collectLatest
                 }
                 val (pair, base) = local
                 val revision = state.transitionRevision.value
-                fun current(): Boolean = activation === state && state.playing.value && selectionDone() &&
+                fun current(): Boolean = activation === state && state.automation.playing.value && selectionDone() &&
                     state.transitionRevision.value == revision &&
-                    state.morvaniumEnabled.value == true && state.local.value?.second === base &&
+                    state.automation.enabled.value == true && state.local.value?.second === base &&
                     algorithm.value == MixAlgorithm.Spotify && automatic.value == settings &&
                     analysisAlgorithm.value == base.analysis && state.worker.analysisRevision.value == base.revision &&
-                    host.upcomingTransition(queue.value) == pair && !pair.hasSavedPlan(activePlans.value, savedPairTracks)
+                    host.upcomingTransition(queue.value) == pair && !hasSavedTransition(pair)
 
                 fun inTime(plan: Plan): Boolean {
                     val position = host.currentPositionMs() ?: state.position ?: return false
@@ -738,7 +800,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                 try {
                     val gains = host.replayGain?.read(pair.from.id, pair.to.id)?.gains ?: PreviewGains()
                     val request = AutomaticRequest(settings) {
-                        if (!current()) throw CancellationException("过渡已变更")
+                        if (!current() || host.automixEnabled() != true) throw CancellationException("过渡已变更")
                         if (!inTime(base.plan)) throw GeminiFailure("临近切点，沿用本地方案。")
                     }
                     automaticMessage.value = "正在准备 AI 过渡…"
@@ -781,8 +843,8 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             val immediatePair: UpcomingTransition?
         )
         state.scope.launch {
-            combine(host.queueStates(), algorithm, analysisAlgorithm, state.morvaniumEnabled) { queue, mode, analysis, enabled ->
-                if (enabled == false) return@combine null
+            combine(host.queueStates(), algorithm, analysisAlgorithm, state.automation.enabled) { queue, mode, analysis, enabled ->
+                if (enabled != true) return@combine null
                 val count = if (mode == MixAlgorithm.Original) 2 else 3
                 val tracks = host.followingTracks(queue, count).drop(1)
                 if (tracks.isEmpty()) return@combine null
@@ -794,7 +856,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                 val revision = state.worker.analysisRevision.value
                 kotlinx.coroutines.delay(if (pending.mode == MixAlgorithm.Original) 5_000L else 1_500L)
                 for (track in pending.tracks) {
-                    if (state.morvaniumEnabled.value == false || revision != state.worker.analysisRevision.value) break
+                    if (state.automation.enabled.value != true || revision != state.worker.analysisRevision.value) break
                     try {
                         state.worker.preAnalyze(track.path, pending.mode)
                     } catch (e: CancellationException) {
@@ -804,6 +866,32 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                         // Upcoming playback can still retry the analysis or use its host fallback.
                     }
                 }
+            }
+        }
+    }
+
+    private fun observeMorvanium(state: Activation, host: HostPlayback) {
+        val listening = runCatching {
+            val target = host.automixToggle
+            state.handles += WorkshopApi.hookRegistrar.hookMethod(target.declaringClass.name, target.name,
+                target.parameterTypes.map { it.name }, object : MethodHook(50) {
+                    override fun after(call: MethodHookParam) {
+                        if (call.throwable != null) return
+                        // Read after the current event so an internal off/on reschedule is seen as one change.
+                        EventQueue.invokeLater { updatePlaybackStatus(state, host) }
+                    }
+                })
+        }.onFailure {
+            AutoMixLog.failure("智能过渡开关监听", it)
+            System.err.println("AutoMix 智能过渡开关监听失败 · ${it.detail()}")
+        }.isSuccess
+        updatePlaybackStatus(state, host)
+        // Retry if the player is not ready yet or the host lacks a working toggle hook.
+        state.scope.launch {
+            while (true) {
+                if (listening) state.automation.enabled.first { it == null }
+                kotlinx.coroutines.delay(1_000L)
+                updatePlaybackStatus(state, host)
             }
         }
     }
@@ -842,23 +930,21 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             state.handles += WorkshopApi.hookRegistrar.hookMethod(target.declaringClass.name, target.name,
                 target.parameterTypes.map { it.name }, object : MethodHook(50) {
                     override fun after(call: MethodHookParam) {
-                        if (activation !== state || call.throwable != null || host.automixEnabled() == false) return
+                        if (activation !== state || call.throwable != null ||
+                            state.automation.enabled.value != true || host.automixEnabled() != true) return
                         try {
+                            val upcoming = host.currentTransition()
                             val local = state.local.value
                             val prepared = local?.second?.takeIf {
                                 it.algorithm == algorithm.value && it.analysis == analysisAlgorithm.value &&
                                     it.revision == state.worker.analysisRevision.value &&
-                                    host.upcomingTransition(host.queueStates().value) == local.first
+                                    upcoming == local.first
                             }
                             val enhanced = state.enhanced?.takeIf {
                                 automatic.value != null && prepared != null && it.key == prepared.key &&
                                     it.plan === prepared.plan && it.revision == prepared.revision && it.analysis == prepared.analysis
                             }
-                            val saved = activePlans.value
-                            val upcoming = if (saved.isEmpty()) null else host.upcomingTransition(host.queueStates().value)
-                            val applicable = if (upcoming != null && upcoming.key in saved && !upcoming.hasSavedPlan(saved, savedPairTracks)) {
-                                saved - upcoming.key
-                            } else saved
+                            val applicable = playbackPlans.value.forPlayback(upcoming)
                             host.apply(call, applicable, enhanced ?: prepared)?.let { updatePlaybackStatus(state, host, it) }
                         } catch (failure: Exception) {
                             AutoMixLog.failure("应用实播过渡，回退宿主", failure)
@@ -874,7 +960,8 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                 state.handles += WorkshopApi.hookRegistrar.hookMethod(target.declaringClass.name, target.name,
                     target.parameterTypes.map { it.name }, object : MethodHook(50) {
                         override fun after(call: MethodHookParam) {
-                            if (activation !== state || call.throwable != null || !host.liveHighPass.value) return
+                            if (activation !== state || call.throwable != null || !host.liveHighPass.value ||
+                                state.automation.enabled.value != true) return
                             val cutoff = (call.args.getOrNull(0) as? Double)?.let(HostHighPass::decode) ?: return
                             // Workshop advice leaves the returned reference in place; if rewriting fails, the host's
                             // clamped 18 kHz low-pass buffer remains valid as a safe fallback.
@@ -968,20 +1055,6 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                 System.err.println("AutoMix 实播效果目标解析失败 · ${it.detail()}")
             }
         }.onFailure { AutoMixLog.failure("实播效果接口", it) }
-        if (transition.isSuccess) runCatching {
-            val target = host.automixToggle
-            state.handles += WorkshopApi.hookRegistrar.hookMethod(target.declaringClass.name, target.name,
-                target.parameterTypes.map { it.name }, object : MethodHook(50) {
-                    override fun after(call: MethodHookParam) {
-                        if (call.throwable != null) return
-                        // Read after the current event so an internal off/on reschedule is seen as one change.
-                        EventQueue.invokeLater { updatePlaybackStatus(state, host) }
-                    }
-                })
-        }.onFailure {
-            AutoMixLog.failure("智能过渡开关监听", it)
-            System.err.println("AutoMix 智能过渡开关监听失败 · ${it.detail()}")
-        }
         val navigation = sidebar.mapCatching { entry ->
             state.handles += entry.register(this) { activation === state }
             entry.sidebarWarning
@@ -993,27 +1066,28 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
         state.scope.launch {
             snapshotFlow { host.masterVolume() }.collect { state.worker.syncPreviewVolume() }
         }
-        if (transition.isSuccess) state.morvaniumEnabled.value = host.automixEnabled()
-        AutoMixLog.info("宿主接入 transition=${transition.isSuccess} Morvanium=${state.morvaniumEnabled.value}")
+        state.transitionFailure = transition.exceptionOrNull()?.let { "过渡未接入 ${it.detail()}" }
+        state.transitionInstalled = transition.isSuccess
+        observeMorvanium(state, host)
+        AutoMixLog.info("宿主接入 transition=${transition.isSuccess} Morvanium=${state.automation.enabled.value}")
         val messages = listOfNotNull(
-            transition.fold({ morvaniumStatus(state.morvaniumEnabled.value) },
-                { "过渡未接入\u2002${it.detail()}" }),
+            state.transitionFailure ?: morvaniumStatus(state.automation.enabled.value),
             navigation.fold({ warning -> warning?.let { "侧栏不可用，可从模组配置打开\u2002$it" } },
                 { "编辑器未接入\u2002${it.detail()}" }),
             host.warnings.filterNot { it.startsWith("过渡\u2002") }.takeIf(List<String>::isNotEmpty)?.joinToString("\u2002")
         )
         updateStatus(state, messages.joinToString("\u2002"))
-        state.playing.value = runCatching { WorkshopApi.playback.isPlaying() }.getOrDefault(false)
+        state.automation.setPlaying(runCatching { WorkshopApi.playback.isPlaying() }.getOrDefault(false))
         val analysis = AutomaticLibraryAnalysis(state.worker, matchingPreferences, analysisMessage, libraryAnalysisPause) {
             pauseLibraryAnalysis(state, it)
         }
         state.scope.launch {
-            analysis.follow(host, state.playing, state.keyRevision)
+            analysis.follow(host, state.automation.playing, state.keyRevision)
         }
         if (host.canReorderQueue && activation === state) {
             state.scope.launch {
                 AutomaticSongPicker(state.worker, songSelection, analysis, songMessage, state.songReady).follow(
-                    host, state.playing, state.keyRevision,
+                    host, state.automation.playing, state.keyRevision,
                     position = { host.currentPositionMs() ?: state.position },
                     awaitSavedPlans = {
                         // Startup recovery may relink a saved pair to new media IDs.
@@ -1024,7 +1098,7 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
                                 ?: throw GeminiFailure("已保存的过渡仍在核对")
                         }
                     },
-                    hasSavedTransition = { pair -> pair.hasSavedPlan(activePlans.value, savedPairTracks) }
+                    savedKey = { pair -> playbackPlans.value.savedKey(pair) }
                 )
             }
         }
@@ -1032,7 +1106,6 @@ class MainPlugin(context: PluginContext) : SpwPlugin(context) {
             prepareUpcoming(state, host)
             prepareGemini(state, host)
             preAnalyzeFollowing(state, host)
-            if (activePlans.value.isNotEmpty()) host.rescheduleAutomix()
         }
         if (navigation.isSuccess && activation === state) prepareEditor(state, host)
     }

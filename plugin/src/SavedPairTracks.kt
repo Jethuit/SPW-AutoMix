@@ -93,11 +93,24 @@ internal fun splitPairKey(key: String): Pair<String, String>? {
     return (outgoing to incoming).takeIf { pairKey(outgoing, incoming) == key }
 }
 
+// SPW can keep old media IDs in the queue after a rescan. Never guess between
+// multiple library entries for one file, or accept an ID pointing at another file.
+internal class QueueTrackIndex(tracks: List<MediaItem>) {
+    private val byPath = tracks.groupBy { normPathStr(it.path) }
+
+    fun resolve(id: String?, path: String): MediaItem? {
+        val matches = byPath[normPathStr(path)] ?: return null
+        return matches.singleOrNull() ?: matches.singleOrNull { it.id == id }
+    }
+
+    fun candidates(path: String) = byPath[normPathStr(path)].orEmpty()
+}
+
 internal class SavedPairLibrary(tracks: List<MediaItem>) {
     private val library = tracks.filter { it.id.isNotBlank() && it.path.isNotBlank() }.distinctBy { it.id }
-    private val byId = library.associateBy { it.id }
-    private val byPath = library.groupBy { normPathStr(it.path) }
-    private val byTitleArtist = library.groupBy { titleArtist(it.title, it.artist) }
+    private val byId by lazy { library.associateBy { it.id } }
+    val paths = QueueTrackIndex(library)
+    private val byTitleArtist by lazy { library.groupBy { titleArtist(it.title, it.artist) } }
 
     private val fingerprints = mutableMapOf<String, String?>()
 
@@ -115,11 +128,8 @@ internal class SavedPairLibrary(tracks: List<MediaItem>) {
     }
 
     private fun resolve(id: String, track: SavedTrack?): MediaItem? {
-        val direct = byId[id]
-        if (track == null) return direct
-        val path = normPathStr(track.path)
-        val candidate = direct?.takeIf { normPathStr(it.path) == path }
-            ?: byPath[path]?.singleOrNull() ?: return null
+        if (track == null) return byId[id]
+        val candidate = paths.resolve(id, track.path) ?: return null
         if (!track.matchesDuration(candidate)) return null
         if (track.fingerprint != null && snapshot(candidate).fingerprint != track.fingerprint) return null
         return candidate
@@ -128,7 +138,7 @@ internal class SavedPairLibrary(tracks: List<MediaItem>) {
     fun candidates(id: String, track: SavedTrack?): List<MediaItem> {
         val direct = listOfNotNull(byId[id])
         if (track == null) return direct
-        val samePath = byPath[normPathStr(track.path)].orEmpty()
+        val samePath = paths.candidates(track.path)
         val sameTitle = if (track.title.isBlank() || track.artist.isBlank()) emptyList()
             else byTitleArtist[titleArtist(track.title, track.artist)].orEmpty()
         return (samePath + sameTitle + direct).distinctBy { it.id }.sortedByDescending(track::matchesDuration)

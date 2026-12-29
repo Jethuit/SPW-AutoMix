@@ -164,8 +164,10 @@ internal class DspTrackCache(
         }
     }
 
+    fun setPlaybackAnalysisEnabled(enabled: Boolean) = scheduler.setPlaybackEnabled(enabled)
+
     fun finishInBackground(
-        path: String, partial: DspProfile, needMix: Boolean
+        path: String, partial: DspProfile, needMix: Boolean, playback: Boolean
     ): CompletableFuture<DspTrackAnalysis>? = cacheLock.read {
         if (partial.analyzer != "beat-this-small0") return null
         val root = CacheKey(source(path), AnalysisAlgorithm.Ai)
@@ -174,7 +176,7 @@ internal class DspTrackCache(
             recent[root]?.let { return CompletableFuture.completedFuture(it) }
             if (recent[edge]?.profile !== partial) return null
         }
-        return scheduler.offerIdle(root) { lane -> analyze(root, lane, needMix) }
+        return scheduler.offerIdle(root, { lane -> analyze(root, lane, needMix) }, playback)
     }
 
     private fun full(key: CacheKey, priority: AnalysisPriority, needMix: Boolean): DspTrackAnalysis {

@@ -64,6 +64,11 @@ internal class EditorLibrary(val tracks: List<MediaItem>) {
         System.nanoTime() - loadedAt < java.util.concurrent.TimeUnit.SECONDS.toNanos(15)
 }
 
+internal data class PairEditKey(val pair: String, val pathA: String, val pathB: String)
+
+internal fun pairEditKey(pair: String, pathA: String, pathB: String) =
+    PairEditKey(pair, normPathStr(pathA), normPathStr(pathB))
+
 internal data class PairSnapshotKey(
     val pair: String,
     val pathA: String,
@@ -80,6 +85,7 @@ internal data class EditorPair(
 ) {
     fun isSameSelection(other: EditorPair): Boolean =
         outgoing?.id == other.outgoing?.id && incoming?.id == other.incoming?.id &&
+            outgoing?.path == other.outgoing?.path && incoming?.path == other.incoming?.path &&
             (rowKeys == null || other.rowKeys == null || rowKeys == other.rowKeys)
 
     // A queue preview follows playback once its outgoing row becomes current.
@@ -134,10 +140,10 @@ internal class AutoMixUiCache {
     val pairCache = object : LinkedHashMap<PairSnapshotKey, PairAnalysisSnapshot>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PairSnapshotKey, PairAnalysisSnapshot>) = size > 12
     }
-    val editHistories = object : LinkedHashMap<String, TransitionEditHistory>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TransitionEditHistory>) = size > 64
+    val editHistories = object : LinkedHashMap<PairEditKey, TransitionEditHistory>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PairEditKey, TransitionEditHistory>) = size > 64
     }
-    val drafts = mutableStateMapOf<String, Plan>()
+    val drafts = mutableStateMapOf<PairEditKey, Plan>()
 
     fun putTrackMetadata(path: String, value: TrackAnalysisMetadata?) {
         metadataOrder.remove(path)
@@ -288,7 +294,7 @@ internal class EditorLibraryState(
         private set
     val activePlaylist get() = playlists.firstOrNull { it.id == selectedPlaylistId }
 
-    fun hasUnsavedDraft(key: String, savedPlan: Plan?): Boolean =
+    fun hasUnsavedDraft(key: PairEditKey, savedPlan: Plan?): Boolean =
         plugin.drafts[key]?.let { it != savedPlan } == true
 
     private val queueEntries get() = queue.entries
@@ -309,6 +315,7 @@ internal class EditorLibraryState(
         if (panelView == "queue" && selection.rowKeys != null) {
             showPair(null)
             if (!selection.isSameSelection(displayedPair)) queuePreview = selection
+            else if (!plugin.canGenerateAutomatically()) showPair(selection)
         } else {
             showPair(selection)
         }
@@ -456,16 +463,18 @@ internal class EditorLibraryState(
         val pair = displayedPair
         val a = pair.outgoing
         val b = pair.incoming
+        val sources = plugin.savedTracks(key)
+        val editKey = sources?.let { pairEditKey(key, it.outgoing.path, it.incoming.path) }
         val editingSaved = a != null && b != null && key == pairKey(a.id, b.id) &&
-            plugin.activePlans.value[key] == saved && plugin.savedTracks(key)?.matchesPaths(a.path, b.path) == true
-        val history = if (editingSaved) cache.editHistories[key] else null
+            plugin.activePlans[key] == saved && sources?.matchesPaths(a.path, b.path) == true
+        val history = if (editingSaved && editKey != null) cache.editHistories[editKey] else null
         val before = history?.let { TransitionEdit(saved, it.selection) }
         writingPlans[key] = PlanWrite.Delete
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { plugin.remove(key) }
-                if (plugin.drafts[key] == saved) plugin.drafts.remove(key)
-                if (history != null && before != null && key !in plugin.drafts) {
+                if (editKey != null && plugin.drafts[editKey] == saved) plugin.drafts.remove(editKey)
+                if (editKey != null && history != null && before != null && editKey !in plugin.drafts) {
                     // No draft means the editor follows the current automatic baseline.
                     history.record(before, TransitionEdit(null, TransitionSelection()))
                 }
@@ -555,12 +564,21 @@ internal class EditorLibraryState(
                 replacementAnchor = anchor
                 // Following uses the normal queue observer. A preview or pin must follow the exact new row.
                 if (!following && displayedPair == pair) {
-                    val updated = withTimeoutOrNull(2000L) { snapshotFlow { queue }.first { it !== original } }
-                        ?: throw GeminiFailure("队列已调整，请刷新播放列表。")
+                    val restored = undo?.restoreOrder(original.order)
+                    val updated = withTimeoutOrNull(2000L) {
+                        snapshotFlow { queue }.first { candidate ->
+                            if (candidate.shuffled != original.shuffled) return@first false
+                            if (restored != null) candidate.order == restored
+                            else bridge.replacements.latest(candidate.order, candidate.shuffled, after) != null
+                        }
+                    } ?: throw GeminiFailure("队列已调整，请刷新播放列表。")
                     val selected = undo?.previous ?: bridge.replacements.latest(
                         updated.order, updated.shuffled, after
                     )?.chosen ?: return@launch
-                    val next = updated.entries.firstOrNull { it.queueId == selected.queueId } ?: return@launch
+                    val next = updated.entries.firstOrNull {
+                        it.queueId == selected.queueId && it.sourceId == selected.track.id &&
+                            normPathStr(it.item.path) == normPathStr(selected.track.path)
+                    } ?: return@launch
                     if (displayedPair != pair || following) return@launch
                     val replacement = EditorPair(a, next.item, anchor.queueId.toString() to next.queueId.toString())
                     if (replacement.replaceableIndex(updated) != after) return@launch

@@ -25,6 +25,7 @@ import kotlin.math.pow
 
 fun main() {
     val tests = listOf(
+        ::morvaniumGatesAutomationIndependentlyOfPlayback,
         ::geminiKeysRotateAcrossBatches,
         ::queueReplacementKeepsTheSelectedRowAndSkipsEarlierSongs,
         ::undoSongReplacementsOneStepAtATime,
@@ -63,6 +64,28 @@ fun main() {
         test()
         println("PASS ${test.name}")
     }
+}
+
+private fun morvaniumGatesAutomationIndependentlyOfPlayback() {
+    val automation = PlaybackAutomation()
+    automation.setPlaying(true)
+    check(automation.enabled.value == null && !automation.playing.value)
+    automation.setMorvanium(true)
+    check(automation.playing.value)
+    automation.setMorvanium(false)
+    check(!automation.playing.value)
+    automation.setPlaying(false)
+    automation.setPlaying(true)
+    check(automation.enabled.value == false && !automation.playing.value)
+    automation.setMorvanium(true)
+    check(automation.playing.value)
+    automation.setPlaying(false)
+    automation.setMorvanium(false)
+    automation.setMorvanium(true)
+    check(automation.enabled.value == true && !automation.playing.value)
+    automation.setPlaying(true)
+    automation.setMorvanium(null)
+    check(!automation.playing.value)
 }
 
 private fun geminiKeysRotateAcrossBatches() {
@@ -210,7 +233,9 @@ private fun libraryMatchesAreDirectionalAndCached() {
         val (aRow, bRow, cRow) = queued
         val other = PlaybackTrack("other", "other.wav")
         fun pickSaved(queue: SongQueue, vararg targets: PlaybackTrack) = runBlocking {
-            queue.savedNext(queue.remaining(library), { it.from == aRow && it.to in targets }) { candidates ->
+            queue.savedNext(queue.remaining(library), { pair ->
+                pair.key.takeIf { pair.from == aRow && pair.to in targets }
+            }) { candidates ->
                 worker.nextSong(library.first(), candidates) {}?.b
             }
         }

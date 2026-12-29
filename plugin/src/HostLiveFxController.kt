@@ -203,9 +203,13 @@ internal class HostLiveFxController(
         removed?.let(::detach)
     }
 
-    fun closeAll() {
+    fun closeAll() = setEnabled(false)
+
+    fun setEnabled(enabled: Boolean) {
         val remaining = synchronized(stateLock) {
-            closed = true
+            closed = !enabled
+            if (enabled) return
+            failedPair = null
             pending.clear()
             val sessions = active.values.toList()
             active.clear()

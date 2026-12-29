@@ -221,13 +221,15 @@ internal class Worker(
         val second = pendingB.await()
         runInterruptible(Dispatchers.IO) {
             val plan = recommend(a, b, first, second, algorithm).plan
-            queueCompletion(a, first.first, algorithm)
-            queueCompletion(b, second.first, algorithm)
+            queueCompletion(a, first.first, algorithm, playback = true)
+            queueCompletion(b, second.first, algorithm, playback = true)
             plan
         }
     }
 
-    suspend fun analyzePair(a: String, b: String, algorithm: MixAlgorithm): PairAnalysis = coroutineScope {
+    suspend fun analyzePair(
+        a: String, b: String, algorithm: MixAlgorithm, following: Boolean = false
+    ): PairAnalysis = coroutineScope {
         val mode = analysisMode()
         val needMix = algorithm != MixAlgorithm.Original
         val pendingA = async { runInterruptible(Dispatchers.IO) { tracks.trackAndMix(a, BeatCoverage.Outro, needMix, mode) } }
@@ -236,12 +238,22 @@ internal class Worker(
         val (second, featuresB) = pendingB.await()
         runInterruptible(Dispatchers.IO) {
             val recommendation = recommend(a, b, first.profile to featuresA, second.profile to featuresB, algorithm)
-            PairAnalysis(first, second, recommendation, queueCompletion(a, first.profile, algorithm), queueCompletion(b, second.profile, algorithm))
+            PairAnalysis(first, second, recommendation,
+                queueCompletion(a, first.profile, algorithm, playback = following),
+                queueCompletion(b, second.profile, algorithm, playback = following))
         }
     }
 
-    private fun queueCompletion(path: String, profile: DspProfile, algorithm: MixAlgorithm): CompletableFuture<DspTrackAnalysis>? =
-        if (profile.beatCoverage == BeatCoverage.Full) null else runCatching { tracks.finishInBackground(path, profile, algorithm != MixAlgorithm.Original) }.getOrNull()
+    fun setPlaybackAnalysisEnabled(enabled: Boolean) = tracks.setPlaybackAnalysisEnabled(enabled)
+
+    private fun queueCompletion(
+        path: String, profile: DspProfile, algorithm: MixAlgorithm, playback: Boolean = false
+    ): CompletableFuture<DspTrackAnalysis>? {
+        if (profile.beatCoverage == BeatCoverage.Full) return null
+        return runCatching {
+            tracks.finishInBackground(path, profile, algorithm != MixAlgorithm.Original, playback)
+        }.getOrNull()
+    }
 
     suspend fun cachedEditorPair(
         pathA: String, pathB: String, algorithm: MixAlgorithm, mode: AnalysisAlgorithm

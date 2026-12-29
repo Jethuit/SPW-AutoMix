@@ -87,7 +87,8 @@ internal class AutomaticLibraryAnalysis(
             val currentPath = normPathStr(window.current.track.path)
             fun checkCurrent() {
                 val snapshot = queue.value
-                if (paused.value != null || !playing.value || preferences.value.analysis != options || worker.manualIndexing.value ||
+                if (!playing.value || host.automixEnabled() != true || paused.value != null ||
+                    preferences.value.analysis != options || worker.manualIndexing.value ||
                     keyRevision.value != window.keyVersion || worker.analysisRevision.value != revision ||
                     host.playingSlot(snapshot, includeRepeatOne = true) != window.current ||
                     host.followingTracks(snapshot, options.ahead) != window.following) {

@@ -126,7 +126,7 @@ internal fun EditorHeaderActions(
         verticalAlignment = Alignment.CenterVertically) {
         if (plugin.morvaniumDisabled()) {
             Box(Modifier.size(6.dp).background(skin.error, CircleShape))
-            BasicText("未开启 Morvanium", style = skin.type.secondary.copy(color = skin.muted), maxLines = 1,
+            BasicText("Morvanium 已关闭", style = skin.type.secondary.copy(color = skin.muted), maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
         }
         TooltipArea(tooltip = {
